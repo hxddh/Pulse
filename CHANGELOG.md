@@ -43,7 +43,7 @@ All notable changes to Pulse are documented here.
 
 ### 已知限制
 
-- **这是 prerelease**：仍没有在真机上跑过 `scripts/smoke.sh`，仓库未配置 Apple Developer ID 凭据，分发包是 ad-hoc 签名、未公证的 `preview` 构建。源码门禁、Node 适配器测试、Swift 单元测试、打包、端到端 hook 链路与 QA 截图在 GitHub Actions `xcode-27` 上通过。
+- **未经真机验证，由 owner 决定正式发布**：先以 prerelease 发出，没有在真机上跑过 `scripts/smoke.sh`，owner 决定直接转为正式版（Latest）。仓库未配置 Apple Developer ID 凭据，分发包是 ad-hoc 签名、未公证的 `preview` 构建。源码门禁、Node 适配器测试、Swift 单元测试、打包、端到端 hook 链路与 QA 截图在 GitHub Actions `xcode-27` 上通过。
 - 同一 pid 上出现新会话即结束旧会话（`supersedeSameProcess`）仍是推断而非厂商报告，这一版没有改动；灯塔位置仍存在 `UserDefaults` 里。
 - 「漂移哨兵报红时只允许 prerelease」的发版门禁没有做（需要在发版任务里联网克隆厂商仓库）。
 
