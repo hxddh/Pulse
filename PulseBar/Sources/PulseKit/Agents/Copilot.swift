@@ -50,10 +50,18 @@ extension AgentSpec {
             // (`$COPILOT_HOME/hooks/`); a GUI app cannot see it, so Pulse
             // installs to the default and says so.
             relocation: HookContract.Relocation(dir: ".copilot", variable: "COPILOT_HOME"),
-            // The person's own `disableAllHooks` (cli-config-dir-reference,
-            // user settings: "Disable all hooks (both repository-level and
-            // user-level)"). Copilot documents no managed-only switch.
+            // A managed policy first (hooks-reference, "Managed hook
+            // restrictions"): `allowManagedHooksOnly: true` blocks user
+            // hooks, and `strictPluginOnlyCustomization: true` blocks
+            // standalone ones — Pulse's `pulse.json` is both. Read from the
+            // file source only (cli-config-dir-reference, "MDM managed
+            // settings sources"); the MDM plist and the array form of the
+            // strict key are not read, so they say nothing rather than
+            // guess. Then the person's own `disableAllHooks` ("Disable all
+            // hooks (both repository-level and user-level)").
             offSwitches: [
+                HookSwitch(path: Copilot.managedSettings, key: "allowManagedHooksOnly", caveat: .managedOnly),
+                HookSwitch(path: Copilot.managedSettings, key: "strictPluginOnlyCustomization", caveat: .managedOnly),
                 HookSwitch(path: ".copilot/settings.json", key: "disableAllHooks", caveat: .turnedOff),
             ]
         ),
@@ -69,6 +77,8 @@ extension AgentSpec {
 
 /// Copilot's events whose meaning is in the payload.
 package enum Copilot {
+    /// The file-based managed settings on macOS (root-owned, read-only here).
+    package static let managedSettings = "/Library/Application Support/GitHubCopilot/managed-settings.json"
     /// Copilot's tools by category, lowercased.
     package static let toolCategories: [String: StepCategory] = [
         "bash": .shell, "powershell": .shell,

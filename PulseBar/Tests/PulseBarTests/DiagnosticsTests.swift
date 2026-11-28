@@ -744,3 +744,84 @@ final class PulseVersionTests: XCTestCase {
     }
 
 }
+
+/// Copilot's managed policy is read like Claude's; the report carries what
+/// Pulse did since launch — counts, timings and the receiver's reasons,
+/// never a payload's words.
+@Suite("Calibrate diagnostics")
+struct CalibrateDiagnosticsTests {
+    let now: Int64 = 1_800_000_000_000
+
+    @Test func copilotsManagedPolicyIsRead() {
+        let switches = AgentID.copilot.spec.hooks.offSwitches
+        func off(_ files: [String: String]) -> Connection.Caveat? {
+            Connection.offBy(switches, read: { files[$0] }, list: { _ in [] })
+        }
+        #expect(off([:]) == nil)
+        #expect(off([Copilot.managedSettings: #"{"allowManagedHooksOnly": true}"#]) == .managedOnly)
+        #expect(off([Copilot.managedSettings: #"{"strictPluginOnlyCustomization": true}"#]) == .managedOnly)
+        #expect(off([Copilot.managedSettings: #"{"strictPluginOnlyCustomization": ["hooks"]}"#]) == nil,
+                "the array form is not read: nothing is said rather than guessed")
+        #expect(off([".copilot/settings.json": #"{"disableAllHooks": true}"#]) == .turnedOff)
+        #expect(off([
+            ".copilot/settings.json": #"{"disableAllHooks": true}"#,
+            Copilot.managedSettings: #"{"allowManagedHooksOnly": true}"#,
+        ]) == .managedOnly, "the policy is the more specific reason")
+    }
+
+    @Test func vitalsCountLinesAndReasonsOnly() {
+        var vitals = Vitals()
+        vitals.startedMs = now - 3_720_000
+        vitals.replayLines = 412
+        vitals.replayMs = 38
+        vitals.restoredSnapshot = true
+        vitals.logSeq = 9_123
+        vitals.logBytes = 524_288
+        vitals.processScans = 34
+        vitals.processScanInterval = 120
+        vitals.tickInterval = 60
+        vitals.bannersPosted = 3
+        vitals.bannersWithdrawn = 1
+        let notInstalled = PulseHookReceiver.Ignored.notInstalled.rawValue
+        let noSession = PulseHookReceiver.Ignored.noSession.rawValue
+        for record in [
+            AttentionRecord(agent: .claude, kind: .working, ms: now, message: "Refactor the secret billing code", session: "c", event: "UserPromptSubmit"),
+            AttentionRecord(agent: .claude, kind: .ignored, ms: now, message: notInstalled, event: "PreCompact"),
+            AttentionRecord(agent: .claude, kind: .ignored, ms: now, message: notInstalled, event: "PreCompact"),
+            AttentionRecord(agent: .claude, kind: .ignored, ms: now, message: noSession, event: "PostToolUse"),
+            AttentionRecord(agent: .claude, kind: .dismiss, ms: now, session: "c"),
+            AttentionRecord(agent: .pi, kind: .ignored, ms: now, message: "words a payload said", event: "x"),
+        ] {
+            vitals.heard(record)
+        }
+        #expect(vitals.tallies[.claude] == Vitals.Tally(lines: 4, ignored: [notInstalled: 2, noSession: 1]))
+        #expect(vitals.tallies[.pi]?.ignored == ["other": 1], "a reason that is not the receiver's is 'other'")
+
+        let text = vitals.reportLines(nowMs: now).joined(separator: "\n")
+        #expect(text.hasPrefix("since launch:"))
+        #expect(text.contains("  up 1h 2m, replay 412 lines in 38 ms (from snapshot)"), "\(text)")
+        #expect(text.contains("  log seq 9123, 512 KiB, started over 0, read failures 0"), "\(text)")
+        #expect(text.contains("  scans 34 (0 failed), scan 120s, tick 60s"), "\(text)")
+        #expect(text.contains("  banners 3 posted, 0 refused, 1 withdrawn, 0 held in quiet"), "\(text)")
+        #expect(text.contains("  claude: 4 lines, 3 not used (\(notInstalled) ×2, \(noSession) ×1)"), "\(text)")
+        #expect(text.contains("  pi: 1 lines, 1 not used (other ×1)"), "\(text)")
+        #expect(!text.contains("billing"), "never a payload's words")
+        #expect(!text.contains("PreCompact"), "never an event's name either: the hooks lines say that")
+    }
+
+    @Test func theReportCarriesVitalsBeforeSessions() {
+        var vitals = Vitals()
+        vitals.startedMs = now - 5_000
+        let input = SettingsModel.ReportInput(
+            version: "Pulse 40.1.0 · preview", macOS: "26.0.0", connections: [], present: [],
+            nowMs: now, launchAtLogin: false, vitals: vitals
+        )
+        let text = SettingsModel.report(input)
+        #expect(text.contains("\nsince launch:\n  up 5s, replay not landed\n"), "\(text)")
+        #expect(text.hasSuffix("sessions: none listed"))
+        let without = SettingsModel.report(SettingsModel.ReportInput(
+            version: "v", macOS: "26.0.0", connections: [], present: [], nowMs: now, launchAtLogin: false
+        ))
+        #expect(!without.contains("since launch"))
+    }
+}

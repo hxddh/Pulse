@@ -90,12 +90,6 @@ struct FloatingBeaconFace: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                if model.hasConflict {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(PulseTheme.warning)
-                        .accessibilityHidden(true)
-                }
                 if model.quiet {
                     Image(systemName: "bell.slash.fill")
                         .font(.system(size: 9))
@@ -297,11 +291,16 @@ final class FloatingBeaconController: NSObject, NSWindowDelegate {
 
     private var shouldBeVisible: Bool {
         guard !stopped else { return false }
-        if previewState.active { return true }
-        return store.settings.floatingBeacon
-            && !trayOpen
-            && !store.previewFixtureActive
-            && store.rows.contains(where: \.isBlocked)
+        // Quiet mode means "do not interrupt me": the pill stays away like
+        // the banners do; the menu-bar lamp still says red.
+        return BeaconModel.isVisible(
+            enabled: store.settings.floatingBeacon,
+            quiet: store.settings.isQuiet(at: ScanEngine.nowMs()),
+            trayOpen: trayOpen,
+            fixture: store.previewFixtureActive,
+            anyBlocked: store.rows.contains(where: \.isBlocked),
+            preview: previewState.active
+        )
     }
 
     private func observeStore() {

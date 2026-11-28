@@ -1,4 +1,5 @@
 import Foundation
+import os
 import AppKit
 
 /// The engine: events in, the tray out. Not observed — no view reads it.
@@ -63,6 +64,16 @@ final class ScanEngine {
     /// The newest line each agent's hook sent that was `ignored` — its
     /// event, why and when.
     private(set) var latestIgnored: [AgentID: Connection.Ignored] = [:]
+    /// What the engine did since launch — lines per agent, why lines were
+    /// not used, the replay, the log, the scans (`Vitals`). In memory only;
+    /// the report reads it.
+    private(set) var vitals = Vitals()
+    /// When the launch replay's read was asked for; nil once it landed.
+    private var replayStartedMs: Int64?
+    private var replaySignpost: OSSignpostIntervalState?
+    /// Intervals for Instruments (`os_signpost`): the launch replay and each
+    /// projection. Free when nobody records.
+    static let signposter = OSSignposter(subsystem: DebugLog.subsystem, category: "engine")
     /// Every line the event log was ever given has been applied this launch
     /// (`EventLog.keepsEveryLine` of the launch replay, and of every log
     /// started over since): only then does "nothing heard" in
@@ -159,6 +170,10 @@ final class ScanEngine {
         armed = true
         holdProjection = !Self.suppressBackgroundScansForTesting
         if snapshotURL == nil { snapshotURL = BookSnapshot.path }
+        let startMs = Self.nowMs()
+        vitals.startedMs = startMs
+        replayStartedMs = startMs
+        replaySignpost = Self.signposter.beginInterval("replay")
         restore()
         exitWatch.start { [weak self] pid in
             // Bind before the Task: the exit callback is @Sendable.
@@ -324,10 +339,15 @@ final class ScanEngine {
         if let header = chunk.header, logCursor?.gen != header.gen {
             let whole = EventLog.keepsEveryLine(chunk.records)
             logWhole = baseline ? whole : logWhole && whole
+            if !baseline { vitals.logsStartedOver += 1 }
         } else if chunk.header == nil, baseline {
             logWhole = true
         }
         logCursor = chunk.advancing(logCursor)
+        if let cursor = logCursor {
+            vitals.logSeq = cursor.seq
+            vitals.logBytes = cursor.offset
+        }
         if records.isEmpty {
             // Nothing new (or nothing there): the empty replay is still the
             // baseline — and a restored book's processes may have gone.
@@ -340,6 +360,25 @@ final class ScanEngine {
         }
         // The projection above was the baseline; the next one can notify.
         logRead = true
+        if baseline { replayLanded(lines: records.count, nowMs: nowMs) }
+    }
+
+    /// The launch replay landed: how many lines, how long since the read was
+    /// asked for (read + reduce + first projection), from a snapshot or not.
+    private func replayLanded(lines: Int, nowMs: Int64) {
+        vitals.replayLines = lines
+        vitals.restoredSnapshot = restoredFromSnapshot
+        if let started = replayStartedMs {
+            vitals.replayMs = max(0, Self.nowMs() - started)
+            replayStartedMs = nil
+        } else {
+            vitals.replayMs = 0
+        }
+        if let state = replaySignpost {
+            Self.signposter.endInterval("replay", state)
+            replaySignpost = nil
+        }
+        DebugLog.write("replay lines=\(lines) ms=\(vitals.replayMs ?? 0) snapshot=\(restoredFromSnapshot)")
     }
 
     /// The log could not be read. Nothing changes; the launch hold is lifted
@@ -347,6 +386,7 @@ final class ScanEngine {
     /// second while one is pending — each waiting twice as long as the last,
     /// up to a minute. The launch replay stays the baseline whenever it lands.
     func logReadFailed() {
+        vitals.logReadFailures += 1
         DebugLog.write("event log read failed; keeping \(book.sessions.count) sessions")
         if holdProjection {
             holdProjection = false
@@ -385,6 +425,7 @@ final class ScanEngine {
     func apply(records: [AttentionRecord], nowMs: Int64, verifyPids: Bool = false) {
         for record in records {
             book.apply(record, nowMs: nowMs)
+            vitals.heard(record)
             // A `dismiss` is Pulse's own: not the agent's hook speaking, so
             // not its "last event". An ignored line is — the hook ran.
             if record.kind != .dismiss, record.ms > 0 {
@@ -423,6 +464,8 @@ final class ScanEngine {
     /// good list. A scan that found the same processes as the last one
     /// backs the timer off; one that found a change brings it back to 30 s.
     func apply(processes hits: [AgentProcesses.Hit]?, nowMs: Int64) {
+        vitals.processScans += 1
+        if hits == nil { vitals.processScanFailures += 1 }
         if let hits {
             quietProcessScans = ProbeSchedule.nextQuietScans(
                 quietProcessScans,
@@ -563,6 +606,8 @@ final class ScanEngine {
     /// Held while the launch replay is being read.
     func project(nowMs: Int64 = ScanEngine.nowMs()) {
         guard let model, !holdProjection else { return }
+        let signpost = Self.signposter.beginInterval("project")
+        defer { Self.signposter.endInterval("project", signpost) }
         // Clear expired quiet-mode snooze automatically on tick.
         if model.settings.quietUntilMs > 0, !model.settings.isQuiet(at: nowMs) {
             model.set(\.quietUntilMs, 0)
@@ -607,6 +652,14 @@ final class ScanEngine {
             lastApplyLogSignature = signature
             DebugLog.write("apply " + signature)
         }
+    }
+
+    /// The vitals with the cadence in force now.
+    var currentVitals: Vitals {
+        var v = vitals
+        v.processScanInterval = processScanInterval
+        v.tickInterval = currentInterval
+        return v
     }
 
     nonisolated static func nowMs() -> Int64 {

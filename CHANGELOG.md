@@ -2,6 +2,51 @@
 
 All notable changes to Pulse are documented here.
 
+## 40.1.0 — Calibrate（校）
+
+一次「校准」：不加新界面，修掉 v38–v40 引入的不诚实信号，跟上四家厂商的 hook 变化，升级工具链，把「Pulse 自己在做什么」补进诊断——**事件日志仍是 v10，快照格式不变**，所以是 minor。
+
+### 正确性：只说事件证明的事
+
+- **冲突雷达不再拿旧回合报警**：会话改过的文件（`changedFiles`）在每一轮开始时清空，只有两个**正在进行**（运行中或在等你）的回合改了同一文件才算并发；已经结束的回合（哪怕没看过）不算。此前 A 会话三轮前改过 `Auth.swift`，B 现在一改，两行连同灯塔、`--status` 全部亮 ⚠。
+- **冲突雷达收窄到行上的安静图标与详情页**：第二行文案、悬浮灯塔与命令行不再提它——它是一个「去看看」的指针，不是常驻警报。
+- **勿扰到期即补发**：勿扰的截止时刻到了就立刻补发仍未解决的等待，不再等最多 60 秒后的下一次时钟。
+- **`pulse-hook --json --status` 不再被吞**：启动器在参数任何位置看到 `--status` 都保留标准输出（接收器本来就这样读）。
+- **家目录里的 dotfiles 仓库不再被当成项目**：向上找 `.git` 走到家目录就停（从家目录本身出发仍算），编辑器不会再为家目录下的普通文件夹打开整个 `~`，也不会显示 `~/.git` 的分支。
+- **`node --inspect pi.js` 能认出 Pi**：`--inspect` / `--inspect-brk` 不再被当成带值参数而吞掉脚本路径。
+
+### 悬浮灯塔：默认关闭，勿扰时让开
+
+- 新安装默认**关闭**（已有设置文件的保持原值——升级用户请在设置 → 通用里按需关闭），在设置 → 通用里打开。
+- 勿扰生效时隐藏——勿扰的意思就是别打扰，灯塔与横幅一起让开，菜单栏红灯照旧。
+- 胶囊**不再显示请求原文**（命令、问题），只显示会话任务或等待种类：它浮在每个 Space 与共享屏幕之上，原文离它只有一次点击。
+- 修复无障碍标签把「Claude」写死的问题，现在读出这个等待真正的 Agent。
+
+### 厂商契约跟进（漂移哨兵：Codex、Copilot、Pi、OpenCode 1.x 转绿）
+
+- **Copilot**：读取新的托管策略——`/Library/Application Support/GitHubCopilot/managed-settings.json` 中 `allowManagedHooksOnly: true` 或 `strictPluginOnlyCustomization: true` 时，设置写「已安装——但管理策略不让 Copilot 运行它」（只读；MDM 描述文件与数组写法不读，不猜）。文档核对到 `6dd875c`。
+- **OpenCode 2.x**：v2.4 新增的 `session.archived` 作为会话结束（与 1.x 的归档同一条 `session.updated` 线，**不新增安装事件**），`session.unarchived` 之后可再次结束；子会话的归档不出声。pin 移到最新正式版 v1.19.6 / v2.4.2，修复插件文档迁移导致的哨兵监视路径失效；`dev` 分支在 v2.4.2 之后还有 11 个未发布提交触及监视文件（多为重新生成的类型文件），哨兵对 2.x 仍提示，待它们发布时再核对。
+- **Codex**：核对到 `065e18b`，已安装事件的输入结构没有变化。新增的 `PreModelRequest` / `PostModelRequest` **不安装**——后者带 `token_usage`，Pulse 从不读用量。托管子代理改发 `SubagentStart/Stop`、子线程不再发 `SessionEnd`，与现有处理一致。仍然报不出等待。
+- **Pi**：核对到 `2126569`。`ui_prompt_start` 仍只带 `kind` 与 `title`；`ctx.ui.custom()` 的 `blocked` 和 `blockedKind` 不进扩展事件，所以自定义提示仍记「未采用」，不猜成红灯。README 补充 `--agent-dir` 与 `PI_CODING_AGENT_DIR` 一样会移走扩展目录。
+
+### 可观测性：更全，但不做诊断窗口
+
+- **「复制报告」新增「since launch」一节**（只在内存里计数，不落盘）：运行时长、启动重放的行数与耗时（来自快照还是整份日志）、日志 `seq` / 大小 / 重新开始次数 / 读失败次数、进程扫描次数与当前间隔、时钟间隔、横幅送出 / 被拒 / 撤回 / 勿扰压下的条数，以及每个 Agent 听到几行、未采用几行（按接收器的原因分桶）。只有数字与原因，没有事件名或内容。
+- **`--status --json` 带 `schema: 2` 与 `health`**：日志字节数与 `seq`、是否轮转过、是否有快照、每个 Agent 最近一行与最近未采用一行距今的秒数和原因。`conflicts` 字段移除（这就是 schema 加一的原因）。
+- **`debug.log` 同步写入 macOS 统一日志**（子系统 `io.github.hxddh.pulse`，Console.app 或 `log stream` 可见）；启动重放与每次投影用 `OSSignposter` 打了区间，Instruments 可直接分析。
+
+### 工具链与依赖
+
+- CI 与发版的 macOS 任务从 `macos-26` 迁到 GA 的 `xcode-27` 镜像（macOS 27、Xcode 27.1、Swift 6.4，固定 `DEVELOPER_DIR`），`swift-tools-version` 升到 6.4；部署目标仍是 macOS 14。
+- DMG 布局工具升级到 dmgbuild 2.0.0 / ds-store 1.3.4 / mac-alias 2.2.4（改用 `diskutil`，避开 macOS 27 弃用的 `hdiutil` 路径；去掉已不支持的 `compression_level`），继续按哈希固定。
+- CI 的 Python 从 3.11 升到 3.13。
+
+### 已知限制
+
+- **这是 prerelease**：仍没有在真机上跑过 `scripts/smoke.sh`，仓库未配置 Apple Developer ID 凭据，分发包是 ad-hoc 签名、未公证的 `preview` 构建。源码门禁、Node 适配器测试、Swift 单元测试、打包、端到端 hook 链路与 QA 截图在 GitHub Actions `xcode-27` 上通过。
+- 同一 pid 上出现新会话即结束旧会话（`supersedeSameProcess`）仍是推断而非厂商报告，这一版没有改动；灯塔位置仍存在 `UserDefaults` 里。
+- 「漂移哨兵报红时只允许 prerelease」的发版门禁没有做（需要在发版任务里联网克隆厂商仓库）。
+
 ## 40.0.0 — Apex（巅）
 
 把 Pulse 的每一层体验——悬浮灯塔交互、勿扰补发闭环、冲突雷达直跳、凭据脱敏、CLI 启动器与键盘流——全部打磨到旗舰水准：**事件日志仍是 v10**，快照格式与 v37–v39 完全兼容。

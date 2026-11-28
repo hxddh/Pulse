@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 /// The debug log (`~/Library/Application Support/Pulse/debug.log`).
 ///
@@ -44,7 +45,16 @@ package enum DebugLog {
         return "\(agent)|\(digest)"
     }
 
+    /// The same lines in the unified log (Console.app, `log stream
+    /// --predicate 'subsystem == "\(subsystem)"'`), so a support session can
+    /// read Pulse beside the system without opening a file. They are the
+    /// lines `debug.log` gets — already free of projects, prompts and
+    /// sessions (`key(_:)`) — so they are public.
+    package static let subsystem = "io.github.hxddh.pulse"
+    private static let logger = Logger(subsystem: subsystem, category: "pulse")
+
     package static func write(_ message: String) {
+        logger.debug("\(message, privacy: .public)")
         lock.lock()
         defer { lock.unlock() }
         let fm = FileManager.default

@@ -2351,36 +2351,38 @@ struct GroupByProjectTests {
         let claudeRow = try #require(state.rows.first { $0.key == SessionKey(.claude, "c1") })
         #expect(claudeRow.conflictingFiles == ["Auth.swift"])
 
-        // TrayRowModel shows conflict badge + code-style command ask; DetailModel shows conflict warning.
+        // TrayRowModel shows a quiet conflict icon + code-style command ask; DetailModel shows conflict warning.
         let rowModel = TrayRowModel.make(TrayRowModel.Input(row: claudeRow, lang: .en, nowMs: now))
         #expect(rowModel.conflictBadge == "Auth.swift")
         #expect(rowModel.secondLine?.isCode == true)
         let detail = DetailModel.make(row: claudeRow, lang: .en, nowMs: now)
         #expect(detail.conflictWarning?.contains("Auth.swift") == true)
 
-        // Floating Waiting Beacon appears only when blocked and carries conflict/quiet state.
+        // Floating Waiting Beacon appears only when blocked; it never shows the ask itself.
         let beacon = try #require(BeaconModel.make(rows: state.rows, lang: .en, nowMs: now, quiet: true))
         #expect(beacon.blockedCount == 1)
         #expect(beacon.primaryKey == SessionKey(.claude, "c1"))
-        #expect(beacon.headline == "Bash: swift test")
+        #expect(!beacon.headline.contains("swift test"), "the session's task or the kind of wait, never the command it asks to run")
+        #expect(!beacon.accessibilityLabel.contains("swift test"))
         #expect(beacon.waitAge == "1m")
-        #expect(beacon.hasConflict)
         #expect(beacon.quiet)
         let runningOnly = state.rows.filter { !$0.isBlocked }
         #expect(BeaconModel.make(rows: runningOnly, lang: .en, nowMs: now) == nil)
 
-        // StatusCLI renders plain, tmux, and valid JSON cleanly.
+        // StatusCLI renders plain, tmux, and valid JSON cleanly — the lamp, not the radar.
         let plain = StatusCLI.render(state, format: .plain, nowMs: now)
         #expect(plain.contains("waiting=1"))
         #expect(plain.contains("running=1"))
-        #expect(plain.contains("conflicts=1"))
+        #expect(!plain.contains("conflicts"))
         let tmux = StatusCLI.render(state, format: .tmux, nowMs: now)
         #expect(tmux.contains("#[fg=red]● 1#[default]"))
-        #expect(tmux.contains("⚠ 1"))
+        #expect(!tmux.contains("⚠"))
         let jsonText = StatusCLI.render(state, format: .json, nowMs: now)
         let json = try #require(JSONSerialization.jsonObject(with: Data(jsonText.utf8)) as? [String: Any])
         #expect(json["lamp"] as? String == "waiting")
-        #expect(json["conflicts"] as? Int == 1)
+        #expect(json["schema"] as? Int == StatusCLI.schema)
+        #expect(json["conflicts"] == nil)
+        #expect(json["health"] == nil, "no health was read")
 
         // GitBranch.worktreeRoot resolves nested subdirectories to the repo root.
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pulse-root-\(UUID().uuidString)", isDirectory: true)
@@ -2474,8 +2476,7 @@ struct GroupByProjectTests {
 
         let rowModel = TrayRowModel.make(TrayRowModel.Input(row: claudeRow, lang: .en, nowMs: now))
         #expect(rowModel.conflictTooltip?.contains("Auth.swift") == true)
-        #expect(rowModel.secondLine?.kind == .warning)
-        #expect(rowModel.secondLine?.text.contains("Auth.swift") == true)
+        #expect(rowModel.secondLine?.text.contains("Auth.swift") != true, "the radar is the icon and the detail page, not the second line")
 
         let detail = DetailModel.make(row: claudeRow, lang: .en, nowMs: now)
         #expect(detail.conflictPeers.count == 1)
@@ -2485,6 +2486,133 @@ struct GroupByProjectTests {
         #expect(preview.isPreview)
         #expect(preview.blockedCount == 2)
         #expect(preview.queueIndex == 1)
-        #expect(preview.hasConflict)
+        #expect(preview.accessibilityLabel.contains(preview.agent.displayName))
+    }
+}
+
+/// The conflict radar says only what the live turns prove; the beacon keeps
+/// away while quiet mode is on and never shows the ask; `--status` carries
+/// its schema and the hooks' health; the git walk never borrows home's repo.
+@Suite("Calibrate")
+struct CalibrateTrayTests {
+    let now: Int64 = 1_800_000_000_000
+
+    private func prompt(_ agent: AgentID, _ session: String, at ms: Int64, _ words: String = "Work") -> AttentionRecord {
+        AttentionRecord(agent: agent, kind: .working, ms: ms, message: words, session: session,
+                        cwd: "/Users/me/code/Pulse", event: "UserPromptSubmit")
+    }
+
+    private func edit(_ agent: AgentID, _ session: String, _ file: String, at ms: Int64) -> AttentionRecord {
+        AttentionRecord(agent: agent, kind: .tool, ms: ms, message: file, session: session,
+                        cwd: "/Users/me/code/Pulse", tool: "Edit", event: "PostToolUse",
+                        category: .edit, meta: LineMeta(files: [file]))
+    }
+
+    @Test func anEarlierTurnsFilesAreNotAConflict() {
+        var book = SessionBook()
+        book.apply(prompt(.claude, "a", at: now - 400_000), nowMs: now)
+        book.apply(edit(.claude, "a", "Sources/Auth.swift", at: now - 390_000), nowMs: now)
+        // A new turn: the files of the last one are not this one's.
+        book.apply(prompt(.claude, "a", at: now - 100_000), nowMs: now)
+        book.apply(edit(.claude, "a", "Sources/Other.swift", at: now - 90_000), nowMs: now)
+        book.apply(prompt(.codex, "b", at: now - 80_000), nowMs: now)
+        book.apply(edit(.codex, "b", "Sources/Auth.swift", at: now - 60_000), nowMs: now)
+        #expect(book.sessions[SessionKey(.claude, "a")]?.changedFiles == ["Sources/Other.swift"])
+        #expect(SessionConflicts.detect(in: book, nowMs: now).isEmpty)
+
+        // The same file in both live turns is one.
+        book.apply(edit(.claude, "a", "Sources/Auth.swift", at: now - 30_000), nowMs: now)
+        let conflicts = SessionConflicts.detect(in: book, nowMs: now)
+        #expect(conflicts[SessionKey(.claude, "a")]?.map(\.displayName) == ["Auth.swift"])
+        #expect(conflicts[SessionKey(.codex, "b")]?.map(\.displayName) == ["Auth.swift"])
+    }
+
+    @Test func aFinishedTurnEditsNothingConcurrently() {
+        var book = SessionBook()
+        book.apply(prompt(.claude, "a", at: now - 200_000), nowMs: now)
+        book.apply(edit(.claude, "a", "Sources/Auth.swift", at: now - 190_000), nowMs: now)
+        book.apply(AttentionRecord(agent: .claude, kind: .turn, ms: now - 180_000, session: "a",
+                                   cwd: "/Users/me/code/Pulse", event: "Stop"), nowMs: now)
+        book.apply(prompt(.codex, "b", at: now - 80_000), nowMs: now)
+        book.apply(edit(.codex, "b", "Sources/Auth.swift", at: now - 60_000), nowMs: now)
+        #expect(SessionConflicts.detect(in: book, nowMs: now).isEmpty, "an unseen finished turn is not a concurrent edit")
+    }
+
+    @Test func theBeaconKeepsAwayInQuietMode() {
+        func visible(enabled: Bool = true, quiet: Bool = false, trayOpen: Bool = false,
+                     fixture: Bool = false, anyBlocked: Bool = true, preview: Bool = false) -> Bool {
+            BeaconModel.isVisible(enabled: enabled, quiet: quiet, trayOpen: trayOpen,
+                                  fixture: fixture, anyBlocked: anyBlocked, preview: preview)
+        }
+        #expect(visible())
+        #expect(!visible(quiet: true), "quiet mode snoozes the pill like the banners")
+        #expect(!visible(enabled: false))
+        #expect(!visible(trayOpen: true))
+        #expect(!visible(anyBlocked: false))
+        #expect(!visible(fixture: true))
+        #expect(visible(enabled: false, quiet: true, anyBlocked: false, preview: true), "a preview is asked for")
+        #expect(!PulseSettings().floatingBeacon, "off until the person turns it on")
+    }
+
+    @Test func theBeaconNamesItsOwnAgent() {
+        var book = SessionBook()
+        book.apply(prompt(.codex, "x", at: now - 120_000, "Port the cache"), nowMs: now)
+        book.apply(AttentionRecord(agent: .opencode, kind: .permission, ms: now - 90_000,
+                                   message: "bash: rm -rf build", session: "o", cwd: "/w",
+                                   event: "permission.asked"), nowMs: now)
+        let state = TrayState.project(book: book, processes: [], context: TrayState.Context(nowMs: now))
+        let beacon = try? #require(BeaconModel.make(rows: state.rows, lang: .en, nowMs: now))
+        #expect(beacon?.agent == .opencode)
+        #expect(beacon?.accessibilityLabel.contains("OpenCode") == true)
+        #expect(beacon?.accessibilityLabel.contains("Claude") == false)
+        #expect(beacon?.headline.contains("rm -rf") == false, "the ask stays off a pill every Space and screen share can see")
+    }
+
+    @Test func statusJSONCarriesItsSchemaAndTheHooksHealth() throws {
+        var health = StatusCLI.Health()
+        health.logBytes = 2048
+        health.rotated = true
+        health.snapshot = true
+        StatusCLI.note(AttentionRecord(agent: .claude, kind: .working, ms: now - 42_000, session: "c",
+                                       event: "UserPromptSubmit", seq: 7), into: &health)
+        StatusCLI.note(AttentionRecord(agent: .claude, kind: .ignored, ms: now - 9_000,
+                                       message: PulseHookReceiver.Ignored.notInstalled.rawValue,
+                                       event: "PreCompact", seq: 9), into: &health)
+        StatusCLI.note(AttentionRecord(agent: .claude, kind: .dismiss, ms: now - 1_000, session: "c", seq: 10), into: &health)
+        #expect(health.logSeq == 10)
+        #expect(health.agents[.claude]?.lastEventMs == now - 9_000, "a dismiss is Pulse's own, not the hook")
+
+        let state = TrayState.project(book: SessionBook(), processes: [], context: TrayState.Context(nowMs: now))
+        let text = StatusCLI.render(state, format: .json, nowMs: now, health: health)
+        let json = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        #expect(json["schema"] as? Int == StatusCLI.schema)
+        let h = try #require(json["health"] as? [String: Any])
+        #expect(h["logBytes"] as? Int == 2048)
+        #expect(h["rotated"] as? Bool == true)
+        let claude = try #require((h["agents"] as? [String: Any])?["claude"] as? [String: Any])
+        #expect(claude["lastEventSeconds"] as? Int == 9)
+        #expect(claude["lastNotUsedSeconds"] as? Int == 9)
+        #expect(claude["lastNotUsedReason"] as? String == PulseHookReceiver.Ignored.notInstalled.rawValue)
+        #expect(!text.contains("PreCompact"), "seconds and the receiver's reason, never an event's words")
+    }
+
+    @Test func statusIsAskedForAnywhereInArgv() {
+        #expect(StatusCLI.run(arguments: ["pulse-hook", "--hook", "claude"]) == nil)
+        #expect(StatusCLI.run(arguments: ["pulse-hook", "--json", "--status"]) != nil)
+    }
+
+    @Test func theGitWalkNeverBorrowsHomesRepository() throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent("pulse-home-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: home) }
+        let notes = home.appendingPathComponent("notes/2026", isDirectory: true)
+        try fm.createDirectory(at: home.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: notes, withIntermediateDirectories: true)
+        try "ref: refs/heads/main\n".write(to: home.appendingPathComponent(".git/HEAD"), atomically: true, encoding: .utf8)
+        let homePath = home.standardizedFileURL.path
+        #expect(GitBranch.worktreeRoot(cwd: notes.path, home: homePath) == notes.path, "a dotfiles repo at ~ is not this folder's project")
+        #expect(GitBranch.resolve(cwd: notes.path, home: homePath) == "")
+        #expect(GitBranch.worktreeRoot(cwd: homePath, home: homePath) == homePath, "home itself still is")
+        #expect(GitBranch.resolve(cwd: homePath, home: homePath) == "main")
     }
 }

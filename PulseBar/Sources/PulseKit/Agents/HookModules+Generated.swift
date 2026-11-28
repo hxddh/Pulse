@@ -615,6 +615,18 @@ function current(event, base) {
     forget(own)
     return deliver(type, own, directory)
   }
+  // Archived (`session.archived`): the session is over, said once — the
+  // way 1.x says it (`session.updated` with `archived`), so no new event is
+  // installed. Unarchived: it may be said again.
+  if (type === "session.archived") {
+    if (child(own) || ARCHIVED.has(own)) return
+    mark(ARCHIVED, own, 256)
+    return deliver("session.updated", own, directory, { archived: true })
+  }
+  if (type === "session.unarchived") {
+    ARCHIVED.delete(own)
+    return
+  }
   if (type === "session.tool.input.started") {
     if (d.id) remember(CALLS, d.id, { name: text(d.name, 64), target: "", at: 0 }, 256)
     return

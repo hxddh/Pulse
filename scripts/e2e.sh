@@ -149,6 +149,11 @@ snapshot blocked claude
 status_json="$(deadline 10 "$LAUNCHER" --status --json)" || fail "launcher --status --json failed"
 python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["lamp"]=="waiting" and d["counts"]["blocked"]==1, d' "$status_json" \
   || fail "launcher --status --json unexpected output: $status_json"
+# `--status` anywhere in argv keeps stdout, and the JSON carries its schema
+# and the hooks' health.
+status_any="$(deadline 10 "$LAUNCHER" --json --status)" || fail "launcher --json --status failed"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["schema"]>=2 and "health" in d and d["health"]["logBytes"]>0, d' "$status_any" \
+  || fail "launcher --json --status unexpected output: $status_any"
 status_tmux="$(deadline 10 "$LAUNCHER" --status --tmux)" || fail "launcher --status --tmux failed"
 [[ "$status_tmux" == *"● 1"* ]] || fail "launcher --status --tmux unexpected output: $status_tmux"
 send claude PostToolUse

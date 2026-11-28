@@ -55,7 +55,7 @@ package struct PulseSettings: Equatable, Codable, Sendable {
     package var menuBarStyle: MenuBarStyle = .minimal
     /// Show a minimal non-activating floating beacon pill while any agent is waiting
     /// (visible even over Full Screen spaces; hidden when nothing is blocked).
-    package var floatingBeacon = true
+    package var floatingBeacon = false
 
     package init() {}
 
@@ -86,7 +86,7 @@ package struct PulseSettings: Equatable, Codable, Sendable {
         groupByProject = (try? c.decodeIfPresent(Bool.self, forKey: .groupByProject)) ?? false
         let barRaw = (try? c.decodeIfPresent(String.self, forKey: .menuBarStyle)) ?? nil
         menuBarStyle = barRaw.flatMap(MenuBarStyle.init(rawValue:)) ?? .minimal
-        floatingBeacon = (try? c.decodeIfPresent(Bool.self, forKey: .floatingBeacon)) ?? true
+        floatingBeacon = (try? c.decodeIfPresent(Bool.self, forKey: .floatingBeacon)) ?? false
     }
 
     package func encode(to encoder: any Encoder) throws {

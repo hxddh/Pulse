@@ -26,14 +26,7 @@ package enum PulseBarMain {
         if ProcessInfo.processInfo.arguments.contains("--selftest") {
             exit(PulseSelfTest.run() ? 0 : 1)
         }
-        if ProcessInfo.processInfo.arguments.contains("--status") {
-            let arguments = ProcessInfo.processInfo.arguments
-            let format: StatusCLI.Format = arguments.contains("--json")
-                ? .json
-                : arguments.contains("--tmux") ? .tmux : .plain
-            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-            let state = StatusCLI.loadState(nowMs: nowMs)
-            let output = StatusCLI.render(state, format: format, nowMs: nowMs)
+        if let output = StatusCLI.run(arguments: ProcessInfo.processInfo.arguments) {
             if !output.isEmpty {
                 FileHandle.standardOutput.write(Data((output + "\n").utf8))
             }

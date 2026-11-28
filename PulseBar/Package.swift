@@ -1,5 +1,6 @@
-// swift-tools-version: 6.2
-// Xcode 26 / Swift 6.2. Every target is in the Swift 6 language mode
+// swift-tools-version: 6.4
+// Xcode 27 / Swift 6.4 (CI and releases build on the `xcode-27` image; the
+// app still deploys to macOS 14). Every target is in the Swift 6 language mode
 // (complete concurrency checking is the language, not a flag); every product
 // target treats every warning as an error through the supported setting
 // rather than `unsafeFlags`.

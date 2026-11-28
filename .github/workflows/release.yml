@@ -116,7 +116,10 @@ jobs:
     name: Build, package, publish
     needs: decide
     if: needs.decide.outputs.release == 'true'
-    runs-on: macos-26
+    # The same image and Xcode as CI's build job.
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
     # contents: write publishes the Release and creates its tag; id-token and
     # attestations let actions/attest-build-provenance sign a SLSA provenance
     # statement for the DMG (Sigstore, keyless), which

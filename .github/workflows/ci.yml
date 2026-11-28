@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.13"
       # The one gate list. release.yml, scripts/release.sh and package.sh
       # call the same script, so the lists can no longer drift apart.
       - name: Source gates
@@ -36,7 +36,12 @@ jobs:
 
   build:
     name: Build & test (macOS)
-    runs-on: macos-26
+    # macOS 27 with Xcode 27 (Swift 6.4, the macOS 27 SDK). The Xcode is
+    # named, not the image's default, so a default moving under us is a
+    # commit, not a surprise.
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
       - name: Show toolchain

@@ -50,7 +50,7 @@ switches on an agent or spells a vendor word (`catalog_check`).
   `events.1.tsv`); beside it only `settings.json`, the install ledger,
   `debug.log`, `hook-ping` and `snapshot.json` (a cache of the replay,
   ignored when it does not decode). The app appends only `dismiss` lines.
-  Banner bookkeeping and turn watches are in memory. A log that is not v10
+  Banner bookkeeping, turn watches and the report's `Vitals` (counts since launch) are in memory; `DebugLog` mirrors to the unified log. A log that is not v10
   is started over, never migrated.
 - **Every heard event is one line** — a state line or an `ignored` line
   saying why, never the payload's words.

@@ -100,6 +100,9 @@ final class StatusStore {
     /// has read them, so a store a test or a fixture builds never touches
     /// the developer's own file or login items.
     @ObservationIgnored private var started = false
+    /// Fires once when quiet mode's snooze runs out, so the waits queued
+    /// during quiet are delivered then — not at the next minute tick.
+    @ObservationIgnored private var quietEndTask: Task<Void, Never>?
 
     let engine: ScanEngine
     let notifier: WaitNotifier
@@ -144,6 +147,7 @@ final class StatusStore {
         applyShortcut()
         applyDirectJumpShortcut()
         engine.start()
+        scheduleQuietEnd()
         DebugLog.write("start armed")
     }
 
@@ -256,12 +260,36 @@ final class StatusStore {
         let until = nowMs + Int64(max(1, minutes)) * 60 * 1000
         set(\.quietUntilMs, until)
         engine.project(nowMs: nowMs)
+        scheduleQuietEnd(nowMs: nowMs)
+    }
+
+    /// Arm the one-shot that ends quiet mode at its deadline (or cancel it
+    /// when quiet is off). The deadline is a moment, not a tick: when it
+    /// passes, one projection clears the snooze and the queued waits that
+    /// are still open go out at once.
+    private func scheduleQuietEnd(nowMs: Int64 = ScanEngine.nowMs()) {
+        quietEndTask?.cancel()
+        quietEndTask = nil
+        let until = settings.quietUntilMs
+        guard until > 0 else { return }
+        let delayMs = max(0, until - nowMs) + 250
+        quietEndTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.quietEndTask = nil
+            guard self.settings.quietUntilMs == until else { return }
+            DebugLog.write("quiet ended queued=\(self.notifier.ledger.queuedKeys.count)")
+            self.engine.project()
+            self.notifier.deliverPendingIfPossible()
+        }
     }
 
     /// Resume notification banners immediately and deliver any still-open waits queued during quiet mode.
     func resumeQuiet() {
         guard settings.quietUntilMs != 0 else { return }
         set(\.quietUntilMs, 0)
+        quietEndTask?.cancel()
+        quietEndTask = nil
         engine.project()
         notifier.deliverPendingIfPossible()
     }
@@ -410,7 +438,9 @@ final class StatusStore {
         guard appliedLaunchAtLogin != settings.launchAtLogin else { return }
         appliedLaunchAtLogin = settings.launchAtLogin
         let enabled = settings.launchAtLogin
-        DispatchQueue.global(qos: .utility).async {
+        // `[self]`: the outer closure holds the store for the moment the
+        // call takes (as it always did); the main-actor hop holds it weakly.
+        DispatchQueue.global(qos: .utility).async { [self] in
             let state = LoginItem.setEnabled(enabled)
             Task { @MainActor [weak self] in
                 self?.land(\.loginItem, state)
@@ -436,7 +466,7 @@ final class StatusStore {
     /// the truth; the setting follows it, quietly: saved, nothing applied.
     func refreshLoginItem() {
         guard started, !previewFixtureActive else { return }
-        DispatchQueue.global(qos: .utility).async {
+        DispatchQueue.global(qos: .utility).async { [self] in
             let state = LoginItem.state
             Task { @MainActor [weak self] in
                 guard let self else { return }
