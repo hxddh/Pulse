@@ -268,16 +268,10 @@ package struct TrayRowModel: Equatable {
             if let step = facts.lastStep {
                 return SecondLine(kind: .step, text: truncate(stepLine(step, nowMs: nowMs, lang: lang), 140))
             }
-            if let badge = SessionConflicts.badgeText(row.conflictingFiles) {
-                return SecondLine(kind: .warning, text: truncate(String(format: L10n.t(.conflictRowLine, lang), badge), 140))
-            }
             return nil
         case .yourTurn:
             if facts.failedTurn, !facts.lastError.isEmpty {
                 return SecondLine(kind: .failure, text: truncate(String(format: L10n.t(.failedTurnLine, lang), facts.lastError), 140))
-            }
-            if let badge = SessionConflicts.badgeText(row.conflictingFiles) {
-                return SecondLine(kind: .warning, text: truncate(String(format: L10n.t(.conflictRowLine, lang), badge), 140))
             }
             return nil
         case .recent, .processOnly:

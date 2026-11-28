@@ -28,6 +28,12 @@ final class WaitNotifier {
     /// in-flight until its callback arrives so a fast follow-up scan cannot
     /// post a duplicate or mark a failed request as delivered.
     private(set) var inFlight: Set<SessionKey> = []
+    /// Banner counts since launch, for the report (`Vitals`): accepted,
+    /// refused, withdrawn, held during quiet mode. In memory only.
+    private(set) var bannersPosted = 0
+    private(set) var bannersRefused = 0
+    private(set) var bannersWithdrawn = 0
+    private(set) var quietHeld = 0
     /// Sessions that currently have a delivered "Done" banner in Notification
     /// Center — withdrawn as soon as the session moves on, is seen, or leaves.
     private(set) var doneBannerKeys: Set<SessionKey> = []
@@ -101,6 +107,7 @@ final class WaitNotifier {
         // automatically instead of being silently lost.
         if model.settings.isQuiet(at: nowMs) {
             for waiting in edges { ledger.markQueued(waiting.key) }
+            quietHeld += edges.count
             return
         }
         // Owed banners are rebuilt from this projection's rows: a wait that
@@ -154,6 +161,7 @@ final class WaitNotifier {
     private func withdraw(_ ids: Set<String>) {
         guard !ids.isEmpty else { return }
         withdrawBanners(ids.sorted())
+        bannersWithdrawn += ids.count
         DebugLog.write("waiting banners withdrawn n=\(ids.count)")
     }
 
@@ -297,6 +305,7 @@ final class WaitNotifier {
         // A banner Notification Center refused is said in the tray, not
         // only in debug.log; the next accepted one clears it.
         model?.land(\.waitingBannerFailed, !success)
+        if success { bannersPosted += 1 } else { bannersRefused += 1 }
         if success {
             // Answered while the request was in flight: it goes as it came.
             withdraw(ledger.markNotified(key, nowMs: nowMs, bannerID: bannerID))

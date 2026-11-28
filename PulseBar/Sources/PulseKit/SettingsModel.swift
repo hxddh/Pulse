@@ -129,7 +129,7 @@ package struct SettingsModel: Equatable {
     package var directJumpNote: String?
     package var groupByProject = false
     package var menuBarStyle: MenuBarStyle = .minimal
-    package var floatingBeacon = true
+    package var floatingBeacon = false
     /// Agents whose finished turns can be opted into "Done" banners (present on this Mac).
     package var notifyDoneCandidates: [AgentID] = []
     package var notifyDoneAgents: Set<AgentID> = []
@@ -372,6 +372,8 @@ package struct SettingsModel: Equatable {
         package var loginItem: LoginItemState? = nil
         /// Every listed session, as the few facts that say how Pulse reads it.
         package var sessions: [ReportSession] = []
+        /// What Pulse did since launch (`Vitals`); nil leaves the section out.
+        package var vitals: Vitals? = nil
 
         package init(
             version: String,
@@ -382,7 +384,8 @@ package struct SettingsModel: Equatable {
             notifyAuthorized: Bool? = nil,
             launchAtLogin: Bool,
             loginItem: LoginItemState? = nil,
-            sessions: [ReportSession] = []
+            sessions: [ReportSession] = [],
+            vitals: Vitals? = nil
         ) {
             self.version = version
             self.macOS = macOS
@@ -393,6 +396,7 @@ package struct SettingsModel: Equatable {
             self.launchAtLogin = launchAtLogin
             self.loginItem = loginItem
             self.sessions = sessions
+            self.vitals = vitals
         }
     }
 
@@ -474,6 +478,9 @@ package struct SettingsModel: Equatable {
         for agent in AgentID.priority {
             let connection = input.connections.first { $0.agent == agent } ?? Connection(agent: agent, install: .notInstalled)
             lines.append(connection.reportLine(present: input.present.contains(agent), nowMs: input.nowMs))
+        }
+        if let vitals = input.vitals {
+            lines += vitals.reportLines(nowMs: input.nowMs)
         }
         lines.append(input.sessions.isEmpty ? "sessions: none listed" : "sessions:")
         lines += input.sessions.map { $0.line(nowMs: input.nowMs) }

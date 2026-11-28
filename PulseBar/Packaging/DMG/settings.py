@@ -32,8 +32,9 @@ if _guide:
     icon_locations[os.path.basename(_guide)] = tuple(_pos["guide"])
     hide_extensions.append(os.path.basename(_guide))
 
+# dmgbuild 2 builds with diskutil and no longer takes a compression level
+# (it warns on one); UDZO is its default zlib level.
 format = "UDZO"
-compression_level = 9
 filesystem = "HFS+"
 
 icon = defines.get("icon") or None  # noqa: F821

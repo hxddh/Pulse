@@ -226,10 +226,12 @@ package enum AgentProcesses {
     private static let interpreterEvalFlags: Set<String> = ["-e", "--eval", "-p", "--print"]
 
     /// Interpreter flags that take a following argument token before the script.
+    /// `--inspect` / `--inspect-brk` are not among them: their address is
+    /// only ever attached with `=` (`node --inspect pi.js` runs `pi.js`).
     private static let interpreterValueFlags: Set<String> = [
         "-r", "--require", "--import", "--loader", "--experimental-loader",
         "--env-file", "--env-file-if-exists", "--conditions", "-C",
-        "--config", "-c", "--cwd", "--preload", "--inspect", "--inspect-brk",
+        "--config", "-c", "--cwd", "--preload",
         "--max-old-space-size", "--title",
     ]
 

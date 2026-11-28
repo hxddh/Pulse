@@ -15,11 +15,18 @@ package enum GitBranch {
     /// Resolve the branch name for `cwd`, or "" when not in a Git worktree or
     /// on a detached HEAD.
     package static func resolve(cwd: String) -> String {
+        resolve(cwd: cwd, home: NSHomeDirectory())
+    }
+
+    /// `resolve(cwd:)` with the home folder given (tests).
+    package static func resolve(cwd: String, home: String) -> String {
         let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("/") else { return "" }
         let fm = FileManager.default
-        var current = URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL
+        let start = URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL
+        var current = start
         for _ in 0..<maxDepth {
+            if isBorrowedHome(current, start: start, home: home) { break }
             let dotGit = current.appendingPathComponent(".git")
             var isDir: ObjCBool = false
             if fm.fileExists(atPath: dotGit.path, isDirectory: &isDir) {
@@ -46,11 +53,18 @@ package enum GitBranch {
     /// `cwd` (walks up at most `maxDepth` parents for `.git`), or return `cwd`
     /// unchanged when not inside a Git checkout. Zero subprocesses.
     package static func worktreeRoot(cwd: String) -> String {
+        worktreeRoot(cwd: cwd, home: NSHomeDirectory())
+    }
+
+    /// `worktreeRoot(cwd:)` with the home folder given (tests).
+    package static func worktreeRoot(cwd: String, home: String) -> String {
         let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("/") else { return cwd }
         let fm = FileManager.default
-        var current = URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL
+        let start = URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL
+        var current = start
         for _ in 0..<maxDepth {
+            if isBorrowedHome(current, start: start, home: home) { break }
             let dotGit = current.appendingPathComponent(".git")
             if fm.fileExists(atPath: dotGit.path) {
                 return current.path
@@ -60,6 +74,16 @@ package enum GitBranch {
             current = parent
         }
         return trimmed
+    }
+
+    /// The walk reached the home folder from below it. A repository there
+    /// (a dotfiles `~/.git`) is not the project of a folder under home that
+    /// has none of its own: the walk stops, and the folder is not a checkout.
+    /// Starting at home itself still finds it.
+    package static func isBorrowedHome(_ folder: URL, start: URL, home: String) -> Bool {
+        let homePath = URL(fileURLWithPath: home, isDirectory: true).standardizedFileURL.path
+        guard homePath != "/", !homePath.isEmpty else { return false }
+        return folder.path == homePath && start.path != homePath
     }
 
     /// Parse a `.git` file's `gitdir: <path>` line (used by `git worktree` and

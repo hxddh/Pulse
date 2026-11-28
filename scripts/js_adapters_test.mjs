@@ -555,6 +555,23 @@ scenario("opencode 2.x · a subagent's form goes under the root", async () => {
   ]
 })
 
+scenario("opencode 2.x · an archived session ends once, a child's says nothing", async () => {
+  await currentRun([
+    ev("session.created", { sessionID: S2, title: "Port the cache" }),
+    ev("session.created", { sessionID: "ses_k", parentID: S2, title: "" }),
+    ev("session.archived", { sessionID: "ses_k" }),
+    ev("session.archived", { sessionID: S2 }),
+    ev("session.archived", { sessionID: S2 }),
+    ev("session.unarchived", { sessionID: S2 }),
+    ev("session.archived", { sessionID: S2 }),
+  ])
+  return [
+    oc("session.created", S2, { session_name: "Port the cache" }),
+    oc("session.updated", S2, { archived: true }),
+    oc("session.updated", S2, { archived: true }),
+  ]
+})
+
 // --- Run ----------------------------------------------------------------------
 
 let failed = 0

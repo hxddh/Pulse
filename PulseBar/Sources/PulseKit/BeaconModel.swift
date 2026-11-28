@@ -29,8 +29,6 @@ package struct BeaconModel: Equatable, Sendable {
     package var project: String
     package var headline: String
     package var waitAge: String
-    /// True when the primary wait (or another blocked session) also has a file conflict.
-    package var hasConflict: Bool
     /// True while notification banners are snoozed (quiet mode).
     package var quiet: Bool
     /// True when shown temporarily via Settings' "Preview" button.
@@ -39,21 +37,32 @@ package struct BeaconModel: Equatable, Sendable {
 
     /// Sample beacon shown for 5 seconds when the user clicks "Preview" in Settings
     /// (and used by `SurfaceFixtures` for QA visual regression).
-    package static func preview(lang: ResolvedLanguage, blockedCount: Int = 2, hasConflict: Bool = true) -> BeaconModel {
-        BeaconModel(
+    package static func preview(lang: ResolvedLanguage, blockedCount: Int = 2) -> BeaconModel {
+        let agent = AgentID.claude
+        let headline = L10n.waitKind(.permission, lang)
+        return BeaconModel(
             lang: lang,
             blockedCount: blockedCount,
             queueIndex: 1,
-            primaryKey: SessionKey(.claude, "preview-beacon"),
-            agent: .claude,
+            primaryKey: SessionKey(agent, "preview-beacon"),
+            agent: agent,
             project: "Pulse",
-            headline: "Bash: swift test --parallel",
+            headline: headline,
             waitAge: L10n.duration(180, lang),
-            hasConflict: hasConflict,
             quiet: false,
             isPreview: true,
-            accessibilityLabel: "\(blockedCount) \(L10n.t(.waitingN, lang)), Claude, Pulse"
+            accessibilityLabel: "\(blockedCount) \(L10n.t(.waitingN, lang)), \(agent.displayName), Pulse, \(headline)"
         )
+    }
+
+    /// Whether the pill is on screen. A preview always is; otherwise only
+    /// when the person turned it on, quiet mode is not snoozing
+    /// interruptions, the tray is closed and something is blocked. Pure.
+    package static func isVisible(
+        enabled: Bool, quiet: Bool, trayOpen: Bool, fixture: Bool, anyBlocked: Bool, preview: Bool
+    ) -> Bool {
+        if preview { return true }
+        return enabled && !quiet && !trayOpen && !fixture && anyBlocked
     }
 
     package static func make(
@@ -65,11 +74,11 @@ package struct BeaconModel: Equatable, Sendable {
         let blocked = rows.filter(\.isBlocked)
         guard let primary = blocked.first else { return nil }
 
-        let rawAsk = TrayRowModel.ask(primary)
+        // The pill floats over every Space and over a shared screen, so it
+        // never shows the ask itself (a command, a question): the session's
+        // task, else what kind of wait it is. The ask is one click away.
         let baseHeadline: String
-        if let rawAsk, !rawAsk.isEmpty {
-            baseHeadline = rawAsk
-        } else if let task = primary.usefulTask {
+        if let task = primary.usefulTask {
             baseHeadline = task
         } else if let wait = primary.wait {
             baseHeadline = L10n.waitKind(wait.kind, lang)
@@ -86,7 +95,6 @@ package struct BeaconModel: Equatable, Sendable {
         } else {
             age = ""
         }
-        let hasConflict = blocked.contains { !$0.conflictingFiles.isEmpty }
 
         var spoken = [
             blocked.count == 1
@@ -106,7 +114,6 @@ package struct BeaconModel: Equatable, Sendable {
             project: project,
             headline: headline,
             waitAge: age,
-            hasConflict: hasConflict,
             quiet: quiet,
             accessibilityLabel: spoken.joined(separator: ", ")
         )

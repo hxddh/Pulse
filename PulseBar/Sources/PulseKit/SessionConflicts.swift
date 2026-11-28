@@ -3,10 +3,12 @@ import Foundation
 /// Detects concurrent file edits across live coding-agent sessions purely from
 /// the tool-activity facts already held in `SessionBook`.
 ///
-/// Zero subprocesses, zero network, zero disk reads: two active sessions
-/// (`running`, `needsYou`, or an unseen `yourTurn`) that modified the same
-/// resolved path in their current turn are flagged so the user can prevent
-/// silent merge/overwrite clobbering across parallel agents.
+/// Zero subprocesses, zero network, zero disk reads: two sessions whose turn
+/// is live (`running` or `needsYou`) that modified the same resolved path in
+/// that turn are flagged. A finished turn is not a concurrent edit, and a
+/// file an earlier turn touched is not this turn's (`SessionBook` clears the
+/// turn's files at each prompt). Shown on the detail page, with a jump to
+/// the other session, and as a quiet icon on the row.
 package struct FileConflict: Equatable, Hashable, Sendable {
     /// Canonical absolute path of the overlapping file.
     package var path: String
@@ -94,12 +96,12 @@ package enum SessionConflicts {
         return result
     }
 
-    /// Active sessions whose current turn edits are still relevant for conflict
-    /// detection: running, blocked, or an unseen finished turn.
+    /// Sessions whose turn is live: running or blocked. A turn that ended
+    /// (even unseen) edits nothing concurrently.
     private static func isActive(_ session: SessionBook.Session, nowMs: Int64) -> Bool {
         switch TrayState.status(of: session, nowMs: nowMs) {
-        case .needsYou, .running, .yourTurn: return true
-        case .recent, .processOnly: return false
+        case .needsYou, .running: return true
+        case .yourTurn, .recent, .processOnly: return false
         }
     }
 

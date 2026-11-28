@@ -41,7 +41,7 @@ struct PulseSettingsTests {
         original.shortcut = .optionCommandP
         original.groupByProject = true
         original.menuBarStyle = .counts
-        original.floatingBeacon = false
+        original.floatingBeacon = true
         original.notifyLongTurnSeconds = 300
         original.notificationSound = .distinct
         original.quietUntilMs = 1_700_000_000_000
@@ -69,7 +69,7 @@ struct PulseSettingsTests {
         #expect(d.notificationSound == .default)
         #expect(d.quietUntilMs == 0)
         #expect(d.menuBarStyle == .minimal)
-        #expect(d.floatingBeacon)
+        #expect(!d.floatingBeacon, "the beacon floats over every Space: off until asked for")
         let reparsed = try roundTrip(d)
         #expect(reparsed == d)
     }

@@ -577,6 +577,10 @@ package struct SessionBook: Equatable, Codable {
         session.turnFailedSteps = 0
         session.runningSteps = []
         session.digest = TurnDigest()
+        // The files a batch changed are this turn's: a new turn starts with
+        // none, so the conflict radar never matches a file an earlier turn
+        // touched.
+        session.changedFiles = []
         let text = TitleHeuristics.promptTitle(record.message)
         guard !text.isEmpty else { return }
         session.lastPrompt = text

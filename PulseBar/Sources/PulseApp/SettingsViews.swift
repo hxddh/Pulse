@@ -140,8 +140,19 @@ extension StatusStore {
             notifyAuthorized: notifyAuthorized,
             launchAtLogin: settings.launchAtLogin,
             loginItem: loginItem,
-            sessions: rows.map { SettingsModel.ReportSession($0, facts: facts(for: $0.key)) }
+            sessions: rows.map { SettingsModel.ReportSession($0, facts: facts(for: $0.key)) },
+            vitals: vitals
         ))
+    }
+
+    /// The engine's and the notifier's counts since launch, together.
+    var vitals: Vitals {
+        var v = engine.currentVitals
+        v.bannersPosted = notifier.bannersPosted
+        v.bannersRefused = notifier.bannersRefused
+        v.bannersWithdrawn = notifier.bannersWithdrawn
+        v.quietQueued = notifier.quietHeld
+        return v
     }
 
     func copyReport() {

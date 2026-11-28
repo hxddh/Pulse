@@ -261,9 +261,14 @@ installed hook from running (`HookContract.offSwitches`,
 `allowManagedHooksOnly` / `disableAllHooks: true` in
 `/Library/Application Support/ClaudeCode/managed-settings.json` or
 `managed-settings.d/*.json` ("a managed policy keeps Claude from running
-it"); Copilot's `disableAllHooks: true` in `~/.copilot/settings.json`
-(cli-config-dir-reference: it disables repository- and user-level hooks;
-Copilot documents no managed-only switch). A project's own `disableAllHooks: false` can override the user's
+it"); Copilot's `allowManagedHooksOnly: true` or
+`strictPluginOnlyCustomization: true` in
+`/Library/Application Support/GitHubCopilot/managed-settings.json`
+(hooks-reference, "Managed hook restrictions": user and standalone hooks
+are blocked — "a managed policy keeps Copilot from running it"; the MDM
+plist and the strict key's array form are not read), then its
+`disableAllHooks: true` in `~/.copilot/settings.json`
+(cli-config-dir-reference: it disables repository- and user-level hooks). A project's own `disableAllHooks: false` can override the user's
 `true`; Pulse reads only the user file and says so as a warning, not a
 verdict. Codex trusts each hook by a hash of its entry
 (`engine/discovery.rs`): any change Pulse makes leaves its entries
