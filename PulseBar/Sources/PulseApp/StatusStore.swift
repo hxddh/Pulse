@@ -438,7 +438,9 @@ final class StatusStore {
         guard appliedLaunchAtLogin != settings.launchAtLogin else { return }
         appliedLaunchAtLogin = settings.launchAtLogin
         let enabled = settings.launchAtLogin
-        DispatchQueue.global(qos: .utility).async {
+        // `[self]`: the outer closure holds the store for the moment the
+        // call takes (as it always did); the main-actor hop holds it weakly.
+        DispatchQueue.global(qos: .utility).async { [self] in
             let state = LoginItem.setEnabled(enabled)
             Task { @MainActor [weak self] in
                 self?.land(\.loginItem, state)
@@ -464,7 +466,7 @@ final class StatusStore {
     /// the truth; the setting follows it, quietly: saved, nothing applied.
     func refreshLoginItem() {
         guard started, !previewFixtureActive else { return }
-        DispatchQueue.global(qos: .utility).async {
+        DispatchQueue.global(qos: .utility).async { [self] in
             let state = LoginItem.state
             Task { @MainActor [weak self] in
                 guard let self else { return }
