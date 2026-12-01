@@ -150,7 +150,7 @@ package enum HooksInstaller {
             return AgentResult(agent: agent, report: try body(), failure: nil)
         } catch {
             let reason = Self.failure(of: error)
-            DebugLog.write("hooks \(agent.rawValue) \(reason.rawValue): \(error.localizedDescription)")
+            DebugLog.write("hooks \(agent.rawValue) \(reason.rawValue): \(DebugLog.error(error))")
             return AgentResult(agent: agent, report: error.localizedDescription, failure: reason)
         }
     }
@@ -353,7 +353,7 @@ package enum HooksInstaller {
                 updated.append(agent)
                 DebugLog.write("hooks auto-synced \(agent.rawValue)")
             } catch {
-                DebugLog.write("hooks auto-sync failed \(agent.rawValue): \(error.localizedDescription)")
+                DebugLog.write("hooks auto-sync failed \(agent.rawValue): \(DebugLog.error(error))")
             }
         }
         if ledgerChanged {

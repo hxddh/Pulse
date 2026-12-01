@@ -17,6 +17,9 @@ The checks are the ones that guard a real fact; prose checks went.
    no enumeration of every running app; and no tokens, context, cost or
    plan: no source reads `usage`, `token_count`, `rate_limits`, `cost` (or
    their cousins) from a payload or a module's event — an owner decision.
+   The debug log (mirrored, public, to the unified log) interpolates no
+   session id, path, error description or payload words: those go through
+   `DebugLog.key` / `error` / `file`.
 4. Vendor sources — every agent has an entry in
    docs/vendor-formats.json with a `hooks` block: the roster is exactly the
    six supported agents; each has a `HookContract` whose events are never
@@ -216,6 +219,62 @@ def check_privacy(problems: list[str]) -> None:
         )):
             problems.append(f"{name} must not enumerate every running app")
     check_no_tokens(problems)
+    check_log_lines(problems)
+
+
+# The debug log is mirrored, public, to the unified log: a line may carry
+# counts, states, agent names and event names — never a session id, a path,
+# an error's description (it names files) or a payload's words. A row key
+# goes through `DebugLog.key`, an error through `DebugLog.error`, a file
+# through `DebugLog.file`; the receiver's reason and an event's name through
+# `Connection.reportReason` / `reportEvent`. QA code never ships and is not
+# checked.
+LOG_SAFE = ("DebugLog.key(", "DebugLog.error(", "DebugLog.file(",
+            "Connection.reportReason(", "Connection.reportEvent(")
+LOG_RISKY = re.compile(
+    r"localizedDescription|\.path\b|\burl\b|\bcwd\b|\bproject\b|\btitle\b|\bprompt\b"
+    r"|\bkey\b|\bid\b|\bmessage\b|\bsession\b|\bpayload\b|\btext\b|\bcommand\b"
+)
+
+
+def log_calls(code: str):
+    """Each `DebugLog.write(...)` call's argument text and its line number."""
+    start = 0
+    while (at := code.find("DebugLog.write(", start)) != -1:
+        i = at + len("DebugLog.write(")
+        depth, j = 1, i
+        while j < len(code) and depth:
+            depth += {"(": 1, ")": -1}.get(code[j], 0)
+            j += 1
+        yield code[i:j - 1], code.count("\n", 0, at) + 1
+        start = j
+
+
+def interpolations(arg: str):
+    """The expressions inside `\\(...)` in a string literal argument."""
+    k = 0
+    while (at := arg.find("\\(", k)) != -1:
+        i, depth = at + 2, 1
+        j = i
+        while j < len(arg) and depth:
+            depth += {"(": 1, ")": -1}.get(arg[j], 0)
+            j += 1
+        yield arg[i:j - 1]
+        k = j
+
+
+def check_log_lines(problems: list[str]) -> None:
+    for path in sorted(SOURCES.rglob("*.swift")):
+        if "PulseQA" in path.parts or path.name == "DebugLog.swift":
+            continue
+        code = re.sub(r"(?m)^[ \t]*//.*$", "", path.read_text(encoding="utf-8"))
+        for arg, number in log_calls(code):
+            for expr in interpolations(arg):
+                if expr.strip().startswith(LOG_SAFE):
+                    continue
+                if LOG_RISKY.search(expr):
+                    problems.append(f"{path.name}:{number}: debug log interpolates {expr.strip()!r} — "
+                                    "a key, path, error or payload goes through DebugLog.key/error/file")
 
 
 # Tokens, context, cost and plan are not shown — a decision. A payload key

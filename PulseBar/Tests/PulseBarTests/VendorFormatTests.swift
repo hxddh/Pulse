@@ -58,7 +58,7 @@ struct VendorDriftTests {
         #expect(HookContract.toolActivityEvents.isDisjoint(with: HookContract.gatingEvents))
     }
 
-    /// Pi (pinned at 2126569): a tool's start says what runs now and is
+    /// Pi (pinned at 2e77cf4): a tool's start says what runs now and is
     /// never an answer; the events that can cancel a session switch, fork,
     /// compaction or tree move are gating and never installed; the folder
     /// Pi's extensions load from can be moved by `PI_CODING_AGENT_DIR`,
@@ -79,7 +79,7 @@ struct VendorDriftTests {
         #expect(!AgentID.claude.spec.reportsOwnPID)
     }
 
-    /// Claude (docs checked 2026-10-17) and Codex (pinned at 065e18b): the
+    /// Claude (docs checked 2026-12-01) and Codex (pinned at 1640c74): the
     /// observe-only events step 2 installs, each async; never an event whose
     /// hook takes Claude's place; Codex's Interrupt at its 3 s cap; Codex's
     /// hook trust is bound to the entry's text.
@@ -105,7 +105,7 @@ struct VendorDriftTests {
         #expect(PulseHookReceiver.interpret(agent: .codex, event: "Interrupt", payload: [:])?.action == .stopped)
     }
 
-    /// OpenCode (pinned at v1.19.6 and v2.4.2): one plugin for both
+    /// OpenCode (pinned at v1.19.6 and v2.4.3): one plugin for both
     /// lines, reading the bus only — never a hook that can change a tool, a
     /// message or a permission. Its per-tool events make silence mean
     /// something; its asks are answered by the vendor's replies; the folder

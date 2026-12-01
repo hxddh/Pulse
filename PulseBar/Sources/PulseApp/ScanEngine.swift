@@ -68,7 +68,8 @@ final class ScanEngine {
     /// not used, the replay, the log, the scans (`Vitals`). In memory only;
     /// the report reads it.
     private(set) var vitals = Vitals()
-    /// When the launch replay's read was asked for; nil once it landed.
+    /// When the read that will land the launch replay was asked for; nil
+    /// once it landed.
     private var replayStartedMs: Int64?
     private var replaySignpost: OSSignpostIntervalState?
     /// Intervals for Instruments (`os_signpost`): the launch replay and each
@@ -170,10 +171,7 @@ final class ScanEngine {
         armed = true
         holdProjection = !Self.suppressBackgroundScansForTesting
         if snapshotURL == nil { snapshotURL = BookSnapshot.path }
-        let startMs = Self.nowMs()
-        vitals.startedMs = startMs
-        replayStartedMs = startMs
-        replaySignpost = Self.signposter.beginInterval("replay")
+        vitals.startedMs = Self.nowMs()
         restore()
         exitWatch.start { [weak self] pid in
             // Bind before the Task: the exit callback is @Sendable.
@@ -284,6 +282,12 @@ final class ScanEngine {
         reading.insert(source)
         switch source {
         case .events:
+            // The launch replay is timed from the read that lands it: a read
+            // that failed (and its back-off) is not the replay.
+            if !logRead {
+                replayStartedMs = Self.nowMs()
+                if replaySignpost == nil { replaySignpost = Self.signposter.beginInterval("replay") }
+            }
             let cursor = logCursor
             let readLog = self.readLog
             ioQueue.async { [weak self] in
@@ -363,8 +367,9 @@ final class ScanEngine {
         if baseline { replayLanded(lines: records.count, nowMs: nowMs) }
     }
 
-    /// The launch replay landed: how many lines, how long since the read was
-    /// asked for (read + reduce + first projection), from a snapshot or not.
+    /// The launch replay landed: how many lines, how long since the read
+    /// that landed it was asked for (read + reduce + first projection), from
+    /// a snapshot or not.
     private func replayLanded(lines: Int, nowMs: Int64) {
         vitals.replayLines = lines
         vitals.restoredSnapshot = restoredFromSnapshot
@@ -387,6 +392,10 @@ final class ScanEngine {
     /// up to a minute. The launch replay stays the baseline whenever it lands.
     func logReadFailed() {
         vitals.logReadFailures += 1
+        if let state = replaySignpost {
+            Self.signposter.endInterval("replay", state)
+            replaySignpost = nil
+        }
         DebugLog.write("event log read failed; keeping \(book.sessions.count) sessions")
         if holdProjection {
             holdProjection = false
@@ -425,7 +434,9 @@ final class ScanEngine {
     func apply(records: [AttentionRecord], nowMs: Int64, verifyPids: Bool = false) {
         for record in records {
             book.apply(record, nowMs: nowMs)
-            vitals.heard(record)
+            // "Since launch" counts what was heard while Pulse ran, not the
+            // history the launch replay reads (the replay has its own count).
+            if logRead { vitals.heard(record) }
             // A `dismiss` is Pulse's own: not the agent's hook speaking, so
             // not its "last event". An ignored line is — the hook ran.
             if record.kind != .dismiss, record.ms > 0 {

@@ -272,16 +272,32 @@ final class StatusStore {
         quietEndTask = nil
         let until = settings.quietUntilMs
         guard until > 0 else { return }
-        let delayMs = max(0, until - nowMs) + 250
+        let delayMs = Self.quietEndDelayMs(until: until, nowMs: nowMs)
         quietEndTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+            try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled, let self else { return }
             self.quietEndTask = nil
             guard self.settings.quietUntilMs == until else { return }
+            let now = ScanEngine.nowMs()
+            // A deadline past the longest wait: sleep again toward it.
+            guard !self.settings.isQuiet(at: now) else {
+                self.scheduleQuietEnd(nowMs: now)
+                return
+            }
             DebugLog.write("quiet ended queued=\(self.notifier.ledger.queuedKeys.count)")
             self.engine.project()
             self.notifier.deliverPendingIfPossible()
         }
+    }
+
+    /// How long the quiet-end task sleeps: until the deadline (and a beat
+    /// past it), but never more than a day at once — a deadline a hand-edited
+    /// `settings.json` put centuries away re-arms daily instead of
+    /// overflowing. Pure.
+    nonisolated static func quietEndDelayMs(until: Int64, nowMs: Int64) -> Int64 {
+        let day: Int64 = 86_400_000
+        let remaining = until > nowMs ? until - nowMs : 0
+        return min(remaining, day) + 250
     }
 
     /// Resume notification banners immediately and deliver any still-open waits queued during quiet mode.

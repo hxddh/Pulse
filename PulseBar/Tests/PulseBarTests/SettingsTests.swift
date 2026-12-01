@@ -42,6 +42,7 @@ struct PulseSettingsTests {
         original.groupByProject = true
         original.menuBarStyle = .counts
         original.floatingBeacon = true
+        original.beaconPlace = PulseSettings.BeaconPlace(x: 1200.5, y: 840, anchorRight: false)
         original.notifyLongTurnSeconds = 300
         original.notificationSound = .distinct
         original.quietUntilMs = 1_700_000_000_000
@@ -84,6 +85,18 @@ struct PulseSettingsTests {
             "mutedAgents", "notifyDoneAgents", "notifyLongTurnSeconds", "notificationSound",
             "quietUntilMs", "shortcut", "groupByProject", "menuBarStyle", "floatingBeacon",
         ])
+    }
+
+    /// The beacon's place is written only once it has one, and a place
+    /// that is not a pair of finite numbers is no place.
+    @Test func theBeaconPlaceIsASettingOnceItHasOne() throws {
+        var placed = PulseSettings()
+        placed.beaconPlace = PulseSettings.BeaconPlace(x: 10, y: 20, anchorRight: true)
+        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(placed)) as? [String: Any]
+        #expect(object?["beaconPlace"] != nil)
+        #expect(try decode(#"{"beaconPlace": {"x": 1, "y": 2, "anchorRight": false}}"#).beaconPlace
+                == PulseSettings.BeaconPlace(x: 1, y: 2, anchorRight: false))
+        #expect(try decode(#"{"beaconPlace": {"x": "left"}}"#).beaconPlace == nil)
     }
 
     // MARK: Tolerance

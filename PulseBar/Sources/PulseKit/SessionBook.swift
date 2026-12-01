@@ -187,9 +187,15 @@ package struct SessionBook: Equatable, Codable {
         return land(session, before: before) || superseded
     }
 
-    /// For a single-session CLI agent, starting or prompting a new session id
-    /// on the same live PID supersedes any older live session still bound to
-    /// that PID (e.g. Pi `/new` / `/resume` / `/fork` or Claude `/clear`).
+    /// For a single-session CLI agent, a new session id on the same live PID
+    /// supersedes any older live session still bound to that PID (Pi `/new`
+    /// / `/resume` / `/fork`, Claude `/clear`, a Codex or Copilot resume).
+    ///
+    /// The vendor's own start of a session (`started`) is the evidence: one
+    /// process runs one conversation, so the older one is over. A prompt
+    /// alone is weaker — it may be a pid two sessions resolved to — so it
+    /// never ends a session that is blocked: a wait the person can still be
+    /// shown is not hidden on an inference.
     private mutating func supersedeSameProcess(
         agent: AgentID,
         pid: Int32,
@@ -206,6 +212,7 @@ package struct SessionBook: Equatable, Codable {
         var changed = false
         for (otherKey, other) in sessions
         where otherKey != key && other.agent == agent && other.pid == pid && !other.isEnded && other.lastEventMs <= ms {
+            if signal == .prompt, case .blocked = other.state { continue }
             var copy = other
             copy.endReason = Self.switchedEndReason
             Self.set(&copy, .ended(atMs: ms), at: ms, event: "")

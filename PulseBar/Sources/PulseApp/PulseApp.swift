@@ -115,11 +115,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let launchHook, launchHook() {
             // QA took the launch over: a fixture, not this Mac's sessions.
         } else {
+            // The store reads settings.json first: the beacon's place lives there.
+            AppServices.store.start()
             let beacon = FloatingBeaconController(store: AppServices.store)
             floatingBeacon = beacon
             FloatingBeaconController.shared = beacon
             beacon.start()
-            AppServices.store.start()
         }
     }
 

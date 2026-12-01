@@ -291,6 +291,20 @@ struct EventFeedTests {
         AttentionRecord(agent: .claude, kind: .permission, ms: ms, message: "Bash: npm test", session: "s1", cwd: "/w/app", tool: "Bash", seq: seq)
     }
 
+    /// "Since launch" counts what was heard while Pulse ran: the history the
+    /// launch replay reads is the replay's own count, not the agents'.
+    @Test func theLaunchReplayIsNotCountedAsHeard() {
+        let store = StatusStore()
+        let history = numbered([tool("Read", t0 - 90_000), tool("Edit", t0 - 80_000), raise(t0 - 70_000)])
+        store.engine.landLog(chunk(history, end: 300), nowMs: t0)
+        #expect(store.engine.vitals.replayLines == 3)
+        #expect(store.engine.vitals.tallies[.claude] == nil, "the replay is history, not this launch")
+        let answer = tool("Bash", t0 - 1_000, seq: 4)
+        store.engine.landLog(chunk([answer], next: 5, end: 400), nowMs: t0)
+        #expect(store.engine.vitals.tallies[.claude]?.lines == 1)
+        #expect(store.engine.vitals.logSeq == 4)
+    }
+
     @Test func aRewrittenLogDoesNotReapplyWhatItKept() {
         let store = StatusStore()
         let block = raise(t0 - 60_000)

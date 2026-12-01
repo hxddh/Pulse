@@ -2622,6 +2622,26 @@ struct ReducerInvariantTests {
         #expect(LandingPlan.editor(handle: LandingHandle("term:JetBrains-JediTerm"), hostApp: nil) == .jetbrains)
     }
 
+    /// A prompt from another session id on the same pid is weaker evidence
+    /// than a start: it never hides a wait the person can still be shown.
+    @Test func aPromptOnTheSamePidNeverEndsABlockedSession() {
+        var book = SessionBook()
+        book.apply(AttentionRecord(agent: .codex, kind: .working, ms: t0, message: "Port it", session: "c-1",
+                                   cwd: "/w", pid: 5151, event: "UserPromptSubmit"), nowMs: t0 + 1)
+        book.apply(AttentionRecord(agent: .codex, kind: .working, ms: t0 + 1_000, message: "Other", session: "c-2",
+                                   cwd: "/w", pid: 5151, event: "UserPromptSubmit"), nowMs: t0 + 1_001)
+        #expect(book.sessions[SessionKey(.codex, "c-1")]?.isEnded == true, "an unblocked older session is superseded")
+
+        book.apply(AttentionRecord(agent: .claude, kind: .permission, ms: t0, message: "Bash: rm -rf build",
+                                   session: "k-1", cwd: "/w", pid: 6262, tool: "Bash", event: "PermissionRequest"), nowMs: t0 + 1)
+        book.apply(AttentionRecord(agent: .claude, kind: .working, ms: t0 + 1_000, message: "Elsewhere", session: "k-2",
+                                   cwd: "/w", pid: 6262, event: "UserPromptSubmit"), nowMs: t0 + 1_001)
+        #expect(book.sessions[SessionKey(.claude, "k-1")]?.isEnded == false, "a blocked session is not ended by a prompt")
+        book.apply(AttentionRecord(agent: .claude, kind: .start, ms: t0 + 2_000, session: "k-3",
+                                   cwd: "/w", pid: 6262, event: "SessionStart"), nowMs: t0 + 2_001)
+        #expect(book.sessions[SessionKey(.claude, "k-1")]?.isEnded == true, "the vendor's own start of a new session is")
+    }
+
     @Test func piEmptySessionIsIgnoredAndSamePidSwitchSupersedesOldSession() {
         // Pi events without a session id are ignored instead of creating a folder-keyed row.
         let noSession = PulseHookReceiver.record(

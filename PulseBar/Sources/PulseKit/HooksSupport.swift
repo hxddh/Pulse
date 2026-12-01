@@ -178,7 +178,7 @@ package enum HooksSupport {
                 return status(after: try HooksInstaller.install(agents: agents), keeping: previous)
             } catch {
                 let failure = HooksInstaller.failure(of: error)
-                DebugLog.write("hooks install failed \(failure.rawValue): \(error.localizedDescription)")
+                DebugLog.write("hooks install failed \(failure.rawValue): \(DebugLog.error(error))")
                 return .launcherFailed(failure)
             }
         }

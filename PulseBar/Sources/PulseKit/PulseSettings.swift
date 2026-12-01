@@ -56,6 +56,21 @@ package struct PulseSettings: Equatable, Codable, Sendable {
     /// Show a minimal non-activating floating beacon pill while any agent is waiting
     /// (visible even over Full Screen spaces; hidden when nothing is blocked).
     package var floatingBeacon = false
+    /// Where the person left the beacon: its origin in screen points and
+    /// which edge it hugs. nil until it is first dragged (the default corner).
+    package var beaconPlace: BeaconPlace?
+
+    package struct BeaconPlace: Equatable, Sendable, Codable {
+        package var x: Double
+        package var y: Double
+        package var anchorRight: Bool
+
+        package init(x: Double, y: Double, anchorRight: Bool) {
+            self.x = x
+            self.y = y
+            self.anchorRight = anchorRight
+        }
+    }
 
     package init() {}
 
@@ -63,6 +78,7 @@ package struct PulseSettings: Equatable, Codable, Sendable {
         case launchAtLogin, hooksNudgeOff, globalShortcut, directJumpShortcut
         case mutedAgents, notifyDoneAgents, notifyLongTurnSeconds, notificationSound
         case quietUntilMs, shortcut, groupByProject, menuBarStyle, floatingBeacon
+        case beaconPlace
     }
 
     package init(from decoder: any Decoder) throws {
@@ -87,6 +103,8 @@ package struct PulseSettings: Equatable, Codable, Sendable {
         let barRaw = (try? c.decodeIfPresent(String.self, forKey: .menuBarStyle)) ?? nil
         menuBarStyle = barRaw.flatMap(MenuBarStyle.init(rawValue:)) ?? .minimal
         floatingBeacon = (try? c.decodeIfPresent(Bool.self, forKey: .floatingBeacon)) ?? false
+        let place = (try? c.decodeIfPresent(BeaconPlace.self, forKey: .beaconPlace)) ?? nil
+        beaconPlace = place.flatMap { $0.x.isFinite && $0.y.isFinite ? $0 : nil }
     }
 
     package func encode(to encoder: any Encoder) throws {
@@ -104,6 +122,7 @@ package struct PulseSettings: Equatable, Codable, Sendable {
         try c.encode(groupByProject, forKey: .groupByProject)
         try c.encode(menuBarStyle.rawValue, forKey: .menuBarStyle)
         try c.encode(floatingBeacon, forKey: .floatingBeacon)
+        try c.encodeIfPresent(beaconPlace, forKey: .beaconPlace)
     }
 
     /// Whether banners are temporarily snoozed at `nowMs`.

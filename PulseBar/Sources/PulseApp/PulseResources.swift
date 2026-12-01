@@ -39,7 +39,7 @@ enum PulseResources {
             if let found = Bundle(url: candidate) {
                 return found
             }
-            DebugLog.write("resource bundle at \(candidate.path) exists but will not open")
+            DebugLog.write("resource bundle \(DebugLog.file(candidate)) exists but will not open")
         }
         DebugLog.write("resource bundle \(bundleName) not found — using drawn fallbacks")
         return nil
