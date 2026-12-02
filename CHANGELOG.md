@@ -28,7 +28,7 @@ All notable changes to Pulse are documented here.
 
 ### 已知限制
 
-- 仍没有在真机上跑过 `scripts/smoke.sh`；仓库未配置 Apple Developer ID 凭据，分发包是 ad-hoc 签名、未公证的 `preview` 构建，首次打开需在「隐私与安全性」里点「仍要打开」。这需要 owner 的 Apple 开发者账号，代码改不了。
+- **未经真机验证，由 owner 决定直接正式发布**：没有在真机上跑过 `scripts/smoke.sh`；仓库未配置 Apple Developer ID 凭据，分发包是 ad-hoc 签名、未公证的 `preview` 构建，首次打开需在「隐私与安全性」里点「仍要打开」。这需要 owner 的 Apple 开发者账号，代码改不了。
 - 漂移哨兵只识别至少两个词组成的事件名（`Stop`、`Notification` 这类单词事件只检查「仍存在」，不检查「新增」）。
 
 ## 40.1.0 — Calibrate（校）
