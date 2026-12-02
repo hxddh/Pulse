@@ -28,7 +28,7 @@ All notable changes to Pulse are documented here.
 - 编辑器（VS Code、Cursor 等）仍然只能落到项目窗口：不装扩展，没有办法选中某个终端面板。
 - Warp 的 `WARP_FOCUS_URL` 已在它的开源代码里，但官方文档还没写、不确定是从哪个正式版开始有；没有它时照旧打开应用。
 - 真实 Agent 的每晚验证需要 owner 在仓库里配置 `ANTHROPIC_API_KEY`；Codex、Cursor、Copilot、OpenCode 还没有纳入。
-- 仍没有在真机上跑过 `scripts/smoke.sh`；仓库未配置 Apple Developer ID 凭据，分发包是 ad-hoc 签名、未公证的 `preview` 构建，「需要你」的横幅在专注模式下可能被压住。
+- **未经真机验证，由 owner 决定直接正式发布**：没有在真机上跑过 `scripts/smoke.sh`；仓库未配置 Apple Developer ID 凭据，分发包是 ad-hoc 签名、未公证的 `preview` 构建，「需要你」的横幅在专注模式下可能被压住。
 
 ## 40.2.0 — Proof（证）
 
