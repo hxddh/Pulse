@@ -43,13 +43,14 @@ struct PulseSettingsTests {
         original.menuBarStyle = .counts
         original.floatingBeacon = true
         original.beaconPlace = PulseSettings.BeaconPlace(x: 1200.5, y: 840, anchorRight: false)
-        original.notifyLongTurnSeconds = 300
         original.notificationSound = .distinct
         original.quietUntilMs = 1_700_000_000_000
-        original = original.muting(.codex, true).muting(.claude, true)
-        original = original.notifyingDone(.cursor, true).notifyingDone(.codex, true)
-        #expect(original.mutedAgents == [.claude, .codex], "roster order")
-        #expect(original.notifyDoneAgents == [.codex, .cursor], "roster order")
+        original = original.setting(.claude, .off).setting(.pi, .waitsAndLongTurns)
+        original = original.setting(.cursor, .waitsAndTurns).setting(.copilot, .waits)
+        #expect(original.mutedAgents == [.claude])
+        #expect(original.notifiesDone(.cursor))
+        #expect(original.notifiesLongTurns(.pi))
+        #expect(original.banners[.copilot] == nil, "the default is not stored")
         #expect(original.isQuiet(at: 1_699_999_000_000))
         #expect(!original.isQuiet(at: 1_700_000_000_000))
         #expect(original.quietRemaining(at: 1_699_999_000_000, lang: .en) != nil)
@@ -65,8 +66,8 @@ struct PulseSettingsTests {
         #expect(d.globalShortcut, "the shortcut is on until turned off")
         #expect(!d.directJumpShortcut)
         #expect(d.mutedAgents.isEmpty)
-        #expect(d.notifyDoneAgents.isEmpty)
-        #expect(d.notifyLongTurnSeconds == 0)
+        #expect(AgentID.allCases.allSatisfy { d.banner($0) == .waits }, "a banner when it needs you; finished turns stay quiet")
+        #expect(!d.notifiesAnyTurn)
         #expect(d.notificationSound == .default)
         #expect(d.quietUntilMs == 0)
         #expect(d.menuBarStyle == .minimal)
@@ -82,7 +83,7 @@ struct PulseSettingsTests {
         let keys = Set(object?.keys.map { $0 } ?? [])
         #expect(keys == [
             "launchAtLogin", "hooksNudgeOff", "globalShortcut", "directJumpShortcut",
-            "mutedAgents", "notifyDoneAgents", "notifyLongTurnSeconds", "notificationSound",
+            "banners", "notificationSound",
             "quietUntilMs", "shortcut", "groupByProject", "menuBarStyle", "floatingBeacon",
         ])
     }
@@ -113,12 +114,28 @@ struct PulseSettingsTests {
         #expect(!decoded.launchAtLogin)
     }
 
-    /// A muted agent Pulse does not know is dropped, the rest kept.
-    @Test func anUnknownMutedAgentIsDropped() throws {
-        let decoded = try decode(#"{"mutedAgents": ["codex", "someday"]}"#)
-        #expect(decoded.mutedAgents == [.codex])
-        #expect(decoded.isMuted(.codex))
+    /// An agent or a choice Pulse does not know is dropped, the rest kept.
+    @Test func anUnknownBannerEntryIsDropped() throws {
+        let decoded = try decode(#"{"banners": {"pi": "off", "someday": "off", "claude": "sometimes"}}"#)
+        #expect(decoded.banners == [.pi: .off])
+        #expect(decoded.isMuted(.pi))
         #expect(!decoded.isMuted(.claude))
+    }
+
+    /// 40.2's three settings become one choice per agent, read once and
+    /// never written again.
+    @Test func fortyTwoBannerSettingsCarryOver() throws {
+        let old = try decode(#"{"mutedAgents": ["claude", "someday"], "notifyDoneAgents": ["codex"], "notifyLongTurnSeconds": 120}"#)
+        #expect(old.banner(.claude) == .off)
+        #expect(old.banner(.codex) == .waitsAndTurns)
+        #expect(old.banner(.pi) == .waitsAndLongTurns, "the long-turn reminder was for every other agent")
+        let quiet = try decode(#"{"mutedAgents": ["pi"]}"#)
+        #expect(quiet.banner(.pi) == .off)
+        #expect(quiet.banner(.claude) == .waits)
+        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any]
+        #expect(object?["mutedAgents"] == nil && object?["notifyDoneAgents"] == nil && object?["notifyLongTurnSeconds"] == nil)
+        #expect(try decode(#"{"banners": {}, "mutedAgents": ["claude"]}"#).banner(.claude) == .waits,
+                "once there is a `banners`, the old keys are history")
     }
 
     /// A chord Pulse does not offer reads as the default one.
@@ -303,7 +320,9 @@ struct TerminalAutomationTests {
         let tab = RowNotice.appOnly(row: row("tty:/dev/ttys004;term:Apple_Terminal"), lang: .en)
         #expect(tab.text == L10n.t(.focusAppOnlyAutomation, .en))
         let ghostty = RowNotice.appOnly(row: row("tty:/dev/ttys002;term:ghostty"), lang: .en)
-        #expect(ghostty.text == L10n.t(.focusAppOnly, .en), "Ghostty: no script was tried")
+        #expect(ghostty.text == L10n.t(.focusAppOnlyAutomation, .en), "Ghostty's terminal search is a script too")
+        let warp = RowNotice.appOnly(row: row("tty:/dev/ttys002;term:WarpTerminal"), lang: .en)
+        #expect(warp.text == L10n.t(.focusAppOnly, .en), "Warp: no script was tried")
     }
 }
 
@@ -334,14 +353,17 @@ struct SettingsAdditionsTests {
         #expect(SettingsModel.shortcutNote(on: true, registered: nil, lang: .en) == nil)
     }
 
-    /// Only an agent that can report a wait has a banner to mute.
-    @Test func onlyAgentsThatReportWaitsCanBeMuted() {
-        let candidates = SettingsModel.muteCandidates(present: [.claude, .codex, .cursor, .pi])
-        #expect(candidates.contains(.claude))
-        #expect(candidates.contains(.pi))
-        #expect(!candidates.contains(.codex))
-        #expect(!candidates.contains(.cursor))
-        #expect(!candidates.contains(.copilot), "not on this Mac")
+    /// One row per agent on this Mac; an agent that cannot report a wait
+    /// is not offered "none" beside "when it needs you" — they are the same.
+    @Test func eachAgentOnThisMacHasOneBannerRow() {
+        #expect(SettingsModel.bannerAgents(present: [.codex, .claude, .pi]) == AgentID.priority.filter { [.codex, .claude, .pi].contains($0) })
+        #expect(!SettingsModel.bannerAgents(present: [.claude]).contains(.copilot), "not on this Mac")
+        #expect(SettingsModel.bannerOptions(for: .claude) == [.off, .waits, .waitsAndLongTurns, .waitsAndTurns])
+        #expect(SettingsModel.bannerOptions(for: .codex) == [.waits, .waitsAndLongTurns, .waitsAndTurns])
+        #expect(SettingsModel.bannerLabel(.waits, for: .codex, lang: .zh) == "不发")
+        #expect(SettingsModel.bannerLabel(.waitsAndTurns, for: .codex, lang: .zh) == "每轮结束时")
+        #expect(SettingsModel.bannerLabel(.waits, for: .claude, lang: .zh) == "需要你时")
+        #expect(SettingsModel.bannerLabel(.waitsAndLongTurns, for: .claude, lang: .en) == "When it needs you, and long turns end")
     }
 
     @Test func theConnectionTestSaysWhatItFound() {
@@ -371,6 +393,8 @@ struct AutomationLineTests {
         #expect(allowed.first?.warning == false)
         #expect(allowed.first?.text == L10n.t(.automationAllowed, .zh))
         #expect(SettingsModel.automationLines([:], lang: .en).isEmpty)
+        let ghostty = SettingsModel.automationLines([LandingPlan.ghosttyBundleID: .notAsked], lang: .en)
+        #expect(ghostty.first?.name.contains("Ghostty") == true, "Ghostty's terminal search is AppleScript too")
     }
 
     @Test func theRefusedChordIsTheOneChosen() {
@@ -379,9 +403,6 @@ struct AutomationLineTests {
         let directNote = SettingsModel.directJumpNote(on: true, registered: false, lang: .zh)
         #expect(directNote?.contains("⌃⌥⌘↩") == true)
         #expect(SettingsModel.directJumpNote(on: false, registered: false, lang: .en) == nil)
-        #expect(SettingsModel.longTurnLabel(0, lang: .en) == "Off")
-        #expect(SettingsModel.longTurnLabel(300, lang: .zh) == "超过 5 分钟")
-        #expect(SettingsModel.notifyDoneCandidates(present: [.codex, .cursor]) == [.codex, .cursor])
         #expect(SettingsModel.menuBarStyleLabel(.compact, lang: .en) == "Icon only")
         #expect(SettingsModel.menuBarStyleLabel(.counts, lang: .zh) == "显示运行与完成计数")
     }

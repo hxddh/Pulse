@@ -1,0 +1,38 @@
+# Real agents, nightly: Claude Code and Pi in a pseudo-terminal against the
+# packaged app (scripts/agents_e2e.sh) — a real permission prompt must turn
+# the lamp red, the answer green, the turn's end done. It needs a model:
+# without the ANTHROPIC_API_KEY secret the run says so and passes without
+# running anything (the summary says which agents ran).
+name: Agents e2e
+
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agents-e2e
+  cancel-in-progress: true
+
+jobs:
+  agents:
+    name: Real agents (Claude Code, Pi)
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: No key, no run
+        if: ${{ env.ANTHROPIC_API_KEY == '' }}
+        run: echo "::notice::agents e2e skipped — add the ANTHROPIC_API_KEY repository secret to run real agents nightly"
+      - name: Package the app
+        if: ${{ env.ANTHROPIC_API_KEY != '' }}
+        run: ./PulseBar/Scripts/package.sh
+      - name: Real agents against the packaged app
+        if: ${{ env.ANTHROPIC_API_KEY != '' }}
+        run: ./scripts/agents_e2e.sh

@@ -661,10 +661,44 @@ struct LandingPlanTests {
         #expect(plan.precision == .exact)
     }
 
-    @Test func ghosttyIsTheAppOnly() {
+    /// Ghostty 1.4+ names each terminal's tty in its AppleScript
+    /// dictionary: the session's tty finds its split; an older Ghostty
+    /// finds nothing and the app comes forward.
+    @Test func ghosttyLandsOnTheTerminalWithTheSessionsTTY() {
         let plan = LandingPlan.make(handle: LandingHandle("tty:/dev/ttys002;term:ghostty"), cwd: "/Users/me/app")
-        #expect(plan.steps == [.activateApp(bundleIDs: ["com.mitchellh.ghostty"])], "the tab search asks only Terminal and iTerm")
-        #expect(plan.precision == .app)
+        #expect(plan.steps == [.ghosttyTTY(tty: "ttys002"), .activateApp(bundleIDs: [LandingPlan.ghosttyBundleID])])
+        #expect(plan.precision == .exact)
+        #expect(LandingPlan.make(handle: LandingHandle("term:ghostty"), cwd: "").steps
+                == [.activateApp(bundleIDs: [LandingPlan.ghosttyBundleID])], "no tty, nothing to match")
+        let inTmux = LandingPlan.make(handle: LandingHandle("tmux:%2;tty:/dev/ttys009;term:ghostty"), cwd: "")
+        #expect(inTmux.steps.first == .tmuxPane(pane: "%2", socket: "", hostBundleIDs: [LandingPlan.ghosttyBundleID]),
+                "inside tmux the tty is the pane's: tmux finds it")
+        let script = TerminalFocus.ghosttyTerminalScript(tty: "ttys002")
+        #expect(script.contains("tell application id \"com.mitchellh.ghostty\""))
+        #expect(script.contains("focus t"))
+        let match = script.range(of: "focus t")
+        let act = script.range(of: "activate")
+        #expect(match != nil && act != nil && match!.lowerBound < act!.lowerBound, "activate only after a match")
+        #expect(!TerminalFocus.ghosttyTerminalScript(tty: "x\" & quit").contains("x\" & quit"), "a tty cannot break out of its string")
+    }
+
+    /// Warp puts its own link to the pane in the shell (`WARP_FOCUS_URL`):
+    /// only a link of Warp's exact shape is kept, and only Warp's.
+    @Test func warpLandsOnThePaneByItsOwnLink() {
+        let url = "warp://session/7c9e6679742540de944be07fc1f90ae7"
+        let plan = LandingPlan.make(handle: LandingHandle("warpurl:\(url);tty:/dev/ttys003;term:WarpTerminal"), cwd: "")
+        #expect(plan.steps.first == .warpSession(url: url))
+        #expect(plan.precision == .exact)
+        #expect(LandingPlan.isWarpFocusURL("warppreview://session/7c9e6679-7425-40de-944b-e07fc1f90ae7"))
+        for bad in ["https://evil.example/session/7c9e6679742540de", "warp://action/new_tab", "warp://session/../../etc",
+                    "file:///Applications/Warp.app", "warp://session/abc", ""] {
+            #expect(!LandingPlan.isWarpFocusURL(bad), "\(bad)")
+        }
+        let other = LandingPlan.make(handle: LandingHandle("warpurl:\(url);term:ghostty"), cwd: "")
+        #expect(!other.steps.contains(.warpSession(url: url)), "a link inherited into another terminal is not that terminal's")
+        let env = HookLanding.handles(environment: ["WARP_FOCUS_URL": url, "TERM_PROGRAM": "WarpTerminal"], tty: "/dev/ttys003")
+        #expect(env.contains("warpurl:" + url))
+        #expect(!HookLanding.handles(environment: ["WARP_FOCUS_URL": "https://x.example"], tty: nil).contains("warpurl"))
     }
 
     @Test func anEditorTerminalOpensTheFolderInThatEditor() {
@@ -674,7 +708,7 @@ struct LandingPlanTests {
             .activateApp(bundleIDs: HostAppKind.vsCode.bundleIDs),
             .activateOwner(pid: 812),
         ])
-        #expect(vscode.precision == .app)
+        #expect(vscode.precision == .window, "the editor brings forward the folder's window, not the terminal panel")
         let cursor = LandingPlan.make(
             handle: LandingHandle("term:vscode;app:com.todesktop.230313mzl4w4u92"), cwd: "/Users/me/app"
         )
@@ -903,6 +937,9 @@ struct LandingPlanTests {
         row.landingPlan = LandingPlan.make(handle: LandingHandle("term:ghostty"), cwd: "")
         #expect(TrayRowModel.focusTitle(row, lang: .en) == "Open app")
         #expect(TrayRowModel.focusTitle(row, lang: .zh) == "打开应用")
+        row.landingPlan = LandingPlan.make(handle: LandingHandle("term:vscode"), cwd: "/Users/me/app")
+        #expect(TrayRowModel.focusTitle(row, lang: .en) == "Open project window")
+        #expect(TrayRowModel.focusTitle(row, lang: .zh) == "打开项目窗口")
         row.landingPlan = LandingPlan.make(handle: LandingHandle("tmux:%1"), cwd: "")
         #expect(TrayRowModel.focusTitle(row, lang: .en) == "Go to terminal")
         #expect(TrayRowModel.focusTitle(row, lang: .zh) == "前往终端")

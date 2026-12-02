@@ -182,15 +182,16 @@ package enum TurnWatch {
     package static func bannerID(_ key: SessionKey) -> String { "pulse.done." + key.description }
 
     /// Rows that just transitioned from live (running/blocked) to `.yourTurn`
-    /// and qualify for an automatic "Done" banner under `settings` (either
-    /// per-agent opt-in or long-turn threshold, never for muted agents). Pure.
+    /// and qualify for an automatic "Done" banner under the agent's
+    /// `BannerPolicy` (every turn, or a turn of five minutes or more; never
+    /// for an agent with no banners). Pure.
     package static func autoDone(
         previous: [AgentRow],
         current: [AgentRow],
         facts: (SessionKey) -> SessionFacts,
         settings: PulseSettings
     ) -> [AgentRow] {
-        guard !settings.notifyDoneAgents.isEmpty || settings.notifyLongTurnSeconds > 0 else { return [] }
+        guard settings.notifiesAnyTurn else { return [] }
         let priorLive = Set(previous.filter { $0.isRunning || $0.isBlocked }.map(\.key))
         guard !priorLive.isEmpty else { return [] }
         return current.filter { row in
@@ -199,9 +200,9 @@ package enum TurnWatch {
                   !settings.isMuted(row.agent)
             else { return false }
             if settings.notifiesDone(row.agent) { return true }
-            if settings.notifyLongTurnSeconds > 0 {
+            if settings.notifiesLongTurns(row.agent) {
                 let start = facts(row.key).turnStartMs
-                if start > 0, sinceMs >= start, (sinceMs - start) / 1000 >= Int64(settings.notifyLongTurnSeconds) {
+                if start > 0, sinceMs >= start, (sinceMs - start) / 1000 >= Int64(PulseSettings.longTurnSeconds) {
                     return true
                 }
             }

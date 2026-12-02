@@ -500,6 +500,7 @@ extension TrayRowModel {
     package static func focusTitle(_ row: AgentRow, lang: ResolvedLanguage) -> String {
         switch row.landingPlan.precision {
         case .exact: return L10n.t(.focusExact, lang)
+        case .window: return L10n.t(.focusWindow, lang)
         case .app: return L10n.t(.focusApp, lang)
         case nil: return L10n.t(.focusOpenTray, lang)
         }
@@ -1083,7 +1084,7 @@ package struct RowNotice: Equatable {
     package static func appOnly(row: AgentRow, lang: ResolvedLanguage) -> RowNotice {
         let scripted = row.landingPlan.steps.contains { step in
             switch step {
-            case .iTermSession, .ttyTab: return true
+            case .iTermSession, .ttyTab, .ghosttyTTY: return true
             default: return false
             }
         }

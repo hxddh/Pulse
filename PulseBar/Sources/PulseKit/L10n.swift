@@ -80,6 +80,8 @@ package enum L10n {
         case quit
         case focusExact
         case focusApp
+        case focusWindow
+        case focusWindowOnly
         case focusOpenTray
         case ignoreWait
         case focusFailed
@@ -283,8 +285,14 @@ package enum L10n {
         case watchingTurn
         case settingsShortcut
         case settingsShortcutTaken
-        case settingsMuteTitle
-        case settingsMuteHint
+        case settingsBannersTitle
+        case settingsBannersHint
+        case bannerOff
+        case bannerWaits
+        case bannerWaitsAndLongTurns
+        case bannerWaitsAndTurns
+        case bannerLongTurns
+        case bannerTurns
         case settingsTestConnection
         case settingsTestRunning
         case settingsTestOK
@@ -304,11 +312,6 @@ package enum L10n {
         case settingsSoundTitle
         case settingsSoundDefault
         case settingsSoundSilent
-        case settingsDoneNotifyTitle
-        case settingsDoneNotifyHint
-        case settingsLongTurnTitle
-        case settingsLongTurnOff
-        case settingsLongTurnMinutes
         case installOne
         case updateOne
         case removeOne
@@ -356,6 +359,8 @@ extension L10n.Key {
         case .quit: return ("Quit Pulse", "退出 Pulse")
         case .focusExact: return ("Go to terminal", "前往终端")
         case .focusApp: return ("Open app", "打开应用")
+        case .focusWindow: return ("Open project window", "打开项目窗口")
+        case .focusWindowOnly: return ("Opened the project's window — pick the terminal panel there", "已打开这个项目的窗口——终端面板需要你自己点开")
         case .focusOpenTray: return ("Open Pulse tray", "打开 Pulse 托盘")
         case .ignoreWait: return ("Ignore", "忽略")
         case .focusFailed: return ("Could not open it — that window may be gone. Rescanning.", "没能打开——那个窗口可能已经不在了，正在重新扫描")
@@ -559,8 +564,14 @@ extension L10n.Key {
         case .watchingTurn: return ("Pulse will tell you when this turn is done", "这一轮好了时 Pulse 会提醒你")
         case .settingsShortcut: return ("Open the tray with %@", "用 %@ 打开托盘")
         case .settingsShortcutTaken: return ("Another app holds %@ — Pulse could not take it", "%@ 已被别的应用占用——Pulse 没能使用它")
-        case .settingsMuteTitle: return ("Banners from", "这些 Agent 的横幅")
-        case .settingsMuteHint: return ("A muted agent still turns the lamp red and shows in the tray — only its banner is not posted.", "静音的 Agent 仍会点亮红灯、出现在托盘里——只是不发横幅。")
+        case .settingsBannersTitle: return ("Banners", "横幅")
+        case .settingsBannersHint: return ("Whatever you choose, the lamp and the tray still say everything — this decides only what interrupts you. A long turn is five minutes or more.", "无论怎么选，灯和托盘照样说出一切——这里只决定什么来打扰你。长回合指五分钟及以上。")
+        case .bannerOff: return ("None", "不发")
+        case .bannerWaits: return ("When it needs you", "需要你时")
+        case .bannerWaitsAndLongTurns: return ("When it needs you, and long turns end", "需要你时，及长回合结束")
+        case .bannerWaitsAndTurns: return ("When it needs you, and every turn ends", "需要你时，及每轮结束")
+        case .bannerLongTurns: return ("When a long turn ends", "长回合结束时")
+        case .bannerTurns: return ("When every turn ends", "每轮结束时")
         case .settingsTestConnection: return ("Test connection", "测试连接")
         case .settingsTestRunning: return ("Testing…", "正在测试…")
         case .settingsTestOK: return ("Connected — a hook reaches this Pulse · %@", "连接正常——hook 能找到这个 Pulse · %@")
@@ -580,11 +591,6 @@ extension L10n.Key {
         case .settingsSoundTitle: return ("Notification sound", "通知声音")
         case .settingsSoundDefault: return ("Default", "默认")
         case .settingsSoundSilent: return ("Silent", "静音")
-        case .settingsDoneNotifyTitle: return ("Notify when a turn finishes", "回合结束时发横幅")
-        case .settingsDoneNotifyHint: return ("Quiet by default. Useful for agents that don't report waits (such as Codex and Cursor).", "默认安静。适合不报告等待的 Agent（如 Codex、Cursor）。")
-        case .settingsLongTurnTitle: return ("Auto-notify long turns", "长回合自动提醒")
-        case .settingsLongTurnOff: return ("Off", "关闭")
-        case .settingsLongTurnMinutes: return ("After %d min", "超过 %d 分钟")
         case .installOne: return ("Install", "安装")
         case .updateOne: return ("Update", "更新")
         case .removeOne: return ("Remove", "移除")

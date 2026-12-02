@@ -197,13 +197,14 @@ every surface is a value with a fixture in
 
 The hook records where its session lives (the `landing` column, most
 specific first, whole fields within the column's 240 characters):
-`detached:1;tmux:%3;tmuxsock:<socket>;zellij:<ZELLIJ_PANE_ID>;zellijsession:<ZELLIJ_SESSION_NAME>;wezterm:<WEZTERM_PANE>;weztermsock:<WEZTERM_UNIX_SOCKET>;kitty:<KITTY_WINDOW_ID>;kittysock:<KITTY_LISTEN_ON>;iterm:w0t1p0:<uuid>;tty:/dev/ttys004;term:<TERM_PROGRAM>;app:<__CFBundleIdentifier>;host:<HostAppKind | other>`
+`detached:1;tmux:%3;tmuxsock:<socket>;zellij:<ZELLIJ_PANE_ID>;zellijsession:<ZELLIJ_SESSION_NAME>;wezterm:<WEZTERM_PANE>;weztermsock:<WEZTERM_UNIX_SOCKET>;kitty:<KITTY_WINDOW_ID>;kittysock:<KITTY_LISTEN_ON>;iterm:w0t1p0:<uuid>;warpurl:<WARP_FOCUS_URL>;tty:/dev/ttys004;term:<TERM_PROGRAM>;app:<__CFBundleIdentifier>;host:<HostAppKind | other>`
 (an unknown key is ignored). `host:` is the nearest app on the hook's
 parent chain, by executable path: a `HostAppKind`, or `other` for an app
 bundle no host names. `LandingPlan.make(handle:cwd:pid:hostApp:)` (pure,
 once per projection) turns it into ordered steps; `TerminalFocus.land` (on
-the click) runs them until one succeeds and reports **exact**, **app only**
-or **failed** — never rounded up. The process table only fills what the
+the click) runs them until one succeeds and reports **exact**, **window**
+(an editor's window for the folder), **app only** or **failed** — never
+rounded up. The process table only fills what the
 hook did not say (tty, Warp, host) and gives process-only rows their
 fallback.
 
@@ -215,10 +216,12 @@ fallback.
 | `kitty:` + `kittysock:unix:/…` (no other `term:`) | `<kitty.app>/Contents/MacOS/kitten @ --to <listen_on> focus-window --match id:N` (else `kitty @ …`), then activate kitty | exact |
 | `iterm:` + `term:iTerm.app` | AppleScript: select the session whose `unique id` matches | exact |
 | `tty:` + Terminal / iTerm (or unknown) | AppleScript tab search by tty (running apps only) | exact |
-| `term:ghostty` / `WarpTerminal`, `kitty:` without a socket, a WezTerm pane the CLI did not select | activate the running app | app |
-| `term:vscode` (`app:` tells Cursor, Windsurf… apart), `zed`, an editor `host:` | `open -b <bundle> <cwd>`, then activate | app |
+| `tty:` + `term:ghostty` | AppleScript (Ghostty 1.4+ dictionary): `focus` the terminal whose `tty` matches (running Ghostty only; an older one has no `tty` and finds nothing), then activate Ghostty | exact |
+| `warpurl:` + `term:WarpTerminal` | open Warp's own `warp://session/<uuid>` link (`WARP_FOCUS_URL`, only in that exact shape, only while Warp runs) — no Automation | exact |
+| `term:ghostty` / `WarpTerminal` without those, `kitty:` without a socket, a WezTerm pane the CLI did not select | activate the running app | app |
+| `term:vscode` (`app:` tells Cursor, Windsurf… apart), `zed`, an editor `host:` | `open -b <bundle> <cwd>` (the editor brings forward the window with that folder), then activate | window |
 | none, live pid | activate the first regular app on the pid's parent chain | app |
-| `detached:1` + an editor `host:` / `app:` | `open -b <bundle> <cwd>`, then activate | app |
+| `detached:1` + an editor `host:` / `app:` | `open -b <bundle> <cwd>`, then activate | window |
 | `detached:1` + an agent app `host:` (Codex / ChatGPT, Claude, OpenCode, GitHub Copilot) | activate that app | app |
 | `detached:1` + `host:other`, live pid | activate the pid's owner app | app |
 | `detached:1` alone, or none | no Go; ↩ and banners open the detail page | — |

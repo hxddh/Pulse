@@ -315,12 +315,9 @@ final class StatusStore {
         settings.quietRemaining(at: Self.ms(date), lang: lang)
     }
 
-    func setNotifyDone(_ agent: AgentID, _ enabled: Bool) {
-        set(\.notifyDoneAgents, settings.notifyingDone(agent, enabled).notifyDoneAgents)
-    }
-
-    func setLongTurnSeconds(_ seconds: Int) {
-        set(\.notifyLongTurnSeconds, max(0, seconds))
+    /// One agent's banners.
+    func setBanner(_ agent: AgentID, _ policy: BannerPolicy) {
+        set(\.banners, settings.setting(agent, policy).banners)
     }
 
     func setNotificationSound(_ sound: NotificationSound) {
@@ -354,9 +351,6 @@ final class StatusStore {
         }
     }
 
-    func setMuted(_ agent: AgentID, _ muted: Bool) {
-        set(\.mutedAgents, settings.muting(agent, muted).mutedAgents)
-    }
 
     /// Run the installed launcher with `--ping` off the main thread and
     /// read whether a Pulse answered after the click (`HookPing`).
@@ -674,6 +668,9 @@ final class StatusStore {
         let outcome = await Task.detached(priority: .userInitiated) { TerminalFocus.land(plan) }.value
         switch outcome {
         case .exact:
+            return true
+        case .window:
+            noteRowAction(row.key, RowNotice(text: tr(.focusWindowOnly)))
             return true
         case .appOnly:
             noteRowAction(row.key, RowNotice.appOnly(row: row, lang: lang))

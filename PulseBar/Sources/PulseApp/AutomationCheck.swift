@@ -6,7 +6,7 @@ import CoreServices
 /// for Settings to say. Off the main thread: macOS may take a moment.
 enum AutomationCheck {
     /// The terminals whose tab search uses AppleScript.
-    static let terminals: [String] = [LandingPlan.terminalBundleID, LandingPlan.iTermBundleID]
+    static let terminals: [String] = [LandingPlan.terminalBundleID, LandingPlan.iTermBundleID, LandingPlan.ghosttyBundleID]
 
     static func state(of bundleID: String) -> AutomationState {
         guard !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty else { return .notRunning }
