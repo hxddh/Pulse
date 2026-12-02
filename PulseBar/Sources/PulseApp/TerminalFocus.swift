@@ -8,7 +8,11 @@ enum TerminalFocus {
     @discardableResult
     static func land(_ plan: LandingPlan) -> LandingOutcome {
         for step in plan.steps where run(step) {
-            return step.precision == .exact ? .exact : .appOnly
+            switch step.precision {
+            case .exact: return .exact
+            case .window: return .window
+            case .app: return .appOnly
+            }
         }
         return .failed
     }
@@ -32,6 +36,12 @@ enum TerminalFocus {
                 && osascriptBool(iTermSessionScript(uniqueID: uniqueID), timeout: focusScriptTimeout)
         case .ttyTab(let tty):
             return focusTTY(tty)
+        case .ghosttyTTY(let tty):
+            let name = LandingHandle.normalizeTTY(tty)
+            return !name.isEmpty && isRunning(LandingPlan.ghosttyBundleID)
+                && osascriptBool(ghosttyTerminalScript(tty: name), timeout: focusScriptTimeout)
+        case .warpSession(let url):
+            return openWarpSession(url)
         case .openFolder(let bundleIDs, let path):
             return openFolder(path, bundleIDs: bundleIDs)
         case .activateApp(let bundleIDs):
@@ -262,6 +272,41 @@ enum TerminalFocus {
         end tell
         return false
         """
+    }
+
+    /// Ghostty's terminal search (its AppleScript dictionary, 1.4+: each
+    /// `terminal` has a `tty`; `focus` selects the split and brings its
+    /// window forward). Same rule: `activate` only on a match. An older
+    /// Ghostty has no `tty` property — the `try` swallows it and nothing
+    /// matches.
+    static func ghosttyTerminalScript(tty: String) -> String {
+        let escaped = tty.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        return """
+        tell application id "\(LandingPlan.ghosttyBundleID)"
+          repeat with t in terminals
+            try
+              set ttyName to (tty of t as text)
+              if ttyName is "/dev/\(escaped)" or ttyName is "\(escaped)" then
+                focus t
+                activate
+                return true
+              end if
+            end try
+          end repeat
+        end tell
+        return false
+        """
+    }
+
+    /// Warp's own link to the pane, opened by Launch Services — only a link
+    /// in Warp's exact shape (`LandingPlan.isWarpFocusURL`), only while Warp
+    /// runs (opening it must not launch Warp onto nothing).
+    private static func openWarpSession(_ raw: String) -> Bool {
+        guard LandingPlan.isWarpFocusURL(raw), let url = URL(string: raw) else { return false }
+        let bundles = LandingPlan.termPrograms["warpterminal"] ?? []
+        guard bundles.contains(where: isRunning) else { return false }
+        return NSWorkspace.shared.open(url)
     }
 
     /// The iTerm tab search; same rule.

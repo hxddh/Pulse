@@ -3,7 +3,7 @@ import Foundation
 /// Where a session can be reached, read from the `landing` column
 /// (`HookLanding.handles`): `detached:1;tmux:%3;tmuxsock:<path>;
 /// zellij:<pane>;zellijsession:<name>;wezterm:<pane>;weztermsock:<path>;kitty:<window>;kittysock:unix:<path>;
-/// iterm:w0t1p0:<uuid>;tty:/dev/ttys004;term:<TERM_PROGRAM>;
+/// iterm:w0t1p0:<uuid>;warpurl:warp://session/<uuid>;tty:/dev/ttys004;term:<TERM_PROGRAM>;
 /// app:<bundle id>;host:<HostAppKind | other>`. An unknown key is ignored.
 package struct LandingHandle: Hashable, Sendable {
     /// `TMUX_PANE`, e.g. `%3`.
@@ -25,6 +25,8 @@ package struct LandingHandle: Hashable, Sendable {
     package var kittyListenOn = ""
     /// `ITERM_SESSION_ID` as the shell saw it (`w0t1p0:<uuid>`).
     package var itermSession = ""
+    /// `WARP_FOCUS_URL`: Warp's own link to the pane (`warp://session/<uuid>`).
+    package var warpFocusURL = ""
     /// `ttys004`, without `/dev/`.
     package var tty = ""
     /// `TERM_PROGRAM` (`Apple_Terminal`, `iTerm.app`, `ghostty`, `vscode`…).
@@ -72,6 +74,7 @@ extension LandingHandle {
             case "kitty": if kittyWindow.isEmpty { kittyWindow = value }
             case "kittysock": if kittyListenOn.isEmpty { kittyListenOn = value }
             case "iterm": if itermSession.isEmpty { itermSession = value }
+            case "warpurl": if warpFocusURL.isEmpty { warpFocusURL = value }
             case "tty": if tty.isEmpty { tty = Self.normalizeTTY(value) }
             case "term": if term.isEmpty { term = value }
             case "app": if app.isEmpty { app = value }
@@ -113,8 +116,17 @@ package enum LandingStep: Hashable, Sendable {
     case iTermSession(uniqueID: String)
     /// Terminal.app / iTerm tab whose tty matches (AppleScript, likewise).
     case ttyTab(tty: String)
+    /// Ghostty's terminal whose `tty` matches (its AppleScript dictionary,
+    /// 1.4+: `focus` selects the split and brings its window forward;
+    /// macOS asks its Automation question the first time).
+    case ghosttyTTY(tty: String)
+    /// Warp's own link to the pane (`WARP_FOCUS_URL`, `warp://session/<uuid>`),
+    /// opened by Launch Services: Warp shows the window and the pane. No
+    /// Automation.
+    case warpSession(url: String)
     /// `open -b <bundle> <folder>` — an editor host opened on the session's
-    /// folder. App precision: the editor cannot be told which terminal.
+    /// folder: the editor brings forward the window that has that folder.
+    /// Window precision: the editor cannot be told which terminal panel.
     case openFolder(bundleIDs: [String], path: String)
     /// Bring a running app forward by bundle id.
     case activateApp(bundleIDs: [String])
@@ -123,8 +135,11 @@ package enum LandingStep: Hashable, Sendable {
 
     package var precision: LandingPlan.Precision {
         switch self {
-        case .tmuxPane, .zellijPane, .weztermPane, .kittyWindow, .iTermSession, .ttyTab: return .exact
-        case .openFolder, .activateApp, .activateOwner: return .app
+        case .tmuxPane, .zellijPane, .weztermPane, .kittyWindow, .iTermSession, .ttyTab,
+             .ghosttyTTY, .warpSession:
+            return .exact
+        case .openFolder: return .window
+        case .activateApp, .activateOwner: return .app
         }
     }
 }
@@ -136,7 +151,10 @@ package struct LandingPlan: Hashable, Sendable {
     package enum Precision: Hashable, Sendable {
         /// The exact pane, session or tab.
         case exact
-        /// The app (or its folder) — never the exact terminal.
+        /// The editor's window for the session's folder — not the terminal
+        /// panel inside it (an editor cannot be told which one).
+        case window
+        /// The app — never the exact terminal.
         case app
     }
 
@@ -151,14 +169,13 @@ package struct LandingPlan: Hashable, Sendable {
     package static let iTermBundleID = "com.googlecode.iterm2"
     package static let weztermBundleID = "com.github.wez.wezterm"
     package static let kittyBundleID = "net.kovidgoyal.kitty"
+    package static let ghosttyBundleID = "com.mitchellh.ghostty"
 
-    /// `TERM_PROGRAM` (lowercased) → the app that sets it. Ghostty and Warp
-    /// have no interface that selects a tab or pane from outside: their
-    /// sessions land on the app.
+    /// `TERM_PROGRAM` (lowercased) → the app that sets it.
     package static let termPrograms: [String: [String]] = [
         "apple_terminal": [terminalBundleID],
         "iterm.app": [iTermBundleID],
-        "ghostty": ["com.mitchellh.ghostty"],
+        "ghostty": [ghosttyBundleID],
         "wezterm": [weztermBundleID],
         "kitty": [kittyBundleID],
         "alacritty": ["org.alacritty"],
@@ -218,6 +235,15 @@ package struct LandingPlan: Hashable, Sendable {
             let iTermHost = term.isEmpty || term == "iterm.app"
             if iTermHost, !handle.itermUniqueID.isEmpty {
                 steps.append(.iTermSession(uniqueID: handle.itermUniqueID))
+            }
+            // Warp names its own pane: the link it put in the shell.
+            if term == "warpterminal", isWarpFocusURL(handle.warpFocusURL) {
+                steps.append(.warpSession(url: handle.warpFocusURL))
+            }
+            // Ghostty (1.4+) finds its terminal by tty; an older Ghostty's
+            // dictionary has no tty, finds nothing, and the app comes forward.
+            if term == "ghostty", editorHost == nil, !handle.tty.isEmpty {
+                steps.append(.ghosttyTTY(tty: handle.tty))
             }
             // The tab search asks only Terminal and iTerm; another terminal's
             // tty would prompt for Automation and find nothing.
@@ -303,6 +329,16 @@ package struct LandingPlan: Hashable, Sendable {
     /// from the log becomes another argument.
     package static func isNumericID(_ raw: String) -> Bool {
         !raw.isEmpty && raw.count <= 12 && raw.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    /// Warp's link to one pane, exactly as Warp writes it
+    /// (`warp://session/<hex uuid>`, `warppreview://` on Preview): nothing
+    /// else read from the log is ever opened.
+    package static func isWarpFocusURL(_ raw: String) -> Bool {
+        let parts = raw.components(separatedBy: "://session/")
+        guard parts.count == 2, ["warp", "warppreview"].contains(parts[0]) else { return false }
+        let id = parts[1]
+        return (16...64).contains(id.count) && id.allSatisfy { $0.isASCII && ($0.isHexDigit || $0 == "-") }
     }
 
     /// kitty's remote-control address, on a unix socket path only: a
@@ -394,6 +430,8 @@ package struct LandingPlan: Hashable, Sendable {
 /// What a click did — reported on the row, never rounded up.
 package enum LandingOutcome: Equatable, Sendable {
     case exact
+    /// The editor's window for the folder, not the terminal panel.
+    case window
     case appOnly
     case failed
 }

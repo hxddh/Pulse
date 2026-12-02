@@ -81,11 +81,12 @@ extension StatusStore {
         model.menuBarStyle = settings.menuBarStyle
         model.floatingBeacon = settings.floatingBeacon
         model.automation = SettingsModel.automationLines(automation, lang: lang)
-        model.muteCandidates = SettingsModel.muteCandidates(present: presentAgents)
-        model.mutedAgents = Set(settings.mutedAgents)
-        model.notifyDoneCandidates = SettingsModel.notifyDoneCandidates(present: presentAgents)
-        model.notifyDoneAgents = Set(settings.notifyDoneAgents)
-        model.notifyLongTurnSeconds = settings.notifyLongTurnSeconds
+        model.bannerAgents = SettingsModel.bannerAgents(present: presentAgents)
+        model.banners = Dictionary(uniqueKeysWithValues: model.bannerAgents.map { agent in
+            // An agent that reports no waits shows "none" as its "when it needs you".
+            let policy = settings.banner(agent)
+            return (agent, policy == .off && agent.waitingSource == .none ? .waits : policy)
+        })
         model.notificationSound = settings.notificationSound
         model.quietRemaining = settings.quietRemaining(at: nowMs, lang: lang)
         let ping = SettingsModel.pingLine(hookPing, nowMs: nowMs, lang: lang)
@@ -109,9 +110,7 @@ extension StatusStore {
             if let url = URL(string: SettingsModel.releasesURL) { NSWorkspace.shared.open(url) }
         case .setGlobalShortcut(let on): setGlobalShortcut(on)
         case .setDirectJumpShortcut(let on): setDirectJumpShortcut(on)
-        case .setMuted(let agent, let muted): setMuted(agent, muted)
-        case .setNotifyDone(let agent, let on): setNotifyDone(agent, on)
-        case .setLongTurnSeconds(let seconds): setLongTurnSeconds(seconds)
+        case .setBanner(let agent, let policy): setBanner(agent, policy)
         case .setNotificationSound(let sound): setNotificationSound(sound)
         case .testConnection: testHookConnection()
         case .setShortcut(let choice): setShortcut(choice)
@@ -311,46 +310,26 @@ struct SettingsFace: View {
                 Text(t(.settingsSoundDistinct)).tag(NotificationSound.distinct)
                 Text(t(.settingsSoundSilent)).tag(NotificationSound.silent)
             }
-            if !model.muteCandidates.isEmpty {
+            if !model.bannerAgents.isEmpty {
                 VStack(alignment: .leading, spacing: PulseTheme.Space.xs) {
-                    Text(t(.settingsMuteTitle))
-                    HStack(spacing: PulseTheme.Space.m) {
-                        ForEach(model.muteCandidates, id: \.self) { agent in
-                            let muted = model.mutedAgents.contains(agent)
-                            Toggle(isOn: binding(!muted) { .setMuted(agent, !$0) }) {
-                                Label { Text(agent.displayName) } icon: { AgentIconView(id: agent) }
+                    Text(t(.settingsBannersTitle))
+                    // One row per agent on this Mac: every interruption it
+                    // can cause, chosen in one place.
+                    ForEach(model.bannerAgents, id: \.self) { agent in
+                        Picker(selection: Binding(
+                            get: { model.banners[agent] ?? .waits },
+                            set: { [send] policy in send(.setBanner(agent, policy)) }
+                        )) {
+                            ForEach(SettingsModel.bannerOptions(for: agent), id: \.self) { policy in
+                                Text(SettingsModel.bannerLabel(policy, for: agent, lang: model.lang)).tag(policy)
                             }
-                            .toggleStyle(.checkbox)
+                        } label: {
+                            Label { Text(agent.displayName) } icon: { AgentIconView(id: agent) }
                         }
                     }
-                    Text(t(.settingsMuteHint))
+                    Text(t(.settingsBannersHint))
                         .font(PulseTheme.Font.caption)
                         .foregroundStyle(.secondary)
-                }
-            }
-            if !model.notifyDoneCandidates.isEmpty {
-                VStack(alignment: .leading, spacing: PulseTheme.Space.xs) {
-                    Text(t(.settingsDoneNotifyTitle))
-                    HStack(spacing: PulseTheme.Space.m) {
-                        ForEach(model.notifyDoneCandidates, id: \.self) { agent in
-                            let enabled = model.notifyDoneAgents.contains(agent)
-                            Toggle(isOn: binding(enabled) { .setNotifyDone(agent, $0) }) {
-                                Label { Text(agent.displayName) } icon: { AgentIconView(id: agent) }
-                            }
-                            .toggleStyle(.checkbox)
-                        }
-                    }
-                    Text(t(.settingsDoneNotifyHint))
-                        .font(PulseTheme.Font.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Picker(t(.settingsLongTurnTitle), selection: Binding(
-                get: { model.notifyLongTurnSeconds },
-                set: { [send] seconds in send(.setLongTurnSeconds(seconds)) }
-            )) {
-                ForEach(PulseSettings.longTurnOptions, id: \.self) { seconds in
-                    Text(SettingsModel.longTurnLabel(seconds, lang: model.lang)).tag(seconds)
                 }
             }
         case .hooks:

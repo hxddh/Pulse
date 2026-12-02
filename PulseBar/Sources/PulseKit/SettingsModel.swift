@@ -45,12 +45,8 @@ package struct SettingsModel: Equatable {
         case setGlobalShortcut(Bool)
         /// The direct-jump global shortcut (⌃⌥⌘↩), on or off.
         case setDirectJumpShortcut(Bool)
-        /// One agent's banners, muted or not.
-        case setMuted(AgentID, Bool)
-        /// One agent's automatic turn-done banner, on or off.
-        case setNotifyDone(AgentID, Bool)
-        /// Automatic turn-done banner threshold for long turns (seconds; 0 off).
-        case setLongTurnSeconds(Int)
+        /// One agent's banners (`BannerPolicy`).
+        case setBanner(AgentID, BannerPolicy)
         /// Notification banner sound preference.
         case setNotificationSound(NotificationSound)
         /// Install or update one agent's hook.
@@ -114,10 +110,9 @@ package struct SettingsModel: Equatable {
     package var globalShortcut = true
     /// Said under it when macOS refused the chord.
     package var shortcutNote: String?
-    /// Agents whose banners can be muted: those on this Mac that report
-    /// waits, in roster order.
-    package var muteCandidates: [AgentID] = []
-    package var mutedAgents: Set<AgentID> = []
+    /// The agents on this Mac, one banner row each, in roster order.
+    package var bannerAgents: [AgentID] = []
+    package var banners: [AgentID: BannerPolicy] = [:]
     /// The last connection test, in words; nil not run.
     package var pingLine: String?
     package var pingWarning = false
@@ -130,10 +125,6 @@ package struct SettingsModel: Equatable {
     package var groupByProject = false
     package var menuBarStyle: MenuBarStyle = .minimal
     package var floatingBeacon = false
-    /// Agents whose finished turns can be opted into "Done" banners (present on this Mac).
-    package var notifyDoneCandidates: [AgentID] = []
-    package var notifyDoneAgents: Set<AgentID> = []
-    package var notifyLongTurnSeconds = 0
     package var notificationSound: NotificationSound = .default
     /// Remaining quiet-mode snooze duration label when active; nil when not snoozed.
     package var quietRemaining: String? = nil
@@ -173,7 +164,8 @@ package struct SettingsModel: Equatable {
     /// AppleScript — only the running ones, in a fixed order; a denial is
     /// a warning.
     package static func automationLines(_ states: [String: AutomationState], lang: ResolvedLanguage) -> [AutomationLine] {
-        let names = [(LandingPlan.terminalBundleID, "Terminal"), (LandingPlan.iTermBundleID, "iTerm2")]
+        let names = [(LandingPlan.terminalBundleID, "Terminal"), (LandingPlan.iTermBundleID, "iTerm2"),
+                     (LandingPlan.ghosttyBundleID, "Ghostty")]
         return names.compactMap { bundle, name in
             guard let state = states[bundle], state != .notRunning else { return nil }
             let key: L10n.Key
@@ -207,21 +199,29 @@ package struct SettingsModel: Equatable {
         return String(format: L10n.t(.settingsShortcutTaken, lang), "⌃⌥⌘↩")
     }
 
-    /// The agents whose banners can be muted: on this Mac and able to
-    /// report a wait.
-    package static func muteCandidates(present: Set<AgentID>) -> [AgentID] {
-        AgentID.priority.filter { present.contains($0) && $0.waitingSource != .none }
-    }
-
-    /// The agents on this Mac that can opt into automatic "Done" banners.
-    package static func notifyDoneCandidates(present: Set<AgentID>) -> [AgentID] {
+    /// The agents on this Mac, one banner row each.
+    package static func bannerAgents(present: Set<AgentID>) -> [AgentID] {
         AgentID.priority.filter { present.contains($0) }
     }
 
-    /// Label for one long-turn threshold option.
-    package static func longTurnLabel(_ seconds: Int, lang: ResolvedLanguage) -> String {
-        guard seconds > 0 else { return L10n.t(.settingsLongTurnOff, lang) }
-        return String(format: L10n.t(.settingsLongTurnMinutes, lang), max(1, seconds / 60))
+    /// The choices one agent's row offers. An agent that cannot report a
+    /// wait has no "needs you" banner to keep or drop: "no banners" and
+    /// "when it needs you" are the same, so only one of them is offered.
+    package static func bannerOptions(for agent: AgentID) -> [BannerPolicy] {
+        agent.waitingSource == .none
+            ? [.waits, .waitsAndLongTurns, .waitsAndTurns]
+            : [.off, .waits, .waitsAndLongTurns, .waitsAndTurns]
+    }
+
+    /// One choice, in the words of the agent's row.
+    package static func bannerLabel(_ policy: BannerPolicy, for agent: AgentID, lang: ResolvedLanguage) -> String {
+        let reportsWaits = agent.waitingSource != .none
+        switch policy {
+        case .off: return L10n.t(.bannerOff, lang)
+        case .waits: return L10n.t(reportsWaits ? .bannerWaits : .bannerOff, lang)
+        case .waitsAndLongTurns: return L10n.t(reportsWaits ? .bannerWaitsAndLongTurns : .bannerLongTurns, lang)
+        case .waitsAndTurns: return L10n.t(reportsWaits ? .bannerWaitsAndTurns : .bannerTurns, lang)
+        }
     }
 
     /// Label for one menu bar display style.
@@ -442,6 +442,7 @@ package struct SettingsModel: Equatable {
             let goWord: String
             switch go {
             case .exact: goWord = "exact"
+            case .window: goWord = "window"
             case .app: goWord = "app only"
             case nil: goWord = "none"
             }

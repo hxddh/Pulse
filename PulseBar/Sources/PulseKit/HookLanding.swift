@@ -24,7 +24,8 @@ package enum HookLanding {
     /// `detached:1`, `tmux:%3`, `tmuxsock:<socket>`, `zellij:<pane id>`,
     /// `zellijsession:<name>`, `wezterm:<pane id>`,
     /// `weztermsock:<socket>`, `kitty:<window id>`, `kittysock:<listen_on>`,
-    /// `iterm:w0t1p0:<uuid>`, `tty:/dev/ttys004`, `term:<program>`,
+    /// `iterm:w0t1p0:<uuid>`, `warpurl:warp://session/<uuid>`,
+    /// `tty:/dev/ttys004`, `term:<program>`,
     /// `app:<bundle id>`, `host:<HostAppKind | other>`.
     ///
     /// - Parameters:
@@ -89,6 +90,10 @@ package enum HookLanding {
         }
         let iterm = value("ITERM_SESSION_ID")
         if !iterm.isEmpty { out.append("iterm:" + iterm) }
+        // Warp's own link to this pane (`WARP_FOCUS_URL`): opened, it shows
+        // the window and the pane. Kept only in Warp's exact shape.
+        let warp = value("WARP_FOCUS_URL")
+        if LandingPlan.isWarpFocusURL(warp) { out.append("warpurl:" + warp) }
         if let tty, tty.hasPrefix("/dev/") { out.append("tty:" + clean(tty)) }
         let program = value("TERM_PROGRAM")
         if !program.isEmpty { out.append("term:" + program) }

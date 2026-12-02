@@ -708,12 +708,10 @@ struct TurnWatchTests {
         let doneCodex = row("codex|c1", .yourTurn(sinceMs: 500_000))
         let doneShort = row("claude|s1", .yourTurn(sinceMs: 500_000))
         let doneLong = row("claude|s2", .yourTurn(sinceMs: 500_000))
-        var settings = PulseSettings()
-        settings = settings.notifyingDone(.codex, true)
-        settings.notifyLongTurnSeconds = 120
+        let settings = PulseSettings().setting(.codex, .waitsAndTurns).setting(.claude, .waitsAndLongTurns)
         let facts: [SessionKey: SessionFacts] = [
             "claude|s1": SessionFacts(turnStartMs: 470_000), // 30s
-            "claude|s2": SessionFacts(turnStartMs: 300_000), // 200s >= 120s
+            "claude|s2": SessionFacts(turnStartMs: 100_000), // 400s >= 300s, a long turn
         ]
         let due = TurnWatch.autoDone(
             previous: [liveCodex, liveClaudeShort, liveClaudeLong],
@@ -722,12 +720,12 @@ struct TurnWatchTests {
             settings: settings
         )
         #expect(due.map(\.key) == ["codex|c1", "claude|s2"])
-        // Muting suppresses automatic done banners too.
+        // No banners means no done banner either.
         let muted = TurnWatch.autoDone(
             previous: [liveCodex],
             current: [doneCodex],
             facts: { _ in SessionFacts() },
-            settings: settings.muting(.codex, true)
+            settings: settings.setting(.codex, .off)
         )
         #expect(muted.isEmpty)
     }
