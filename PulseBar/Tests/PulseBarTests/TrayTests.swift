@@ -2596,9 +2596,42 @@ struct CalibrateTrayTests {
         #expect(!text.contains("PreCompact"), "seconds and the receiver's reason, never an event's words")
     }
 
-    @Test func statusIsAskedForAnywhereInArgv() {
-        #expect(StatusCLI.run(arguments: ["pulse-hook", "--hook", "claude"]) == nil)
-        #expect(StatusCLI.run(arguments: ["pulse-hook", "--json", "--status"]) != nil)
+    @Test func statusIsAskedForAnywhereInArgv() throws {
+        // A throwaway folder: no log, no snapshot — never the developer's own.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pulse-status-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let log = dir.appendingPathComponent(EventLog.fileName)
+        let snapshot = dir.appendingPathComponent(BookSnapshot.fileName)
+        #expect(StatusCLI.run(arguments: ["pulse-hook", "--hook", "claude"], logURL: log, snapshotURL: snapshot) == nil)
+        let text = try #require(StatusCLI.run(arguments: ["pulse-hook", "--json", "--status"], logURL: log, snapshotURL: snapshot))
+        let json = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        #expect(json["lamp"] as? String == "idle")
+        let health = try #require(json["health"] as? [String: Any])
+        #expect(health["snapshot"] as? Bool == false)
+        #expect(health["logBytes"] as? Int == 0)
+    }
+
+    /// The case the turn-start clear is for: a new turn that has edited
+    /// nothing yet is not editing what its last turn did.
+    @Test func aNewTurnThatEditedNothingYetIsNoConflict() {
+        var book = SessionBook()
+        book.apply(prompt(.claude, "a", at: now - 400_000), nowMs: now)
+        book.apply(edit(.claude, "a", "Sources/Auth.swift", at: now - 390_000), nowMs: now)
+        book.apply(prompt(.claude, "a", at: now - 20_000, "Now the docs"), nowMs: now)
+        book.apply(prompt(.codex, "b", at: now - 80_000), nowMs: now)
+        book.apply(edit(.codex, "b", "Sources/Auth.swift", at: now - 10_000), nowMs: now)
+        #expect(book.sessions[SessionKey(.claude, "a")]?.changedFiles.isEmpty == true)
+        #expect(SessionConflicts.detect(in: book, nowMs: now).isEmpty,
+                "Auth.swift was the last turn's: this one has touched nothing yet")
+    }
+
+    @Test func quietEndsAtItsDeadlineAndNeverOverflows() {
+        let now: Int64 = 1_800_000_000_000
+        #expect(StatusStore.quietEndDelayMs(until: now + 30 * 60_000, nowMs: now) == 30 * 60_000 + 250)
+        #expect(StatusStore.quietEndDelayMs(until: now - 5_000, nowMs: now) == 250, "a deadline past is due now")
+        #expect(StatusStore.quietEndDelayMs(until: .max, nowMs: now) == 86_400_000 + 250,
+                "a hand-edited deadline centuries away sleeps a day and re-arms")
     }
 
     @Test func theGitWalkNeverBorrowsHomesRepository() throws {

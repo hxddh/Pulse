@@ -217,6 +217,8 @@ private struct FloatingBeaconHostView: View {
 final class FloatingBeaconController: NSObject, NSWindowDelegate {
     static weak var shared: FloatingBeaconController?
 
+    /// Where 39.x–40.1 kept the beacon's place; read once, moved into
+    /// `settings.json` (`PulseSettings.beaconPlace`), then removed.
     private static let originDefaultsKey = "pulse.floatingBeacon.origin"
     private static let anchorRightDefaultsKey = "pulse.floatingBeacon.anchorRight"
 
@@ -235,6 +237,7 @@ final class FloatingBeaconController: NSObject, NSWindowDelegate {
 
     func start() {
         stopped = false
+        moveLegacyPlace()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(screensChanged),
@@ -457,21 +460,32 @@ final class FloatingBeaconController: NSObject, NSWindowDelegate {
         } else {
             anchorRight = true
         }
-        UserDefaults.standard.set([Double(clamped.origin.x), Double(clamped.origin.y)], forKey: Self.originDefaultsKey)
-        UserDefaults.standard.set(anchorRight, forKey: Self.anchorRightDefaultsKey)
+        store.set(\.beaconPlace, PulseSettings.BeaconPlace(
+            x: Double(clamped.origin.x), y: Double(clamped.origin.y), anchorRight: anchorRight
+        ))
     }
 
     private func isAnchoredRight() -> Bool {
-        if UserDefaults.standard.object(forKey: Self.anchorRightDefaultsKey) == nil {
-            return true
-        }
-        return UserDefaults.standard.bool(forKey: Self.anchorRightDefaultsKey)
+        store.settings.beaconPlace?.anchorRight ?? true
     }
 
     private func savedOrigin() -> NSPoint? {
-        guard let pair = UserDefaults.standard.array(forKey: Self.originDefaultsKey) as? [Double],
-              pair.count == 2 else { return nil }
-        return NSPoint(x: pair[0], y: pair[1])
+        guard let place = store.settings.beaconPlace else { return nil }
+        return NSPoint(x: place.x, y: place.y)
+    }
+
+    /// The place 39.x–40.1 kept in `UserDefaults`, moved into `settings.json`
+    /// once: Pulse keeps nothing beside its own folder.
+    private func moveLegacyPlace() {
+        let defaults = UserDefaults.standard
+        guard let pair = defaults.array(forKey: Self.originDefaultsKey) as? [Double] else { return }
+        if store.settings.beaconPlace == nil, pair.count == 2 {
+            let right = defaults.object(forKey: Self.anchorRightDefaultsKey) == nil
+                ? true : defaults.bool(forKey: Self.anchorRightDefaultsKey)
+            store.set(\.beaconPlace, PulseSettings.BeaconPlace(x: pair[0], y: pair[1], anchorRight: right))
+        }
+        defaults.removeObject(forKey: Self.originDefaultsKey)
+        defaults.removeObject(forKey: Self.anchorRightDefaultsKey)
     }
 
     private func defaultOrigin(for size: NSSize) -> NSPoint {

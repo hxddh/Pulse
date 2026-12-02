@@ -825,3 +825,30 @@ struct CalibrateDiagnosticsTests {
         #expect(!without.contains("since launch"))
     }
 }
+
+/// The debug log is mirrored, public, to the unified log: what it may say
+/// about a row, an error or a file.
+@Suite("Debug log privacy")
+struct DebugLogPrivacyTests {
+    @Test func aRowKeyKeepsItsAgentAndHidesItsSession() {
+        let key = SessionKey(.claude, "8f3c-secret-session").description
+        let logged = DebugLog.key(key)
+        #expect(logged.hasPrefix("claude|"))
+        #expect(!logged.contains("secret"))
+        #expect(DebugLog.key(key) == logged, "the same row reads the same across a whole log")
+        #expect(DebugLog.key(SessionKey(.claude, "other").description) != logged)
+    }
+
+    @Test func anErrorIsItsDomainAndCodeOnly() {
+        let error = NSError(domain: NSCocoaErrorDomain, code: 513,
+                            userInfo: [NSLocalizedDescriptionKey: "You don't have permission to save “settings.json” in the folder “/Users/alice/.claude”."])
+        let logged = DebugLog.error(error)
+        #expect(logged == "\(NSCocoaErrorDomain)#513")
+        #expect(!logged.contains("alice"))
+    }
+
+    @Test func aFileIsItsLastComponentOnly() {
+        let url = URL(fileURLWithPath: "/Users/alice/Applications/Pulse.app/Contents/Resources/PulseBar_PulseApp.bundle")
+        #expect(DebugLog.file(url) == "PulseBar_PulseApp.bundle")
+    }
+}

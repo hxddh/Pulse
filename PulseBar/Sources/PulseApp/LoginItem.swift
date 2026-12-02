@@ -29,7 +29,7 @@ enum LoginItem {
                 try SMAppService.mainApp.unregister()
             }
         } catch {
-            DebugLog.write("loginItem \(enabled ? "register" : "unregister") failed: \(error.localizedDescription)")
+            DebugLog.write("loginItem \(enabled ? "register" : "unregister") failed: \(DebugLog.error(error))")
         }
         let now = state
         DebugLog.write("loginItem enabled=\(enabled) status=\(now.rawValue)")

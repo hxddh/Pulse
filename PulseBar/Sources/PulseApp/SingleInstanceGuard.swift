@@ -31,7 +31,7 @@ final class SingleInstanceGuard {
                 withIntermediateDirectories: true
             )
         } catch {
-            DebugLog.write("single-instance directory failed: \(error.localizedDescription)")
+            DebugLog.write("single-instance directory failed: \(DebugLog.error(error))")
             return false
         }
 

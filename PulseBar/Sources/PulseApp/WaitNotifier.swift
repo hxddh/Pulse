@@ -286,7 +286,7 @@ final class WaitNotifier {
             kind: .done,
             sound: model.settings.notificationSound
         )
-        DebugLog.write("turn done banner key=\(row.key)")
+        DebugLog.write("turn done banner key=\(DebugLog.key(row.key.description))")
     }
 
     /// Withdraw a delivered turn-done banner when the person looks at it.
@@ -311,7 +311,7 @@ final class WaitNotifier {
             withdraw(ledger.markNotified(key, nowMs: nowMs, bannerID: bannerID))
         } else {
             ledger.markQueued(key)
-            DebugLog.write("waiting notification requeued key=\(key)")
+            DebugLog.write("waiting notification requeued key=\(DebugLog.key(key.description))")
             scheduleDelivery(afterMs: Self.minimumIntervalMs)
         }
     }

@@ -228,7 +228,7 @@ enum PulseNotify {
                 // (for example while the app's identity is being reinstalled).
                 // Keep that fact in diagnostics instead of silently promising
                 // an interruption that never arrived.
-                DebugLog.write("notification add failed id=\(id) error=\(error.localizedDescription)")
+                DebugLog.write("notification add failed error=\(DebugLog.error(error))")
             }
             DispatchQueue.main.async {
                 deliver.value(error == nil)

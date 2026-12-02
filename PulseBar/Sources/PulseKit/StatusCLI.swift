@@ -46,12 +46,17 @@ package enum StatusCLI {
     /// `pulse-hook --status [--json | --tmux]`: the text to print, or nil
     /// when `arguments` do not ask for status. Both entry points (the hook
     /// receiver and the app binary) use this.
-    package static func run(arguments: [String], nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> String? {
+    package static func run(
+        arguments: [String],
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        logURL: URL? = nil,
+        snapshotURL: URL? = nil
+    ) -> String? {
         guard arguments.contains("--status") else { return nil }
         let format: Format = arguments.contains("--json")
             ? .json
             : arguments.contains("--tmux") ? .tmux : .plain
-        let status = load(nowMs: nowMs)
+        let status = load(nowMs: nowMs, logURL: logURL, snapshotURL: snapshotURL)
         return render(status.state, format: format, nowMs: nowMs, health: status.health)
     }
 

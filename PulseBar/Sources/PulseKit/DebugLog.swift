@@ -45,11 +45,27 @@ package enum DebugLog {
         return "\(agent)|\(digest)"
     }
 
+    /// An error as the log says it: its domain and code, never its
+    /// description (which can name a file, a folder, a user).
+    package static func error(_ error: Error) -> String {
+        let ns = error as NSError
+        return "\(ns.domain)#\(ns.code)"
+    }
+
+    /// A file as the log says it: its last component only, never the
+    /// folders above it (which name the user).
+    package static func file(_ url: URL) -> String {
+        url.lastPathComponent
+    }
+
     /// The same lines in the unified log (Console.app, `log stream
     /// --predicate 'subsystem == "\(subsystem)"'`), so a support session can
-    /// read Pulse beside the system without opening a file. They are the
-    /// lines `debug.log` gets — already free of projects, prompts and
-    /// sessions (`key(_:)`) — so they are public.
+    /// read Pulse beside the system without opening a file. Every line is
+    /// built from counts, states, agent names and the helpers above — a row
+    /// key goes through `key(_:)`, an error through `error(_:)`, a file
+    /// through `file(_:)`; `catalog_check.py` refuses a `write` that
+    /// interpolates anything else that could name a person, a project or a
+    /// session — so the lines are public.
     package static let subsystem = "io.github.hxddh.pulse"
     private static let logger = Logger(subsystem: subsystem, category: "pulse")
 

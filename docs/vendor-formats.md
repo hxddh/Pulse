@@ -321,13 +321,26 @@ change.**
 ## The sentinel
 
 `.github/workflows/vendor-drift.yml` runs `scripts/vendor_drift.py` weekly
-(and on demand). For every `repo` hooks block it makes a blob-less clone and
-lists commits since the pin that touched a `watch` path — on the default
-branch, or, for each of a block's `pins`, on the branch that line is
-released from (OpenCode 1.x on `v1`, 2.x on `dev`). Any such commit
-turns the run red and names the vendor, file and commits. It only reads
-public repositories and prints; it writes nothing.
+(and on demand). It compares contracts, not commits:
 
-A red run is a prompt to read, not proof of breakage: read the commits, fix
-the receiver and its test if the contract moved, then move the pin
-(`commit`, `checked`) — the same change, so the gate and the sentinel agree.
+- **`repo` blocks** — a blob-less clone; the commits since the pin that
+  touched a `watch` path (on the default branch, or, for each of a block's
+  `pins`, on the branch that line is released from: OpenCode 1.x on `v1`,
+  2.x on `dev`). When there are any, the watched files are read at the pin
+  and at the head, and the event-shaped names they quote in the agent's own
+  style (`session.created`, `tool_execution_start`, `SessionStart`,
+  `sessionStart`) are compared.
+- **`docs` blocks** — each URL is fetched (a `code.claude.com` page as its
+  `.md`); every installed event must still be named, and the names the
+  first page (the hooks page) gives a heading of their own are compared with
+  `known`, the events it headed when it was last checked.
+
+**Red** (exit 1): an installed event no longer appears, a watched file is
+gone, or a source could not be read — the contract may be broken. **Yellow**
+(a warning, exit 0): a new event-shaped name — read it, it may be a wait
+Pulse can show. Commits that changed no name are listed and pass. It only
+reads public sources and prints; it writes nothing.
+
+After reading: fix the receiver and its test if the contract moved, then
+move the pin (`commit`, `checked`, and `known` for a docs block) — the same
+change, so the gate and the sentinel agree.
