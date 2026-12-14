@@ -53,18 +53,14 @@ enum SurfaceCapture {
 
     static func view(for fixture: SurfaceFixtures.Fixture) -> AnyView {
         switch fixture.value {
-        case .row(let model, let selected):
-            return AnyView(TrayRowFace(model: model, selected: selected))
+        case .row(let model, let selected, let lang):
+            return AnyView(TrayRowFace(model: model, selected: selected, lang: lang) { _ in })
         case .header(let model):
-            return AnyView(TrayHeaderFace(model: model))
+            return AnyView(TrayHeaderFace(model: model) { _ in })
         case .notice(let model):
-            return AnyView(TrayNoticeFace(model: model))
-        case .detail(let model):
-            return AnyView(SessionDetailFace(model: model, scrolls: false))
+            return AnyView(TrayNoticeFace(model: model) { _ in })
         case .settings(let model):
-            return AnyView(SettingsFace(model: model).frame(height: 900))
-        case .beacon(let model):
-            return AnyView(FloatingBeaconFace(model: model))
+            return AnyView(SettingsFace(model: model) { _ in }.frame(height: 760))
         }
     }
 

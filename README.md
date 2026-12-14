@@ -1,21 +1,22 @@
 # Pulse
 
-macOS 菜单栏状态灯：**一眼知道编码 Agent 是空闲、在跑，还是在等你。**
+macOS 菜单栏编码 Agent 状态灯与原地审批中心：**一眼知道谁在跑、谁在等你；安全短命令原地一键放行或拒绝，长命令与高危操作完整可见。**
 
-**版本：`40.3.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v40.3.0) · macOS 14+（Apple Silicon + Intel 通用）
+**版本：`41.0.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v41.0.0) · macOS 14+（Apple Silicon + Intel 通用）
 
-开着 Claude Code 写代码，切去开会，回来发现它二十分钟前就停在一个授权提示上。Pulse 把这件事变成余光可见：
+开着 Claude Code 或 OpenCode 写代码，切去开会或读文档，回来发现它早停在一个权限确认上。Pulse 把这件事收进菜单栏的一枚状态灯和一个 408pt 极简弹出框：
 
 | 灯 | 含义 |
 | --- | --- |
-| 🔴 实心红 | **需要你** —— 阻塞在授权或提问上。点一下：能落到确切的终端就落过去，否则打开这一行的详情 |
+| 🔴 实心红 | **需要你** —— 阻塞在授权或提问上。Claude Code / OpenCode 可在托盘内看清完整原文并直接点「允许（`↩`）」或「拒绝（`⌫`）」，随时点「终端（`⌘↩`）」切回宿主；其余 Agent 一键直达对应终端或编辑器窗口 |
 | 🟢 绿环 | 运行中 |
-| 🟠 橙环 | 没动静 —— 会报告工具开始的 agent（Pi、OpenCode）没有工具在跑，却久无新事件 |
+| 🟠 橙环 | 没动静 —— 会报告工具开始的 Agent（Pi、OpenCode）没有工具在跑，却久无新事件 |
 | ⚪️ 灰 | 好了（灰环小勾）、最近、空闲（空心灰环），或已发现但还没收到事件（虚线圈） |
 
-回合做完是「好了」：托盘头部安静地计数，不变红、默认不发通知（想等某一轮结束时，在行右键菜单按 **⌘B** 或在详情页勾选「这一轮好了时提醒我」；也可以在设置 → 通知「横幅」里为每个 Agent 选一档：不发 / 需要你时 / 及长回合结束 / 及每轮结束，并可选等待与完成区分音效）。每个真正的「需要你」只发一条横幅，直接说出被请求的那件事（`Bash: npm run build`）；回答、忽略或会话结束时横幅自动撤回；开会或录屏时可在托盘 `⋯` 或菜单栏右键菜单一键「静音通知」30 分钟或 1 小时，勿扰结束后仍未解决的等待会自动补发提醒。全屏 IDE 或外接大屏下，可在设置 → 通用打开**悬浮等待灯塔**（默认关）：等待出现时浮现于角落，只显示数量、任务与等待时长，不显示命令原文，勿扰时同样隐身；两个正在进行的回合修改同一文件时，行上会有安静的 ⚠，详情页列出对端会话并可一键前往。点菜单栏，或在 Spotlight / Raycast 里再打开 Pulse，或按 **⌃⌥⌘P**，托盘就打开并选中最久的那个等待，一个 ↩（tmux、Zellij、WezTerm、kitty、iTerm2、Terminal、Ghostty 1.4+、Warp 直达那个窗格；VS Code / Cursor 等编辑器到项目窗口）（或按住 **⌘** 看 **⌘1–⌘9** / **Tab·⇧Tab** / **/**·**⌘F**·**⌘K** 瞬时筛选）就到提示；也可以在设置 → 通用开启 **⌃⌥⌘↩** 不开托盘直接循环跳到阻塞中的终端。多 Git worktree 并行时自动在同名项目与详情页显示分支名；`pulse-hook --status [--json | --tmux]` 供 tmux / SketchyBar / Raycast 只读嵌入（JSON 带 `schema` 版本与 `health`：各 Agent 最近一次 hook 距今秒数、日志大小与轮转）。
+- **原地审批，零盲批、零卡死**：通过本机 `0600` 权限的 Unix Domain Socket（`pulse.sock`）与 `pulse-hook` 通信，无任何网络请求。高危命令强制标红警示且禁用 `↩` 与横幅直接放行；仅非高危、单行且 ≤ 96 字符的完整短命令才在系统通知横幅里提供「允许 / 拒绝」。当你正在终端前台、未点按钮、超时或退出 Pulse 时，自动静默回退到 Agent 原生终端提示。
+- **极简到底**：单一平铺托盘 + 4 项核心设置（开机启动、全局快捷键 **⌃⌥⌘P**、通知与勿扰静音、Agent 连接与诊断）。没有详情二级页、没有悬浮窗、没有搜索/分组开关、没有自动审批规则引擎，也不显示 token、费用或模型。
+- **直达终端与状态输出**：支持 tmux、Zellij、WezTerm、kitty、iTerm2、Terminal、Ghostty 1.4+、Warp 直达窗格以及 VS Code / Cursor 等编辑器窗口；多 Git worktree 并行时自动显示分支名；`pulse-hook --status [--json | --tmux]` 供状态栏与脚本只读嵌入。
 
-Pulse **只做灯**：不在托盘里回答授权，不派活、不跑检查、不替你打字，不显示 token、费用或模型。
 完整行为见 [`EXPERIENCE.md`](EXPERIENCE.md)。
 
 ## 安装
@@ -52,16 +53,15 @@ macOS 拦下而丢失。把 Pulse 换到别的位置时，打开一次新位置�
 
 ## 支持的 Agent
 
-只支持六个。每个都走厂商自己文档里的 hook / 插件 / 扩展，**只装不能改变 Agent 决定的观察型事件**
-（从不装 PreToolUse 这类能拦截的 hook，也从不返回任何决定），移除时每个文件逐字节还原。
+只支持六个。全部通过厂商官方文档的 hook / 插件 / 扩展接入，卸载时逐字节还原；仅 Claude Code 与 OpenCode 支持你亲自点击触发的原地 Allow/Deny，其余四个保持纯观察模式，绝不内置自动审批规则。
 
-| Agent | 上一步 | 最后一句话 | 标题 | 会不会报告「需要你」 |
+| Agent | 上一步 | 最后一句话 | 原地审批 | 会不会报告「需要你」 |
 | --- | --- | --- | --- | --- |
-| Claude Code | `PostToolUse` | 有 | 有 | 会（PermissionRequest、权限 / 提问通知） |
-| Copilot CLI | `postToolUse` | — | 有 | 会（`permission_prompt` / `elicitation_dialog`） |
-| OpenCode（1.x 与 2.x） | 插件：1.x 工具分片完成、2.x `session.tool.success` | — | 有 | 会（1.x `permission.asked` / `question.asked`，2.x `permission.asked` / `form.created`） |
-| Pi | `tool_execution_end` | 有 | 有 | 会（扩展：`ui_prompt_start`） |
-| Codex | `PostToolUse` | 有 | 有 | **不会** —— 它的 PermissionRequest 在自己的自动审查之前触发，装了就是假等待 |
+| Claude Code | `PostToolUse` | 有 | 支持（`PermissionRequest` 同步 hook，超时回退终端） | 会（PermissionRequest、权限 / 提问通知） |
+| OpenCode（1.x 与 2.x） | 插件工具完成事件 | — | 支持（1.x `client.permission.reply` / 2.x `ctx.permission.reply`） | 会（1.x `permission.asked` / `question.asked`，2.x `permission.asked` / `form.created`） |
+| Copilot CLI | `postToolUse` | — | 跳转终端 | 会（`permission_prompt` / `elicitation_dialog`） |
+| Pi | `tool_execution_end` | 有 | 跳转终端 | 会（扩展：`ui_prompt_start`） |
+| Codex | `PostToolUse` | 有 | — | **不会** —— 它的 PermissionRequest 在自动审查之前触发，装了就是假等待 |
 | Cursor（编辑器与 `cursor-agent`） | `afterShellExecution` / `afterFileEdit` / `afterMCPExecution` | 有 | — | **不会** —— 没有不拦截的等待事件 |
 
 不会报告等待的两个只显示「运行中」与「好了」，Pulse 在设置 → Hooks 和详情页如实这样写（「这个 Agent 不报告等待」），不伪造红灯。每个事件装在哪、变成什么、出处在哪，

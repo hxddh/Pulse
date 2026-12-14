@@ -169,11 +169,7 @@ package struct SessionBook: Equatable, Codable {
         note(record, ms: ms, into: &session)
         let prior = session.state
         let speaker = Speaker(record.sub)
-        if case .sub(let id) = speaker {
-            session.digest.hear(sub: id, type: record.meta.agentType, kind: kind)
-        }
         Self.transition(signal, by: speaker, record: record, new: before == nil, in: &session)
-        Self.digestFiles(record, into: &session)
         let heardSub = record.sub.trimmingCharacters(in: .whitespacesAndNewlines)
         Self.hear(&session, Self.heard(record, effect: Self.effect(of: record, prior: prior, now: session), sub: heardSub))
         let superseded = supersedeSameProcess(
@@ -449,7 +445,7 @@ package struct SessionBook: Equatable, Codable {
             if answers(record, block) { answer(&session, at: ms, event: event) }
         case .dismissedWait:
             // Work resumed after the person ignored a wait — keep this turn's
-            // clock and digest intact rather than starting a fresh turn.
+            // clock intact rather than starting a fresh turn.
             set(&session, .working, at: ms, event: event)
         case .idle, .yourTurn, .ended:
             // A turn whose prompt Pulse did not see starts here; the error
@@ -461,8 +457,6 @@ package struct SessionBook: Equatable, Codable {
             let step = kind == .tool ? stepOf(record) : nil
             session.turnSteps = step == nil ? 0 : 1
             session.turnFailedSteps = step?.failed == true ? 1 : 0
-            session.digest = TurnDigest()
-            if let step { session.digest.add(step, files: record.meta.files) }
             set(&session, .working, at: ms, event: event)
         }
     }
@@ -583,10 +577,6 @@ package struct SessionBook: Equatable, Codable {
         session.turnSteps = 0
         session.turnFailedSteps = 0
         session.runningSteps = []
-        session.digest = TurnDigest()
-        // The files a batch changed are this turn's: a new turn starts with
-        // none, so the conflict radar never matches a file an earlier turn
-        // touched.
         session.changedFiles = []
         let text = TitleHeuristics.promptTitle(record.message)
         guard !text.isEmpty else { return }
@@ -628,7 +618,6 @@ package struct SessionBook: Equatable, Codable {
         session.turnSteps += 1
         if step.failed { session.turnFailedSteps += 1 }
         session.lastStep = step
-        session.digest.add(step, files: record.meta.files)
     }
 
     /// The step a `tool` (or `status`) line names; nil when it names no tool.

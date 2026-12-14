@@ -52,14 +52,6 @@ extension SessionBook {
         )
     }
 
-    /// The files a line that is not a step named (`meta` `files`: a
-    /// batch's diff) go in the turn's digest; a step's own went in with it
-    /// (`progress`).
-    static func digestFiles(_ record: AttentionRecord, into session: inout Session) {
-        guard !record.meta.files.isEmpty, stepOf(record) == nil || record.kind != .tool else { return }
-        session.digest.addFiles(record.meta.files)
-    }
-
     /// What one applied line did, from the state before it (`prior`, after
     /// a held turn settled) and after it. Pure.
     static func effect(of record: AttentionRecord, prior: State, now session: Session) -> Effect {

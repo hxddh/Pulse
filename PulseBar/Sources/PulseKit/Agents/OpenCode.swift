@@ -90,12 +90,26 @@ extension AgentSpec {
         subagentKeys: ["subagent_id"],
         // OpenCode's built-in tools (packages/opencode/src/tool).
         toolCategories: OpenCode.toolCategories,
+        decision: OpenCode.decisionContract,
         read: { OpenCode.read($0, $1) }
     )
 }
 
 /// OpenCode's events whose meaning is in the payload, and its plugin.
 package enum OpenCode {
+    /// In-place human permission decision for OpenCode `permission.asked`
+    /// (invoked asynchronously by `opencode.js` via `pulse-hook --decide`).
+    package static let decisionContract = DecisionContract(
+        canDecide: { event, _ in event == "permission.asked" },
+        timeoutSeconds: 300,
+        formatReply: { verdict in
+            switch verdict {
+            case .allow: return #"{"decision":"allow"}"#
+            case .deny: return #"{"decision":"deny"}"#
+            case .pass: return nil
+            }
+        }
+    )
     /// OpenCode's tools by category, lowercased.
     package static let toolCategories: [String: StepCategory] = [
         "bash": .shell,

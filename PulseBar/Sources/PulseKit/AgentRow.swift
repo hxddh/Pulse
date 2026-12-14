@@ -151,10 +151,6 @@ package struct SessionFacts: Equatable, Sendable, Codable {
     /// The files the latest batch said changed (`meta` `files`); empty
     /// none.
     package var changedFiles: [String] = []
-    /// What the current turn did — its tools, the files it changed, the
-    /// skills, MCP servers and subagents it used (`TurnDigest`) — started
-    /// over with the turn, rebuilt by the replay like everything here.
-    package var digest = TurnDigest()
 
     /// Nothing said: what a key the book does not hold has. (The
     /// memberwise initializer is the module's; the app takes this.)
@@ -251,11 +247,6 @@ package struct AgentRow: Identifiable, Hashable {
     package var cwd: String = ""
     /// Git branch of the session's working tree ("" when unknown or detached).
     package var branch: String = ""
-    /// Short names of files this active session is editing concurrently with
-    /// another active session (`SessionConflicts`); empty when none.
-    package var conflictingFiles: [String] = []
-    /// Other active sessions concurrently editing the same file(s).
-    package var conflictPeers: [ConflictPeer] = []
 
     // MARK: The process and how to reach it
 

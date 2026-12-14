@@ -49,10 +49,6 @@ package struct TrayState: Equatable {
         /// The previous projection's open waits (`waitingSince`): a row not
         /// in it, or one whose wait is a new raise, is a Waiting edge.
         package var previousWaits: [SessionKey: Int64] = [:]
-        /// Menu bar display density beside the lamp.
-        package var menuBarStyle: MenuBarStyle = .minimal
-        /// Keys explicitly hidden by the user (cleared recent or process-only rows).
-        package var hiddenKeys: Set<SessionKey> = []
         /// Remaining quiet-mode snooze label when active (reflected in menu-bar tooltip).
         package var quietRemaining: String? = nil
 
@@ -61,16 +57,12 @@ package struct TrayState: Equatable {
             lang: ResolvedLanguage = .en,
             stalledSeconds: Double = AgentRow.stalledSeconds,
             previousWaits: [SessionKey: Int64] = [:],
-            menuBarStyle: MenuBarStyle = .minimal,
-            hiddenKeys: Set<SessionKey> = [],
             quietRemaining: String? = nil
         ) {
             self.nowMs = nowMs
             self.lang = lang
             self.stalledSeconds = stalledSeconds
             self.previousWaits = previousWaits
-            self.menuBarStyle = menuBarStyle
-            self.hiddenKeys = hiddenKeys
             self.quietRemaining = quietRemaining
         }
     }
@@ -88,8 +80,6 @@ package struct TrayState: Equatable {
     /// Rows that became blocked since the previous projection — reported,
     /// not acted on: `WaitNotifier` owns notification policy.
     package var newlyBlocked: [AgentRow] = []
-    /// Active sessions editing the same resolved file concurrently (`SessionConflicts`).
-    package var conflicts: [SessionKey: [FileConflict]] = [:]
 
     /// The book and the processes, as the tray.
     package static func project(
@@ -97,42 +87,12 @@ package struct TrayState: Equatable {
         processes: [AgentProcesses.Hit],
         context: Context
     ) -> TrayState {
-        let conflicts = SessionConflicts.detect(in: book, nowMs: context.nowMs)
-        var rows = sessionRows(book: book, processes: processes, context: context)
-        if !conflicts.isEmpty {
-            let rowByKey = Dictionary(rows.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
-            for index in rows.indices {
-                let rowKey = rows[index].key
-                guard let list = conflicts[rowKey] else { continue }
-                rows[index].conflictingFiles = list.map(\.displayName)
-                var filesByPeer: [SessionKey: [String]] = [:]
-                for item in list {
-                    for peerKey in item.otherKeys {
-                        if !(filesByPeer[peerKey]?.contains(item.displayName) ?? false) {
-                            filesByPeer[peerKey, default: []].append(item.displayName)
-                        }
-                    }
-                }
-                rows[index].conflictPeers = filesByPeer.keys.sorted().compactMap { peerKey in
-                    guard let peerRow = rowByKey[peerKey] else { return nil }
-                    let label = peerRow.usefulTask ?? (peerRow.project.isEmpty ? peerRow.agent.displayName : peerRow.project)
-                    return ConflictPeer(
-                        key: peerKey,
-                        agent: peerRow.agent,
-                        label: TrayRowModel.truncate(label, 36),
-                        files: filesByPeer[peerKey] ?? [],
-                        canFocus: peerRow.canFocusTerminal
-                    )
-                }
-            }
-        }
-        var state = assemble(
+        let rows = sessionRows(book: book, processes: processes, context: context)
+        return assemble(
             rows: rows,
             context: context,
             activityMs: book.sessions.mapValues(\.activityMs)
         )
-        state.conflicts = conflicts
-        return state
     }
 
     // MARK: - Rows
@@ -162,7 +122,6 @@ package struct TrayState: Equatable {
             // immediately so switching sessions never leaves stale duplicates.
             if case .recent(let reason) = status {
                 if case .ended = reason, session.endReason == SessionBook.switchedEndReason { continue }
-                if context.hiddenKeys.contains(session.key) { continue }
                 let from = reason == .silent ? session.lastEventMs + silentBoundMs : session.lastEventMs
                 guard nowMs - from <= recentWindowMs else { continue }
             }
@@ -198,8 +157,6 @@ package struct TrayState: Equatable {
             if hit.agent.spec.process.requireTTYForProcessOnly, hit.tty.isEmpty, hit.hostApp == nil {
                 continue
             }
-            let processKey = SessionKey.process(hit.agent, pid: hit.pid)
-            if context.hiddenKeys.contains(processKey) { continue }
             let sessions = claimed[hit.agent] ?? []
             let hitTTY = LandingHandle.normalizeTTY(hit.tty)
             let owned = sessions.contains { session in
@@ -208,7 +165,7 @@ package struct TrayState: Equatable {
                     || (!hitTTY.isEmpty && LandingHandle(session.landing).tty == hitTTY)
             }
             guard !owned else { continue }
-            var row = AgentRow(key: processKey, status: .processOnly)
+            var row = AgentRow(key: SessionKey.process(hit.agent, pid: hit.pid), status: .processOnly)
             row.cwd = hit.cwd
             row.branch = hit.branch
             row.pid = hit.pid
@@ -346,31 +303,9 @@ package struct TrayState: Equatable {
 
         var snap = PulseSnapshot(counts: counts, projected: true)
 
-        // Menu bar title follows the user's density preference:
-        // - `.compact`: pure lamp, zero text (ideal for MacBook notches).
-        // - `.minimal` (default): text only when blocked ("2 · 4m").
-        // - `.counts`: blocked shows "2 · 4m"; otherwise compact active/done counts.
-        switch context.menuBarStyle {
-        case .compact:
-            snap.title = ""
-        case .minimal:
-            if counts.blocked > 0 {
-                snap.title = blockedTitle(all: all, count: counts.blocked, nowMs: context.nowMs, lang: lang)
-            }
-        case .counts:
-            if counts.blocked > 0 {
-                snap.title = blockedTitle(all: all, count: counts.blocked, nowMs: context.nowMs, lang: lang)
-            } else {
-                let active = counts.running + counts.stalled
-                let done = counts.yourTurn
-                if active > 0 && done > 0 {
-                    snap.title = GlanceTitle.fit("\(active) · ✓\(done)", "\(active)·✓\(done)", "\(active)")
-                } else if active > 0 {
-                    snap.title = "\(active)"
-                } else if done > 0 {
-                    snap.title = "✓\(done)"
-                }
-            }
+        // Menu bar title: pure lamp when calm; compact "2 · 4m" only when blocked.
+        if counts.blocked > 0 {
+            snap.title = blockedTitle(all: all, count: counts.blocked, nowMs: context.nowMs, lang: lang)
         }
 
         // The lamp, and one sentence for the tooltip: the rule that set it

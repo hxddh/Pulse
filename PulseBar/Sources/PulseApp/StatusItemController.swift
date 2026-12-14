@@ -277,8 +277,6 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
         }
-        ui.optionHeld = false
-        ui.commandHeld = false
         store.trayDidDisappear()
         // Hand the keyboard back to the app that had it — unless another app
         // already took it, or Pulse has a window of its own up (Settings).
@@ -292,51 +290,24 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// (`TrayKeys.reduce`), whatever view has focus.
     private func installKeyMonitor() {
         guard keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
-            guard let self else { return event }
-            // ⌥ held shows vendor event names on the detail page;
-            // ⌘ held reveals 1–9 direct-jump keycaps on the list.
-            if event.type == .flagsChanged {
-                let option = event.modifierFlags.contains(.option)
-                if self.ui.optionHeld != option { self.ui.optionHeld = option }
-                let command = event.modifierFlags.contains(.command)
-                if self.ui.commandHeld != command { self.ui.commandHeld = command }
-                return event
-            }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            guard let self, event.window === self.hosting.view.window else { return event }
             let command = event.modifierFlags.contains(.command)
-            let shift = event.modifierFlags.contains(.shift)
-            guard event.window === self.hosting.view.window else { return event }
             let chars = event.charactersIgnoringModifiers ?? ""
-            // In detail view, ⌘C copies a blocked row's ask when no text is selected.
             if command, chars.lowercased() == "c",
-               self.ui.keys.detail != nil,
-               let detailRow = self.ui.detailRow,
-               detailRow.isBlocked {
+               let selected = self.ui.selectedRow,
+               selected.isBlocked {
                 let hasSelection = (event.window?.firstResponder as? NSTextView)?.selectedRange().length ?? 0 > 0
                 if !hasSelection {
-                    self.store.copyAsk(detailRow)
+                    self.store.copyAsk(selected)
                     return nil
                 }
             }
             guard let key = TrayKeys.key(
                 keyCode: event.keyCode,
                 characters: chars,
-                command: command,
-                shift: shift
+                command: command
             ) else { return event }
-            // While the inline filter box is active, let text editing keys
-            // (Space, Left/Right, `/`, and ⌘⌫ to delete the line) reach the TextField.
-            if self.ui.filterActive, self.ui.keys.detail == nil {
-                if command, event.keyCode == 51 { return event }
-                if !command {
-                    switch key {
-                    case .space, .left, .right, .search:
-                        return event
-                    default:
-                        break
-                    }
-                }
-            }
             return self.ui.handle(key) ? nil : event
         }
     }

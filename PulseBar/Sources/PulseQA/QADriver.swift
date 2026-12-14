@@ -127,7 +127,7 @@ extension QADriver {
     static func captureTray(to url: URL) {
         let store = AppServices.store
         let ui = TrayUI(store: store)
-        ui.open()
+        ui.open(pointer: .zero)
         let view = AnyView(TrayView(store: store, ui: ui))
         let width = Double(TrayChrome.width)
         // The first pass measures the list (`TrayUI.listHeight` keeps it);

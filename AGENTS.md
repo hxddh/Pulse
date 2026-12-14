@@ -40,18 +40,28 @@ switches on an agent or spells a vendor word (`catalog_check`).
   `token_count` / `rate_limits` / `cost`. Pulse reads no vendor session
   file — only the hook configs it edits and, read-only, the settings that
   silence hooks (`offSwitches`).
-- **No judgment transfer.** Pulse never answers a permission request; the
-  receiver appends one line and exits. No rules engine, no auto-approve.
+- **No judgment transfer, explicit human decisions only.** Pulse has no rules
+  engine and no auto-approve. Only Claude Code (`PermissionRequest`, sync hook
+  with 120s timeout, returning `hookSpecificOutput.decision`) and OpenCode
+  (1.x `client.permission.reply` / 2.x `ctx.permission.reply` via background
+  `pulse-hook --decide`) support explicit in-place Allow/Deny over the local
+  `0600` Unix domain socket (`pulse.sock`). Timeout, frontmost terminal, or
+  Pulse quit returns `.pass` (empty stdout, exit 0) so the agent falls back
+  cleanly to its native prompt. Dangerous commands are flagged red, blocked
+  from Return-key approval, and never offered on notification banners; banners
+  only offer Allow/Deny when `!dangerous && singleLine && <= 96 chars`.
+  All other agents remain strictly observe-only.
 - **A lamp, not an orchestrator.** No dispatching, worktrees, checks or
   typing into terminals. A subprocess runs only on a click (`TerminalFocus`,
   `ConnectionTest`).
 - **No network.** "Releases…" opens the browser.
 - **No record of its own.** Hooks write `events.tsv` (+ one rotation
   `events.1.tsv`); beside it only `settings.json`, the install ledger,
-  `debug.log`, `hook-ping` and `snapshot.json` (a cache of the replay,
-  ignored when it does not decode). The app appends only `dismiss` lines.
-  Banner bookkeeping, turn watches and the report's `Vitals` (counts since launch) are in memory; `DebugLog` mirrors to the unified log. A log that is not v10
-  is started over, never migrated.
+  `debug.log`, `hook-ping`, `pulse.sock` (0600 Unix domain socket while running),
+  and `snapshot.json` (a cache of the replay, ignored when it does not decode).
+  The app appends only `dismiss` lines. Banner bookkeeping and the report's
+  `Vitals` (counts since launch) are in memory; `DebugLog` mirrors to the
+  unified log. A log that is not v10 is started over, never migrated.
 - **Every heard event is one line** — a state line or an `ignored` line
   saying why, never the payload's words.
 - **Replay before the first projection.** Restore the snapshot, apply every
@@ -87,17 +97,20 @@ switches on an agent or spells a vendor word (`catalog_check`).
 
 | Target | Holds |
 | --- | --- |
-| `PulseKit` (Foundation only) | adapters (with real JS templates in `Agents/JS/` synced via `scripts/sync_js_modules.py`), protocol, `EventLog`, `BookSnapshot`, receiver + installer, libproc, `SessionBook` → `TrayState`, every surface model, `L10n` |
-| `PulseHook` | lightweight native hook receiver (`Contents/MacOS/pulse-hook`, links only `PulseKit` + CoreGraphics) |
-| `PulseApp` | `ScanEngine`, `StatusStore`, `WaitNotifier`, `TerminalFocus`, `GlobalShortcut`, `AutomationCheck`, views, resources (`PulseResources`, never `Bundle.module`) |
+| `PulseKit` (Foundation only) | adapters (with real JS templates in `Agents/JS/` synced via `scripts/sync_js_modules.py`), protocol, `EventLog`, `BookSnapshot`, `Decision` + `PulseSocket` (0600 POSIX `AF_UNIX`), receiver + installer, libproc, `SessionBook` → `TrayState`, every surface model, `L10n` |
+| `PulseHook` | lightweight native hook receiver (`Contents/MacOS/pulse-hook`, links only `PulseKit` + `Foundation` + `Darwin` — zero AppKit) |
+| `PulseApp` | `DecisionBroker`, `ScanEngine`, `StatusStore`, `WaitNotifier`, `TerminalFocus`, `GlobalShortcut`, `AutomationCheck`, single flat 408pt `TrayView` + 4-control `SettingsViews`, resources (`PulseResources`, never `Bundle.module`) |
 | `PulseBar` | the shipping app executable |
 | `PulseQA` | fixtures, captures, preview, `QADriver` |
 
-Flow: hook line → `AttentionWatcher` → `ScanEngine` applies lines past its
-cursor → `TrayState.project` → `StatusStore.land` (only changed values) →
-`WaitNotifier` (one banner per wait, withdrawn when it ends). Rows and the
-detail page read `SessionFacts` from the book when drawn. Every key is a
-`SessionKey`; its `description` is the only string that leaves the process.
+Flow: hook line → `pulse.sock` ping + `AttentionWatcher` → `ScanEngine` applies
+lines past its cursor → `TrayState.project` → `StatusStore.land` (only changed
+values) → `WaitNotifier` (one banner per wait, withdrawn when it ends; Allow/Deny
+actions only when `decision.canBannerAllow`). Live permission requests for Claude
+Code & OpenCode connect over `pulse.sock` → `DecisionBroker` (frontmost check →
+immediate `.pass` if user is already in the terminal; else inline card in
+`TrayView`). Every key is a `SessionKey`; its `description` is the only string
+that leaves the process.
 
 ```bash
 cd PulseBar && swift build && swift test

@@ -81,7 +81,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `PulseQA`'s driver, when it launched the app; nil in the product.
     var launchHook: PulseLaunchHook?
     private var statusItem: StatusItemController?
-    private var floatingBeacon: FloatingBeaconController?
     private var activationObserver: NSObjectProtocol?
     /// A second copy's "open the tray" (`SingleInstanceGuard`).
     private var reopenObserver: NSObjectProtocol?
@@ -115,12 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let launchHook, launchHook() {
             // QA took the launch over: a fixture, not this Mac's sessions.
         } else {
-            // The store reads settings.json first: the beacon's place lives there.
             AppServices.store.start()
-            let beacon = FloatingBeaconController(store: AppServices.store)
-            floatingBeacon = beacon
-            FloatingBeaconController.shared = beacon
-            beacon.start()
         }
     }
 
@@ -148,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DistributedNotificationCenter.default().removeObserver(reopenObserver)
             self.reopenObserver = nil
         }
-        floatingBeacon?.stop()
+        AppServices.store.broker.stop()
         statusItem?.uninstall()
     }
 }

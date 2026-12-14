@@ -202,6 +202,10 @@ package struct NestedFlavor: Sendable {
     /// Events the vendor always runs synchronously, with the timeout it caps
     /// them at (Codex's `SessionEnd`, 3 s): no `async`, a capped timeout.
     package var synchronous: [String: Int]
+    /// Events installed synchronously for explicit human in-place decisions
+    /// (Claude's `PermissionRequest`, 120 s): no `async`, written with their
+    /// full timeout (not clamped to `hookTimeoutSeconds`).
+    package var interactive: [String: Int]
     /// Events that stay `async` but whose timeout the vendor caps (Codex's
     /// `Interrupt`, 3 s): written at the cap, so the vendor has nothing to
     /// clamp or warn about.
@@ -210,13 +214,34 @@ package struct NestedFlavor: Sendable {
     package var installNote: String?
 
     package init(
-        async: Bool, synchronous: [String: Int] = [:], timeoutCaps: [String: Int] = [:],
-        installNote: String? = nil
+        async: Bool, synchronous: [String: Int] = [:], interactive: [String: Int] = [:],
+        timeoutCaps: [String: Int] = [:], installNote: String? = nil
     ) {
         self.async = async
         self.synchronous = synchronous
+        self.interactive = interactive
         self.timeoutCaps = timeoutCaps
         self.installNote = installNote
+    }
+}
+
+/// Optional contract for agents whose permission prompts can be answered
+/// in-place by an explicit human click/keypress in Pulse. Never auto-approves;
+/// `.pass` always returns nil (empty stdout, exit 0) so the vendor's native
+/// terminal prompt takes over seamlessly.
+package struct DecisionContract: Sendable {
+    package let canDecide: @Sendable (_ event: String, _ payload: [String: Any]) -> Bool
+    package let timeoutSeconds: Int
+    package let formatReply: @Sendable (_ verdict: DecisionVerdict) -> String?
+
+    package init(
+        canDecide: @escaping @Sendable (_ event: String, _ payload: [String: Any]) -> Bool,
+        timeoutSeconds: Int,
+        formatReply: @escaping @Sendable (_ verdict: DecisionVerdict) -> String?
+    ) {
+        self.canDecide = canDecide
+        self.timeoutSeconds = timeoutSeconds
+        self.formatReply = formatReply
     }
 }
 
@@ -538,6 +563,9 @@ package struct AgentSpec: Sendable {
     /// Prefixes that name an MCP server's tool (`mcp__`): such a tool is
     /// `mcp` whatever its name.
     package let mcpToolPrefixes: [String]
+    /// Optional in-place human decision contract (Claude `PermissionRequest`,
+    /// OpenCode `permission.asked`). Nil for observe-only agents.
+    package let decision: DecisionContract?
     /// The reading of an event whose meaning is in its payload; nil leaves
     /// the event's own action (`HookEvent.action`). Called only for an
     /// installed event.
@@ -559,6 +587,7 @@ package struct AgentSpec: Sendable {
         sessionKeys: [String] = HookContext.sessionKeys,
         toolCategories: [String: StepCategory] = [:],
         mcpToolPrefixes: [String] = [],
+        decision: DecisionContract? = nil,
         read: @escaping @Sendable (_ event: String, _ payload: [String: Any]) -> HookReading? = { _, _ in nil }
     ) {
         self.id = id
@@ -576,6 +605,7 @@ package struct AgentSpec: Sendable {
         self.sessionKeys = sessionKeys
         self.toolCategories = toolCategories
         self.mcpToolPrefixes = mcpToolPrefixes
+        self.decision = decision
         self.read = read
     }
 

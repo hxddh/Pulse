@@ -35,7 +35,7 @@ extension AgentSpec {
         // turn); PostCompact says the context was compacted. Never
         // PreToolUse, MessageDisplay, Elicitation or WorktreeCreate.
         hooks: HookContract(
-            format: .nested(NestedFlavor(async: true)),
+            format: .nested(NestedFlavor(async: true, interactive: ["PermissionRequest": 120])),
             path: ".claude/settings.json",
             home: ".claude",
             events: [
@@ -77,12 +77,38 @@ extension AgentSpec {
         // `ToolInputSchemas`); an MCP tool is `mcp__<server>__<tool>`.
         toolCategories: Claude.toolCategories,
         mcpToolPrefixes: ["mcp__"],
+        decision: Claude.decisionContract,
         read: { Claude.read($0, $1) }
     )
 }
 
 /// Claude's events whose meaning is in the payload.
 package enum Claude {
+    /// In-place human permission decision for Claude Code `PermissionRequest`.
+    /// `AskUserQuestion` and `ExitPlanMode` need `updatedInput` so they always
+    /// pass through to Claude's native terminal prompt; `dontAsk` is already
+    /// skipped. Timeout (115 s) sits 5 s below the 120 s hook timeout so
+    /// `pulse-hook` always yields cleanly before Claude aborts the hook.
+    package static let decisionContract = DecisionContract(
+        canDecide: { event, payload in
+            guard event == "PermissionRequest", !foreignHost(event, payload) else { return false }
+            if PulseHookReceiver.string(payload, keys: ["permission_mode"]) == "dontAsk" { return false }
+            let tool = PulseHookReceiver.string(payload, keys: ["tool_name", "toolName"])
+            if tool == "AskUserQuestion" || tool == "ExitPlanMode" { return false }
+            return true
+        },
+        timeoutSeconds: 115,
+        formatReply: { verdict in
+            switch verdict {
+            case .allow:
+                return #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#
+            case .deny:
+                return #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny"}}}"#
+            case .pass:
+                return nil
+            }
+        }
+    )
     /// Where an administrator's managed settings live on macOS.
     package static let managedSettings = "/Library/Application Support/ClaudeCode/managed-settings.json"
     package static let managedSettingsFolder = "/Library/Application Support/ClaudeCode/managed-settings.d"

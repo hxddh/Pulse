@@ -67,7 +67,11 @@ package enum PulseHookReceiver {
         front: () -> Bool? = { nil },
         parent: Int32 = getppid(),
         argumentsOf: (AgentID, Int32) -> [String]? = HookLanding.agentArguments,
-        branchOf: (String) -> String = GitBranch.resolve
+        branchOf: (String) -> String = GitBranch.resolve,
+        decisionSocket: String? = nil,
+        emitStdout: (String) -> Void = { text in
+            FileHandle.standardOutput.write(Data((text + "\n").utf8))
+        }
     ) -> Int32 {
         let args = Array(arguments.drop(while: { $0 != "--hook" }).dropFirst())
         // Settings' "Test connection": the launcher found this Pulse and it
@@ -86,10 +90,12 @@ package enum PulseHookReceiver {
         let event = args.count > 1 && !args[1].hasPrefix("{") ? args[1] : ""
         var written: AttentionRecord
         var claimed: Int32 = 0
+        var parsedPayload: [String: Any]?
         if var payload = parsePayload(stdin: stdin, trailingArg: args.count > 1 ? args.last : nil) {
             if let msg = payload["msg"] as? [String: Any], payload["type"] == nil {
                 payload.merge(msg) { current, _ in current }
             }
+            parsedPayload = payload
             written = record(agent: agent, event: event, payload: payload, nowMs: nowMs)
             claimed = claimedPID(agent: agent, payload: payload, parent: parent)
         } else {
@@ -127,6 +133,87 @@ package enum PulseHookReceiver {
         written.pid = pid > 1 ? pid : 0
         written.landing = cleanField(located.landing, limit: 240)
         EventLog.append(written, at: logURL, nowMs: nowMs)
+        if let decisionSocket {
+            if written.kind.isBlocking,
+               let payload = parsedPayload,
+               let contract = agent.spec.decision,
+               contract.canDecide(event, payload) {
+                let fullText = DecisionSafety.fullRequestText(payload: payload, fallbackAsk: written.message)
+                let dangerous = DecisionSafety.isDangerous(tool: written.tool, text: fullText)
+                let req = DecisionRequest(
+                    agent: agent,
+                    session: written.session,
+                    cwd: written.cwd,
+                    pid: written.pid,
+                    hookPID: getpid(),
+                    tool: written.tool,
+                    ask: written.message,
+                    fullText: fullText,
+                    dangerous: dangerous,
+                    canBannerAllow: DecisionSafety.canApproveFromBanner(fullText: fullText, dangerous: dangerous),
+                    createdAtMs: nowMs,
+                    timeoutSeconds: contract.timeoutSeconds
+                )
+                let verdict = PulseSocketClient.requestDecision(req, socketPath: decisionSocket)
+                if let reply = contract.formatReply(verdict) {
+                    emitStdout(reply)
+                }
+            } else {
+                PulseSocketClient.ping(socketPath: decisionSocket)
+            }
+        }
+        return 0
+    }
+
+    /// Out-of-band decision channel (`pulse-hook --decide <agent> <event> [payload]`),
+    /// used by async plugin hosts (OpenCode) whose event bus already reported the
+    /// observation separately. Never writes an extra log line; prints the vendor
+    /// JSON verdict to stdout only when the user explicitly clicks Allow/Deny.
+    @discardableResult
+    package static func runDecide(
+        arguments: [String],
+        stdin: String = "",
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        locate: (AgentID, [String: String]) -> (pid: Int32, landing: String) = HookLanding.current,
+        socketPath: String = PulseSocket.path(),
+        emitStdout: (String) -> Void = { text in
+            FileHandle.standardOutput.write(Data((text + "\n").utf8))
+        }
+    ) -> Int32 {
+        let args = Array(arguments.drop(while: { $0 != "--decide" }).dropFirst())
+        let agentRaw = (args.first ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let agent = attributedAgent(agentRaw, environment: environment),
+              let contract = agent.spec.decision else {
+            return 0
+        }
+        let event = args.count > 1 && !args[1].hasPrefix("{") ? args[1] : ""
+        guard let payload = parsePayload(stdin: stdin, trailingArg: args.count > 1 ? args.last : nil),
+              contract.canDecide(event, payload) else {
+            return 0
+        }
+        let rec = record(agent: agent, event: event, payload: payload, nowMs: nowMs)
+        let located = locate(agent, environment)
+        let fullText = DecisionSafety.fullRequestText(payload: payload, fallbackAsk: rec.message)
+        let dangerous = DecisionSafety.isDangerous(tool: rec.tool, text: fullText)
+        let req = DecisionRequest(
+            agent: agent,
+            session: rec.session,
+            cwd: rec.cwd,
+            pid: located.pid > 1 ? located.pid : 0,
+            hookPID: getpid(),
+            tool: rec.tool,
+            ask: rec.message,
+            fullText: fullText,
+            dangerous: dangerous,
+            canBannerAllow: DecisionSafety.canApproveFromBanner(fullText: fullText, dangerous: dangerous),
+            createdAtMs: nowMs,
+            timeoutSeconds: contract.timeoutSeconds
+        )
+        let verdict = PulseSocketClient.requestDecision(req, socketPath: socketPath)
+        if let reply = contract.formatReply(verdict) {
+            emitStdout(reply)
+        }
         return 0
     }
 

@@ -21,7 +21,7 @@ final class TrayPreviewWindowController: NSObject, NSWindowDelegate {
         self.store = store
         let ui = self.ui ?? TrayUI(store: store)
         self.ui = ui
-        ui.open()
+        ui.open(pointer: .zero)
         if let window, let hosting {
             hosting.rootView = TrayView(store: store, ui: ui)
             present(window)

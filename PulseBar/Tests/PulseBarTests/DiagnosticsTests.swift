@@ -351,9 +351,22 @@ struct ConnectionTests {
         #expect(fewer == .partial(found: events.count - 1, of: events.count))
     }
 
-    /// The Settings capture shows every connection state at once.
+    /// Settings hook rows classify every connection state cleanly.
     @Test func theSettingsFixtureShowsEveryState() {
-        let model = SurfaceFixtures.settings(lang: .en)
+        let now = SurfaceFixtures.nowMs
+        let connections = [
+            Connection.make(agent: .claude, probed: .complete, failure: nil, heard: Connection.Heard(event: "PermissionRequest", ms: now - 5_000), ignored: nil, configDirMissing: false, config: Connection.Config(), logWhole: true),
+            Connection.make(agent: .codex, probed: .partial(found: 1, of: 3), failure: nil, heard: nil, ignored: nil, configDirMissing: false, config: Connection.Config(), logWhole: true),
+            Connection.make(agent: .cursor, probed: .staleLauncher, failure: nil, heard: nil, ignored: Connection.Ignored(event: "stop", reason: "empty", ms: now - 10_000), configDirMissing: false, config: Connection.Config(), logWhole: true),
+            Connection.make(agent: .opencode, probed: .notInstalled, failure: .invalidJSON, heard: nil, ignored: nil, configDirMissing: false, config: Connection.Config(), logWhole: true),
+            Connection.make(agent: .copilot, probed: .notInstalled, failure: nil, heard: nil, ignored: nil, configDirMissing: false, config: Connection.Config(), logWhole: true),
+        ]
+        let hookAgents = SettingsModel.hookAgents(connections: connections, present: [.claude, .codex, .cursor, .opencode, .copilot], nowMs: now, lang: .en)
+        let model = SettingsModel(
+            lang: .en, launchAtLogin: false, notifications: .allowed,
+            hooksStatus: "Hooks", hooksInstalled: true, hookAgents: hookAgents,
+            absentAgents: [.pi], version: "Pulse 41.0.0", buildWarning: nil
+        )
         let installs = model.hookAgents.map { $0.connection.install }
         let partial = installs.contains { install in
             if case .partial = install { return true }
@@ -370,19 +383,26 @@ struct ConnectionTests {
         #expect(ignored)
     }
 
-    /// The caveats capture: each line's state — turned off, nothing heard
-    /// yet, a missing config folder — in calm tones: only a silenced
-    /// install is a warning.
+    /// Each connection caveat — turned off, nothing heard yet, a missing
+    /// config folder — uses calm tones; only a silenced install is a warning.
     @Test func theCaveatsFixtureSaysEachCaveat() {
-        let model = SurfaceFixtures.settingsCaveats(lang: .en)
-        let tones = Dictionary(uniqueKeysWithValues: model.hookAgents.map { ($0.agent, $0.tone) })
+        let now = SurfaceFixtures.nowMs
+        let connections = [
+            Connection.make(agent: .claude, probed: .complete, failure: nil, heard: nil, ignored: nil, configDirMissing: false, config: Connection.Config(offBy: .turnedOff), logWhole: true),
+            Connection.make(agent: .codex, probed: .complete, failure: nil, heard: nil, ignored: nil, configDirMissing: false, config: Connection.Config(), logWhole: true),
+            Connection.make(agent: .copilot, probed: .complete, failure: nil, heard: nil, ignored: nil, configDirMissing: false, config: Connection.Config(), logWhole: true),
+            Connection.make(agent: .cursor, probed: .complete, failure: nil, heard: nil, ignored: Connection.Ignored(event: "stop", reason: "empty", ms: now - 10_000), configDirMissing: false, config: Connection.Config(), logWhole: true),
+            Connection.make(agent: .pi, probed: .notInstalled, failure: nil, heard: nil, ignored: nil, configDirMissing: true, config: Connection.Config(), logWhole: true),
+        ]
+        let hookAgents = SettingsModel.hookAgents(connections: connections, present: [.claude, .codex, .copilot, .cursor, .pi], nowMs: now, lang: .en)
+        let tones = Dictionary(uniqueKeysWithValues: hookAgents.map { ($0.agent, $0.tone) })
         #expect(tones[.claude] == .warning)
         #expect(tones[.codex] == .ok)
         #expect(tones[.copilot] == .ok, "nothing heard yet is not a fault")
         #expect(tones[.cursor] == .ok)
-        let pi = model.hookAgents.first { $0.agent == .pi }
+        let pi = hookAgents.first { $0.agent == .pi }
         #expect(pi?.detail.contains("PI_CODING_AGENT_DIR") == true)
-        let cursor = model.hookAgents.first { $0.agent == .cursor }
+        let cursor = hookAgents.first { $0.agent == .cursor }
         #expect(cursor?.notUsed?.hasPrefix("Last not used ") == true)
         #expect(cursor?.noWaits == "This agent doesn't report waits")
     }

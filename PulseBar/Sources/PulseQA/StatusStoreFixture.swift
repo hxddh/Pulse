@@ -46,8 +46,7 @@ extension StatusStore {
             // for that lamp state.
             var fixtureRow = row(
                 "status-fixture",
-                // Only an agent that says a tool started can stall.
-                name == "status-stalled" ? .pi : .cursor,
+                name == "status-stalled" ? .pi : (name == "status-waiting" ? .claude : .cursor),
                 task: name == "status-waiting"
                     ? "Approve the packaging step"
                     : "Ship Signal Quality",
@@ -57,9 +56,19 @@ extension StatusStore {
             case "status-waiting":
                 fixtureRow.status = .needsYou(Block(
                     kind: .permission,
-                    ask: "Bash: ./scripts/release.sh 2.0.0 --commit",
+                    ask: "Bash: ./scripts/release.sh 41.0.0 --commit",
                     sinceMs: now - 8 * 60 * 1000
                 ))
+                pendingDecisions[fixtureRow.key] = PendingDecision(
+                    id: "fixture-wait",
+                    key: fixtureRow.key,
+                    agent: .claude,
+                    tool: "Bash",
+                    fullText: "./scripts/release.sh 41.0.0 --commit",
+                    dangerous: false,
+                    canBannerAllow: true,
+                    createdAtMs: now - 8 * 60 * 1000
+                )
             case "status-stalled":
                 fixtureRow.status = .running(stalled: true)
                 facts[fixtureRow.key]?.lastEventMs = now - 25 * 60 * 1000

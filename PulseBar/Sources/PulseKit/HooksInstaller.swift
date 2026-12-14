@@ -251,7 +251,11 @@ package enum HooksInstaller {
                 ("type", literal("command")),
                 ("command", literal(hookCommand(agent: agent, event: event.name))),
             ]
-            if let cap = flavor.synchronous[event.name] {
+            if let interactive = flavor.interactive[event.name] {
+                // Synchronous interactive hook for explicit human in-place
+                // decisions (never clamped to `hookTimeoutSeconds`, no `async`).
+                body.append(("timeout", String(interactive)))
+            } else if let cap = flavor.synchronous[event.name] {
                 // The vendor always runs it synchronously, caps its timeout,
                 // and warns when either is asked otherwise.
                 body.append(("timeout", String(min(hookTimeoutSeconds, cap))))
@@ -597,13 +601,16 @@ package enum HooksInstaller {
         if [ -z "$RUNNER" ] || [ ! -x "$RUNNER" ]; then
           exit 0
         fi
-        # `--status` anywhere keeps stdout (the receiver reads it anywhere too).
+        # `--status` and `--decide` run directly; normal hooks keep stdout open
+        # so interactive permission decisions (when the user explicitly clicks
+        # Allow/Deny in Pulse) reach the vendor, while passive events print
+        # nothing and always exit 0.
         for arg in "$@"; do
           case "$arg" in
-            --status) exec "$RUNNER" "$@" ;;
+            --status|--decide) exec "$RUNNER" "$@" 2>/dev/null ;;
           esac
         done
-        exec "$RUNNER" --hook "$@" >/dev/null 2>&1
+        exec "$RUNNER" --hook "$@" 2>/dev/null
         """
         let data = Data(script.utf8)
         try data.write(to: launcherURL, options: .atomic)

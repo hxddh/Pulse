@@ -31,4 +31,10 @@ enum AutomationCheck {
     static func all() -> [String: AutomationState] {
         Dictionary(uniqueKeysWithValues: terminals.map { ($0, state(of: $0)) })
     }
+
+    static func openSystemSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
+            NSWorkspace.shared.open(url)
+        }
+    }
 }

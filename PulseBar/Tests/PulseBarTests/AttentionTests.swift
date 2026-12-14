@@ -1516,7 +1516,7 @@ final class HooksInstallerTests: XCTestCase {
     func testClaudeAndCodexEntriesAreAsync() throws {
         try seedVendors()
         try HooksInstaller.install()
-        let files: [(String, Set<String>)] = [(".claude/settings.json", []), (".codex/hooks.json", ["SessionEnd"])]
+        let files: [(String, Set<String>)] = [(".claude/settings.json", ["PermissionRequest"]), (".codex/hooks.json", ["SessionEnd"])]
         for (path, exempt) in files {
             let text = try XCTUnwrap(read(path))
             let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
@@ -1633,7 +1633,7 @@ final class HooksInstallerTests: XCTestCase {
         )
         XCTAssertTrue(plugin.contains("export default {"))
         XCTAssertTrue(plugin.contains(#"id: "pulse","#))
-        XCTAssertTrue(plugin.contains("server: async ({ directory }) => ({"))
+        XCTAssertTrue(plugin.contains("server: async ({ directory, client }) => ({"))
         XCTAssertTrue(plugin.contains("setup: (ctx) => {"))
         XCTAssertTrue(plugin.contains("ctx.event.subscribe({ signal: controller.signal })"))
         XCTAssertTrue(plugin.contains("controller.abort()"), "the subscription ends when the plugin unloads")

@@ -2,6 +2,32 @@
 
 All notable changes to Pulse are documented here.
 
+## 41.0.0 — Decisive Minimalism（一锤定音）
+
+彻底推翻重建：**从「只看不动」的状态灯，进化为「一眼看到、原地放行/拒绝」的极简权限与状态中心**，同时大刀阔斧删掉 40.x 累积的冗余界面与设置。设置结构、事件流传输与 Claude Code / OpenCode hook 契约有重大变化，因此升主版本 `41.0.0`。
+
+### 原地放行 / 拒绝（Claude Code & OpenCode）
+
+- **本地 0600 Unix Socket 实时通道（`pulse.sock`）**：零网络依赖（纯 POSIX `AF_UNIX`），事件直达与交互审批走同一条本机私密管道；`pulse-hook` 剥离 AppKit 依赖，冷启动保持毫秒级。
+- **Claude Code 原生同步审批**：`PermissionRequest` 改为同步 hook（`timeout: 120`，不设 `async: true`），用户在 Pulse 内点「允许（`↩`）」或「拒绝（`⌫`）」时立即向标准输出返回官方 `hookSpecificOutput.decision` JSON；用户当前正在终端前台、超时、未点或退出 Pulse 时静默返回空输出并退出 0，无缝回退到 Claude 原生终端提示，永不卡死会话。`AskUserQuestion` / `ExitPlanMode` 等交互问答保留在终端处理。
+- **OpenCode（1.x 与 2.x）异步双线审批**：插件在收到 `permission.asked` 时后台拉起 `pulse-hook --decide` 等待人工表态，1.x 通过 `client.permission.reply({ reply: "once" | "reject" })`、2.x 通过 `ctx.permission.reply({ decision: "once" | "reject" })` 回传；若用户在 OpenCode TUI 里先操作，`permission.replied` / 回合结束立即终止等待进程，绝不重复提交。
+- **安全护栏与完整原文**：
+  - 托盘内展开显示完整命令原文（最多 4096 字符并自动脱敏密钥），可滚动查阅，绝不对着截断摘要盲批。
+  - 高危命令（`rm -rf`、`git push --force`、`git reset --hard`、`sudo`、`curl | sh`、`DROP TABLE`、`chmod -R 777` 等）强制标红警示，禁用 `↩` 快捷键盲批，且**禁止**在通知横幅里直接放行。
+  - 系统通知横幅仅在「非高危、单行、≤ 96 字符且无截断」时提供原生「允许 / 拒绝」按钮；其余请求通知仅保留「查看」，点开在托盘里审阅完整原文。
+- Codex、Cursor、Pi、Copilot CLI 保持严格只读观察与一键跳转终端，不伪造红灯，也不内置任何自动审批规则。
+
+### 极致瘦身：把复杂度砍回骨架
+
+- **单一 408pt 平铺托盘**：删除会话详情页（`SessionDetailView`）、回合工具/文件摘要（`TurnDigest`）、悬浮等待灯塔（`FloatingBeacon`）、并发文件冲突检测（`SessionConflicts`）、托盘搜索筛选、按项目分组、`⌘1–⌘9` 角标与 `⌃⌥⌘↩` 直跳快捷键。
+- **单时钟驱动**：列表级单一 `TimelineView` 替代每行独立定时器，修复多会话 `N+1` 刷新开销；每个等待行直接内联呈现完整审批卡片，其余运行中与「好了」会话保持安静单行。
+- **设置缩减为 4 项核心控制**：仅保留「开机启动」「全局快捷键」「通知与勿扰静音」「Agent 连接与诊断」；旧版 `settings.json` 中的历史字段读取时自动忽略，不再写回。
+
+### 已知限制
+
+- 仅 Claude Code 与 OpenCode 支持原地 Allow/Deny；其余 Agent 仍需点击「终端（`⌘↩`）」回到宿主处理。
+- 仓库暂未配置 Apple Developer ID 公证凭据，安装包仍为 ad-hoc 签名的 `preview` 构建；且本次构建尚未在真机运行 `scripts/smoke.sh`，按规则作为预发布版本处理。
+
 ## 40.3.0 — Reach（达）
 
 把「一个 ↩ 就到提示」做到主流终端都成立，用真实的 Agent 每晚验证红灯，并把「打扰」收成一处——**事件日志仍是 v10**（落地字段多一个可选键），设置文件可读旧版，所以是 minor。

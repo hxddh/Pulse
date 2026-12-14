@@ -394,10 +394,13 @@ struct SessionBookTests {
         let session = try #require(run.book.sessions[SessionKey(.cursor, "s1")])
         #expect(session.lastWords == "All 42 tests pass.")
         let steps = session.timeline.compactMap { heard -> String? in
-            if case .steps = heard.effect { return heard.effect.text(.en) }
+            if case .steps = heard.effect { return heard.effect.reportWord }
             return nil
         }
-        #expect(steps == ["Shell · npm test", "Edit · src/a.ts", "Shell · make"])
+        #expect(steps.count == 3)
+        #expect(session.timeline.contains { $0.steps.contains { $0.tool == "Shell" && $0.target == "npm test" } })
+        #expect(session.timeline.contains { $0.steps.contains { $0.tool == "Edit" && $0.target == "src/a.ts" } })
+        #expect(session.timeline.contains { $0.steps.contains { $0.tool == "Shell" && $0.target == "make" } })
         #expect(AgentID.cursor.reportsToolActivity, "its steps")
         #expect(!AgentID.cursor.silenceCanStall, "no tool start: its silence is never a stall")
         #expect(AgentID.cursor.waitingSource == .none, "still never red")
@@ -1033,16 +1036,11 @@ struct SessionBookTests {
         #expect(main.effect == .steps(run))
         #expect(main.ms == t0 + 6 * second, "the newest step's clock")
         #expect(main.event == "PostToolUse")
-        #expect(main.effect.text(.en) == "Edit ×4 · Bash ×2 · 1 failed")
-        #expect(main.effect.text(.zh) == "Edit ×4 · Bash ×2 · 1 步失败")
-        #expect(main.effect.tone == .failure)
         let sub = try #require(timeline.dropFirst(2).first)
         #expect(sub.sub == "a1")
-        #expect(TrayRowModel.heardText(sub, lang: .en) == "Subagent · Grep ×2")
         let single = try #require(timeline.last)
         #expect(single.effect == .step(tool: "Read", target: "x"))
-        #expect(TrayRowModel.heardText(single, lang: .en) == "Read · x · 2.3s")
-        #expect(TrayRowModel.heardText(single, lang: .zh) == "Read · x · 2.3秒")
+        #expect(single.tookMs == 2_300)
         #expect(main.effect.reportWord == "steps Edit×4 Bash×2 (1 failed)")
         let facts = book.facts(for: SessionKey(.claude, "s1"))
         #expect(facts.turnSteps == 9, "every step of the turn, the subagent's among them")
@@ -1253,7 +1251,7 @@ struct SessionBookTests {
         #expect(heard.last?.1 == "")
         #expect(session.lastStep?.sub == "")
         let marked = try #require(session.timeline.first { !$0.sub.isEmpty })
-        #expect(TrayRowModel.heardText(marked, lang: .en) == "Subagent · Grep · TODO")
+        #expect(marked.sub == "a1")
         #expect(SessionBook.Effect.subagent.reportWord == "subagent lifecycle")
     }
 
@@ -1386,7 +1384,7 @@ struct SessionBookTests {
         var book = SessionBook()
         for line in HookFeed.write(.pi, "tool_execution_end", ["tool_name": "bash", "duration_ms": 4200], at: t0).lines { book.apply(line, nowMs: t0) }
         #expect(book.sessions[SessionKey(.pi, "s1")]?.lastStep?.tookMs == 4200)
-        #expect(SessionBook.Effect.step(tool: "Bash", target: "swift test", failed: true).text(.en) == "Bash · swift test — failed")
+        #expect(SessionBook.Effect.step(tool: "Bash", target: "swift test", failed: true).reportWord == "step Bash (failed)")
     }
 
     /// The person stopped the run (Pi's aborted `agent_settled`): at its
@@ -1687,182 +1685,11 @@ struct SessionBookTests {
     }
 }
 
-/// What a turn did (`TurnDigest`), as the book accumulates it from each
-/// agent's own lines: the main agent's tools, what the turn touched
-/// whoever touched it, each subagent apart — started over with the turn and
-/// rebuilt identically by a replay of the log's text.
-@Suite("Turn digest")
-struct TurnDigestTests {
+@Suite("Run timeline steps")
+struct RunTimelineStepsTests {
     let t0: Int64 = 1_800_000_000_000
     let second: Int64 = 1_000
     let minute: Int64 = 60_000
-    let key = SessionKey(.claude, "s1")
-
-    /// Each event a second apart through Claude's own reading
-    /// (`HookFeed`), numbered as a log numbers them.
-    private func feed(_ steps: [(String, [String: Any])], from start: Int64 = 0) -> (book: SessionBook, lines: [AttentionRecord]) {
-        var book = SessionBook()
-        var lines: [AttentionRecord] = []
-        for (index, step) in steps.enumerated() {
-            let ms = t0 + start + Int64(index) * second
-            for written in HookFeed.write(.claude, step.0, step.1, at: ms, cwd: "/Users/me/app").lines {
-                var line = written
-                line.seq = Int64(lines.count + 1)
-                lines.append(line)
-                book.apply(line, nowMs: ms)
-            }
-        }
-        return (book, lines)
-    }
-
-    private var claudeTurn: [(String, [String: Any])] {
-        [
-            ("SessionStart", ["source": "resume"]),
-            ("UserPromptSubmit", ["prompt": "Make the jitter configurable"]),
-            ("PostToolUse", ["tool_name": "Edit", "tool_input": ["file_path": "/Users/me/app/Sources/Queue.swift"]]),
-            ("PostToolUse", ["tool_name": "Edit", "tool_input": ["file_path": "/Users/me/app/Sources/Queue.swift"]]),
-            ("PostToolUse", ["tool_name": "Write", "tool_input": ["file_path": "/Users/me/app/Sources/Backoff.swift"]]),
-            ("PostToolUse", ["tool_name": "Bash", "tool_input": ["command": "swift test"]]),
-            ("PostToolUse", ["tool_name": "Skill", "tool_input": ["skill": "swift-testing"]]),
-            ("PostToolUse", ["tool_name": "mcp__github__search_issues", "tool_input": ["query": "retry"]]),
-            ("PostToolUse", ["tool_name": "TodoWrite", "tool_input": ["todos": [
-                ["status": "completed", "content": "Read the queue"],
-                ["status": "in_progress", "content": "Write the tests"],
-                ["status": "pending", "content": "Ship it"],
-            ]]]),
-            ("SubagentStart", ["agent_id": "a1", "agent_type": "Explore"]),
-            ("PostToolUse", ["tool_name": "Grep", "agent_id": "a1", "tool_input": ["pattern": "jitter"]]),
-            ("PostToolUse", ["tool_name": "Edit", "agent_id": "a1", "tool_input": ["file_path": "/Users/me/app/Sources/Client.swift"]]),
-        ]
-    }
-
-    /// The main agent's tools are its own tally; a subagent's steps are its
-    /// own entry; the files, the skill and the MCP server are the turn's,
-    /// whoever touched them. The step total counts every speaker, as before.
-    @Test func aTurnIsDigestedFromItsLines() throws {
-        let run = feed(claudeTurn)
-        let facts = run.book.facts(for: key)
-        let digest = facts.digest
-        let tools = digest.tools
-        #expect(tools == [
-            TurnDigest.Count(name: "Edit", count: 2), TurnDigest.Count(name: "Write", count: 1), TurnDigest.Count(name: "Bash", count: 1),
-            TurnDigest.Count(name: "Skill", count: 1), TurnDigest.Count(name: "github · search_issues", count: 1), TurnDigest.Count(name: "TodoWrite", count: 1),
-        ], "the main agent's steps alone, in the order each first ran")
-        let files = digest.files
-        #expect(files == ["/Users/me/app/Sources/Queue.swift", "/Users/me/app/Sources/Backoff.swift", "/Users/me/app/Sources/Client.swift"])
-        #expect(digest.skills == ["swift-testing"])
-        #expect(digest.mcpServers == ["github"])
-        let subagents = digest.subagents
-        #expect(subagents == [TurnDigest.Subagent(sub: "a1", type: "Explore", steps: 2, started: true)])
-        let live = digest.liveSubagents.count
-        #expect(live == 1, "its start was heard and its end was not")
-        #expect(facts.turnSteps == 9, "every speaker's steps, the subagent's among them")
-        let plan = try #require(facts.turnPlan)
-        #expect(plan.done == 1)
-        #expect(plan.total == 3)
-        #expect(plan.now == "Write the tests")
-        #expect(facts.startSource == "resume")
-    }
-
-    /// A subagent's end is heard: it is no longer live, and its steps stay
-    /// its own.
-    @Test func aSubagentsEndEndsItsLiveness() {
-        let run = feed(claudeTurn + [("SubagentStop", ["agent_id": "a1", "agent_type": "Explore"])])
-        let digest = run.book.facts(for: key).digest
-        #expect(digest.liveSubagents.isEmpty)
-        let entry = digest.subagents.first
-        #expect(entry?.finished == true)
-        #expect(entry?.steps == 2)
-    }
-
-    /// A subagent known from its steps alone is never said to be going.
-    @Test func aSubagentWithoutAStartIsNotLive() {
-        let run = feed([
-            ("UserPromptSubmit", ["prompt": "Map the API"]),
-            ("PostToolUse", ["tool_name": "Grep", "agent_id": "a2", "tool_input": ["pattern": "upload"]]),
-        ])
-        let digest = run.book.facts(for: key).digest
-        #expect(digest.subagents.count == 1)
-        #expect(digest.liveSubagents.isEmpty, "no start heard: no guessed state")
-    }
-
-    /// The digest starts over with the turn: the person's next prompt, or
-    /// work after the turn ended with no prompt seen — the same moments the
-    /// turn's clock and step count start over. A subagent's prompt starts
-    /// nothing.
-    @Test func theDigestStartsOverWithTheTurn() {
-        var steps = claudeTurn
-        steps.append(("UserPromptSubmit", ["prompt": "Check the README", "agent_id": "a1"]))
-        let kept = feed(steps).book.facts(for: key).digest
-        #expect(kept.tools.count == 6, "a subagent's own task is not the person's prompt")
-        steps.append(("UserPromptSubmit", ["prompt": "Now the docs"]))
-        steps.append(("PostToolUse", ["tool_name": "Read", "tool_input": ["file_path": "/Users/me/app/README.md"]]))
-        let next = feed(steps).book.facts(for: key)
-        #expect(next.digest.tools == [TurnDigest.Count(name: "Read", count: 1)])
-        #expect(next.digest.files.isEmpty, "a read changes no file")
-        #expect(next.digest.subagents.isEmpty)
-        #expect(next.turnPlan == nil, "the last turn's plan is not this turn's")
-
-        var unprompted = claudeTurn
-        unprompted.append(("Stop", ["last_assistant_message": "Done."]))
-        unprompted.append(("PostToolUse", ["tool_name": "Bash", "tool_input": ["command": "git status"]]))
-        let resumed = feed(unprompted).book.facts(for: key).digest
-        #expect(resumed.tools == [TurnDigest.Count(name: "Bash", count: 1)], "work after the turn ended is a new turn")
-    }
-
-    /// The digest is bounded: 32 files (and that more were heard), 16
-    /// tools, skills, servers and subagents.
-    @Test func theDigestIsBounded() {
-        var digest = TurnDigest()
-        for index in 0..<40 {
-            let step = SessionBook.Step(tool: "Edit\(index % 20)", target: "/w/f\(index).swift", ms: 0, category: .edit)
-            digest.add(step, files: [])
-            digest.add(SessionBook.Step(tool: "Skill", target: "s\(index)", ms: 0, category: .skill), files: [])
-            digest.add(SessionBook.Step(tool: "m\(index) · t", target: "", ms: 0, category: .mcp), files: [])
-            digest.hear(sub: "a\(index)", type: "worker", kind: .start)
-        }
-        #expect(digest.files.count == TurnDigest.maxFiles)
-        #expect(digest.filesOverflowed)
-        #expect(digest.tools.count == TurnDigest.maxNames)
-        #expect(digest.skills.count == TurnDigest.maxNames)
-        #expect(digest.mcpServers.count == TurnDigest.maxNames)
-        #expect(digest.subagents.count == TurnDigest.maxSubagents)
-    }
-
-    /// Codex's patch names its files in `meta` (the step's target is a
-    /// summary): the files are the meta's; a line that is not a step
-    /// (OpenCode's `session.diff`) adds its own.
-    @Test func filesComeFromMetaWhenALineNamesThem() {
-        var book = SessionBook()
-        book.apply(AttentionRecord(agent: .codex, kind: .working, ms: t0, message: "Patch it", session: "x1", event: "UserPromptSubmit"), nowMs: t0)
-        book.apply(AttentionRecord(
-            agent: .codex, kind: .tool, ms: t0 + second, message: "src/upload.rs (+1)", session: "x1", tool: "apply_patch",
-            event: "PostToolUse", category: .edit, meta: LineMeta(files: ["src/upload.rs", "src/retry.rs"])
-        ), nowMs: t0 + second)
-        book.apply(AttentionRecord(
-            agent: .codex, kind: .status, ms: t0 + 2 * second, session: "x1", event: "session.diff",
-            meta: LineMeta(files: ["src/retry.rs", "docs/retry.md"])
-        ), nowMs: t0 + 2 * second)
-        let files = book.facts(for: SessionKey(.codex, "x1")).digest.files
-        #expect(files == ["src/upload.rs", "src/retry.rs", "docs/retry.md"], "deduplicated, in the order first heard")
-    }
-
-    /// The digest, the plan and the timeline's steps are rebuilt exactly by
-    /// a replay of the log's own text — the launch replay.
-    @Test func aReplayOfTheTextRebuildsTheDigest() throws {
-        let run = feed(claudeTurn)
-        var replayed = SessionBook()
-        for line in run.lines {
-            let read = try #require(AttentionRecord(line: line.line))
-            replayed.apply(read, nowMs: t0 + minute)
-        }
-        let before = run.book.facts(for: key)
-        let after = replayed.facts(for: key)
-        #expect(after.digest == before.digest)
-        #expect(after.plan == before.plan)
-        #expect(after.timeline == before.timeline)
-        #expect(after == before)
-    }
 
     /// A timeline entry for a run keeps its steps (the newest eight), each
     /// with its target, duration and failure; a single step keeps itself.
@@ -1875,7 +1702,7 @@ struct TurnDigestTests {
                 tool: "Edit", event: "PostToolUse", failed: index == 9, tookMs: 1_000 + Int64(index)
             ), nowMs: t0 + minute)
         }
-        let run = try #require(book.facts(for: key).timeline.last)
+        let run = try #require(book.facts(for: SessionKey(.claude, "s1")).timeline.last)
         #expect(run.steps.count == SessionBook.maxStepsPerEntry)
         let targets = run.steps.map { $0.target }
         let newest = (2..<10).map { "f\($0).swift" }
@@ -1998,8 +1825,8 @@ struct TrayStateTests {
         #expect(rows(b, at: t0 + 29 * minute).first?.status == .running(stalled: false))
         let row = try #require(rows(b, at: t0 + 31 * minute).first)
         #expect(row.status == .recent(.quiet))
-        let why = TrayRowModel.why(row, facts: b.facts(for: row.key), lang: .en, nowMs: t0 + 31 * minute)
-        #expect(why.contains("no process to watch"), "\(why)")
+        let face = TrayRowModel.make(TrayRowModel.Input(row: row, facts: b.facts(for: row.key), lang: .en, nowMs: t0 + 31 * minute))
+        #expect(face.lamp == .idle)
     }
 
     @Test func aTurnIsOwedForHalfAnHour() throws {
@@ -2082,8 +1909,8 @@ struct TrayStateTests {
         let silent = t0 + minute + TrayState.silentBoundMs + minute
         let row = try #require(rows(b, at: silent).first)
         #expect(row.status == .recent(.silent))
-        let why = TrayRowModel.why(row, facts: b.facts(for: row.key), lang: .en, nowMs: silent)
-        #expect(why.hasPrefix("Nothing heard for"), "\(why)")
+        let face = TrayRowModel.make(TrayRowModel.Input(row: row, facts: b.facts(for: row.key), lang: .en, nowMs: silent))
+        #expect(face.lamp == .idle)
         #expect(rows(b, at: silent + TrayState.recentWindowMs).isEmpty, "and it leaves the list, process or not")
     }
 
@@ -2421,7 +2248,8 @@ final class AgentRowTests: XCTestCase {
     func testProcessOnlyRowHasNoSessionTitleToShow() {
         let r = row(.codex) { $0.status = .processOnly; $0.liveProcess = true }
         XCTAssertNil(r.usefulTask)
-        XCTAssertNotEqual(TrayRowModel.headline(r, lang: .en, nowMs: 1_700_000_000_000), r.agent.displayName)
+        let face = TrayRowModel.make(TrayRowModel.Input(row: r, lang: .en, nowMs: 1_700_000_000_000))
+        XCTAssertNotEqual(face.headline, r.agent.displayName)
     }
 
     func testShortProjectDropsHashesAndIsBounded() {
@@ -2484,15 +2312,14 @@ final class RowContextTests: XCTestCase {
         XCTAssertFalse(AgentRow.stalled(lastActivityMs: 0, nowMs: now))
     }
 
-    /// A stalled row is an orange ring with its why on the second line.
+    /// A stalled row is an orange ring with its quiet subtitle.
     func testStalledRowsSayWhy() {
         var r = row()
         r.liveProcess = true
         r.status = .running(stalled: true)
         let face = TrayRowModel.make(TrayRowModel.Input(row: r, facts: SessionFacts(lastEventMs: now - 25 * 60 * 1000), lang: .en, nowMs: now))
         XCTAssertEqual(face.lamp, .stalled)
-        XCTAssertEqual(face.secondLine?.kind, .warning)
-        XCTAssertEqual(face.secondLine?.text, face.why)
+        XCTAssertNotNil(face.subtitle)
     }
 }
 

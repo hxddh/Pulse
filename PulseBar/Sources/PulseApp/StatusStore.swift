@@ -68,23 +68,19 @@ final class StatusStore {
     /// The global shortcut as macOS answered: registered, refused (another
     /// app holds the chord), or nil — off, or not started.
     var shortcutRegistered: Bool?
-    /// The optional direct-jump shortcut (⌃⌥⌘↩) as macOS answered.
-    var directJumpRegistered: Bool?
     /// Settings' "Test connection", its last answer; nil not run.
     var hookPing: HookPing.Result?
-    /// Sessions whose end of turn the person asked to hear about, on the
-    /// detail page — one banner each, in memory only.
-    var turnWatches: Set<SessionKey> = []
+    /// Live pending in-place decisions held over `pulse.sock`, keyed by session.
+    var pendingDecisions: [SessionKey: PendingDecision] = [:]
     /// What macOS says about Apple Events to each terminal (bundle id →
     /// state) — read when Settings opens, never on the scan path.
     var automation: [String: AutomationState] = [:]
 
     // MARK: Not observed
 
-    /// One-shot tray identity for Go-Look Closure: a banner or a jump seeds
-    /// a row (and whether to open its detail); the tray takes it when it
-    /// opens — or at once, when it is already open. No view draws it.
-    @ObservationIgnored private(set) var pendingReveal: (key: SessionKey, detail: Bool)?
+    /// One-shot tray selection seed: a banner or shortcut opens the tray on
+    /// this row. No view draws it directly.
+    @ObservationIgnored private(set) var pendingReveal: SessionKey?
     /// A QA fixture's rows are on screen (`PulseQA`): no live scan, login
     /// item or version check replaces them before the capture.
     @ObservationIgnored var previewFixtureActive = false
@@ -106,16 +102,19 @@ final class StatusStore {
 
     let engine: ScanEngine
     let notifier: WaitNotifier
+    let broker: DecisionBroker
     /// The interface's language: the system's (`ResolvedLanguage.system`),
     /// read once. A test passes one.
     let lang: ResolvedLanguage
 
-    init(lang: ResolvedLanguage = .system) {
+    init(lang: ResolvedLanguage = .system, socketPath: String = PulseSocket.path()) {
         self.lang = lang
         engine = ScanEngine()
         notifier = WaitNotifier()
+        broker = DecisionBroker(socketPath: socketPath)
         engine.model = self
         notifier.model = self
+        broker.model = self
     }
 
     func tr(_ key: L10n.Key) -> String { L10n.t(key, lang) }
@@ -143,17 +142,22 @@ final class StatusStore {
         refreshLoginItem()
         notifier.start()
         GlobalShortcut.shared.onPress = { [weak self] in self?.shortcutPressed() }
-        GlobalShortcut.shared.onDirectJump = { [weak self] in self?.jumpToOldestWait() }
         applyShortcut()
-        applyDirectJumpShortcut()
+        broker.start()
         engine.start()
         scheduleQuietEnd()
         DebugLog.write("start armed")
     }
 
     func quit() {
+        broker.stop()
         engine.stop()
         NSApp?.terminate(nil)
+    }
+
+    /// Resolve a live pending permission decision (`.allow`, `.deny`, `.pass`).
+    func resolveDecision(for key: SessionKey, verdict: DecisionVerdict) {
+        _ = broker.resolve(key: key, verdict: verdict)
     }
 
     /// One projection. Each observed property is assigned only when its
@@ -163,27 +167,12 @@ final class StatusStore {
     /// projection of its first read) — a wait already there is not a new
     /// one.
     func land(_ state: TrayState, nowMs: Int64, baseline: Bool = false) {
-        let previousRows = rows
         land(\.rows, state.rows)
         notifier.scanLanded(state, nowMs: nowMs, baseline: baseline)
-        let watched = TurnWatch.finished(watching: turnWatches, rows: state.rows)
-        let autoDone = baseline
-            ? []
-            : TurnWatch.autoDone(
-                previous: previousRows,
-                current: state.rows,
-                facts: { self.facts(for: $0) },
-                settings: settings
-            )
-        var notifiedDone = Set<SessionKey>()
-        for row in watched.done + autoDone where notifiedDone.insert(row.key).inserted {
-            notifier.postTurnDone(row, facts: facts(for: row.key))
-        }
-        land(\.turnWatches, turnWatches.subtracting(watched.gone).subtracting(watched.done.map(\.key)))
         land(\.snapshot, state.snapshot)
     }
 
-    // MARK: - The shortcut, muting, the connection test, turn watches
+    // MARK: - The shortcut, quiet mode, the connection test
 
     /// Register the chord when the setting is on; drop it when off.
     func applyShortcut() {
@@ -193,22 +182,9 @@ final class StatusStore {
         land(\.shortcutRegistered, on ? registered : nil)
     }
 
-    /// Register the direct-jump chord (⌃⌥⌘↩) when the setting is on.
-    func applyDirectJumpShortcut() {
-        guard started else { return }
-        let on = settings.directJumpShortcut
-        let registered = GlobalShortcut.shared.setDirectJump(enabled: on)
-        land(\.directJumpRegistered, on ? registered : nil)
-    }
-
     func setGlobalShortcut(_ on: Bool) {
         set(\.globalShortcut, on)
         applyShortcut()
-    }
-
-    func setDirectJumpShortcut(_ on: Bool) {
-        set(\.directJumpShortcut, on)
-        applyDirectJumpShortcut()
     }
 
     /// The chord: the tray on the oldest wait, or closed when it is open.
@@ -220,39 +196,18 @@ final class StatusStore {
         }
     }
 
-    @ObservationIgnored private var lastDirectJumpKey: SessionKey?
-    @ObservationIgnored private var lastDirectJumpMs: Int64 = 0
-
-    /// Direct jump (⌃⌥⌘↩): jump straight to the oldest blocked terminal
-    /// without popping up the tray; pressing again (or when already viewing
-    /// that terminal) cycles cleanly to the next blocked terminal.
+    /// Jump straight to the oldest blocked terminal (menu bar right-click).
     func jumpToOldestWait() {
-        let nowMs = Self.ms(Date())
-        guard let target = DirectJump.pick(
-            rows: rows,
-            frontmost: { row in
-                row.pid > 1 && PromptVisibility.promptIsFrontmost(selfPID: row.pid) == true
-            },
-            lastJumped: lastDirectJumpKey,
-            lastJumpedAtMs: lastDirectJumpMs,
-            nowMs: nowMs
-        ) else {
+        guard let target = rows.first(where: \.isBlocked) else {
             requestTrayReveal()
             return
         }
-        lastDirectJumpKey = target.key
-        lastDirectJumpMs = nowMs
-        focusAgent(idRaw: target.agent.rawValue, session: target.session, rowKey: target.key.description)
+        focusTerminal(target)
     }
 
     func setShortcut(_ choice: ShortcutChoice) {
         set(\.shortcut, choice)
         applyShortcut()
-    }
-
-    func setMenuBarStyle(_ style: MenuBarStyle) {
-        set(\.menuBarStyle, style)
-        engine.project()
     }
 
     /// Temporarily snooze all notification banners for `minutes` (lamp stays red).
@@ -315,32 +270,10 @@ final class StatusStore {
         settings.quietRemaining(at: Self.ms(date), lang: lang)
     }
 
-    /// One agent's banners.
-    func setBanner(_ agent: AgentID, _ policy: BannerPolicy) {
-        set(\.banners, settings.setting(agent, policy).banners)
-    }
-
-    func setNotificationSound(_ sound: NotificationSound) {
-        set(\.notificationSound, sound)
-    }
-
     /// Every finished turn in the tray, looked at: the same `pulse.seen` a
     /// click on each would write.
     func markAllSeen() {
         for row in rows where row.isYourTurn { markTurnSeen(row) }
-    }
-
-    /// Hide one recent or process-only row from the tray until it has newer activity.
-    func hideRow(_ row: AgentRow) {
-        guard !previewFixtureActive, row.isRecent || row.isProcessOnly else { return }
-        engine.hideRow(row.key)
-    }
-
-    /// Clear all recent rows currently shown in the tray.
-    func clearRecent() {
-        guard !previewFixtureActive else { return }
-        let keys = rows.filter(\.isRecent).map(\.key)
-        engine.clearRecent(keys)
     }
 
     /// Ask macOS, without prompting, what it allows for each terminal.
@@ -372,18 +305,8 @@ final class StatusStore {
         }
     }
 
-    /// The detail page's "Tell me when this turn is done", on and off.
-    func toggleTurnWatch(_ row: AgentRow) {
-        if turnWatches.contains(row.key) {
-            land(\.turnWatches, turnWatches.subtracting([row.key]))
-        } else if TurnWatch.canWatch(row) {
-            land(\.turnWatches, turnWatches.union([row.key]))
-        }
-    }
-
     /// What a session said lately — its steps, last words, error and
-    /// clocks — read from the book when a row or the detail page is drawn.
-    /// Not observed: the views redraw it on their clock (`TimelineView`).
+    /// clocks — read from the book when a row is drawn.
     func facts(for key: SessionKey) -> SessionFacts {
         previewFixtureActive ? fixtureFacts[key] ?? .empty : engine.book.facts(for: key)
     }
@@ -507,77 +430,51 @@ final class StatusStore {
 
     /// The tray came on screen — tick faster while the person reads it.
     func trayDidAppear() {
-        FloatingBeaconController.shared?.setTrayOpen(true)
         engine.setTrayOpen(true)
         if !previewFixtureActive { engine.refresh(reason: "trayOpen") }
     }
 
     func trayDidDisappear() {
-        FloatingBeaconController.shared?.setTrayOpen(false)
         engine.setTrayOpen(false)
     }
 
-    /// Open the tray — Pulse opened again (Finder, Spotlight, a second
-    /// copy), a banner, a jump — optionally selecting a row, and opening
-    /// its detail, once it is on screen. Never a window of its own.
-    func requestTrayReveal(key: SessionKey? = nil, detail: Bool = false) {
-        pendingReveal = key.map { (key: $0, detail: detail) }
+    /// Open the tray — optionally selecting a row once it is on screen.
+    func requestTrayReveal(key: SessionKey? = nil) {
+        pendingReveal = key
         showTray()
     }
 
     /// The pending reveal, once: the tray takes it and it is gone.
-    func takePendingReveal() -> (key: SessionKey, detail: Bool)? {
+    func takePendingReveal() -> SessionKey? {
         defer { pendingReveal = nil }
         return pendingReveal
     }
 
-    /// The tray row's face, as a value, at `date` — the store contributes
-    /// the session's facts and the row's notice.
+    /// The tray row's face as a pure value at `date`.
     func trayRowModel(
         _ row: AgentRow,
         at date: Date = Date(),
-        hideProject: Bool = false,
         showBranch: Bool = false
     ) -> TrayRowModel {
         TrayRowModel.make(TrayRowModel.Input(
-            row: row, facts: facts(for: row.key), lang: lang,
-            nowMs: Self.ms(date), notice: rowActionNotices[row.key],
-            connected: connected(row.agent),
-            hideProject: hideProject,
+            row: row,
+            facts: facts(for: row.key),
+            decision: pendingDecisions[row.key],
+            actionNotice: rowActionNotices[row.key],
             showBranch: showBranch,
-            watching: turnWatches.contains(row.key)
+            lang: lang,
+            nowMs: Self.ms(date)
         ))
     }
 
-    /// One session in full — the detail page's value, at `date`;
-    /// `disclosed`: the steps behind its timeline's runs are shown.
-    func detailModel(_ row: AgentRow, at date: Date = Date(), disclosed: Bool = false) -> DetailModel {
-        DetailModel.make(
-            row: row, facts: facts(for: row.key), lang: lang,
-            nowMs: Self.ms(date), notice: rowActionNotices[row.key],
-            connected: connected(row.agent), disclosed: disclosed,
-            watching: turnWatches.contains(row.key)
-        )
-    }
-
-    /// "Copy this turn's summary" (`TurnSummary`): only on the person's
-    /// click, only to their own clipboard. Unlike Settings' content-free
-    /// "Copy report", it carries the turn's prompt and paths — the person
-    /// asked for exactly that. Nothing of it is logged.
-    func copyTurnSummary(_ row: AgentRow) {
-        let text = TurnSummary.text(row: row, facts: facts(for: row.key), lang: lang, nowMs: Self.ms(Date()))
+    /// Copy the blocked row's full request text to the clipboard.
+    func copyAsk(_ row: AgentRow) {
+        let text = pendingDecisions[row.key]?.fullText
+            ?? (row.wait?.ask ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
-        DebugLog.write("turn summary copied")
-    }
-
-    /// Copy the blocked row's ask (shell command / question) to the clipboard.
-    func copyAsk(_ row: AgentRow) {
-        guard let ask = TrayRowModel.ask(row) else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(ask, forType: .string)
         DebugLog.write("ask copied")
     }
 
@@ -655,6 +552,9 @@ final class StatusStore {
     /// waits while macOS shows its Automation question. The menu bar and the
     /// tray never freeze behind it.
     func focusTerminal(_ row: AgentRow) {
+        // Yield `.pass` if a synchronous hook is waiting so Claude shows its
+        // native terminal prompt right as the terminal comes forward.
+        broker.passIfPending(key: row.key)
         Task { @MainActor [weak self] in
             _ = await self?.land(row)
         }
@@ -682,12 +582,6 @@ final class StatusStore {
         }
     }
 
-    /// A banner click (or its Go button): the terminal, and nothing
-    /// else, when it can be focused — the tray does not pop up over it. With
-    /// no handle (or one that failed) the tray opens on the row's detail; a
-    /// row that is gone opens the tray on the oldest wait. `BannerRoute`
-    /// decides. A row with no handle is routed at once; one with a handle
-    /// is routed when its landing answers.
     func focusAgent(idRaw: String, session: String = "", rowKey: String = "") {
         let row = BannerRoute.target(in: rows, idRaw: idRaw, session: session, rowKey: rowKey)
         guard let row, row.canFocusTerminal else {
@@ -695,6 +589,7 @@ final class StatusStore {
             route(target: row?.key, focused: false)
             return
         }
+        broker.passIfPending(key: row.key)
         Task { @MainActor [weak self] in
             guard let self else { return }
             let focused = await self.land(row)
@@ -706,27 +601,19 @@ final class StatusStore {
         switch BannerRoute.decide(target: target, focused: focused) {
         case .terminal:
             return
-        case .detail(let key):
-            requestTrayReveal(key: key, detail: true)
         case .tray:
-            requestTrayReveal(key: rows.first(where: \.isBlocked)?.key)
+            requestTrayReveal(key: target ?? rows.first(where: \.isBlocked)?.key)
         }
     }
 
-    /// Looking at a finished session is what "your turn" was asking for. A
-    /// session-scoped `dismiss` (`pulse.seen`) in the event log is the
-    /// record — it survives a restart.
     private func markTurnSeen(_ row: AgentRow) {
         guard row.isYourTurn, !row.session.isEmpty else { return }
-        notifier.withdrawTurnDone(row.key)
         writeDismissal(row, event: AttentionRecord.seenEvent)
     }
 
-    /// The person dismissed a wait: a `dismiss` in the event log under
-    /// exactly the session its entry carried (`AttentionRecord.dismissal`)
-    /// — and no banner for it.
     func dismissWaiting(_ row: AgentRow) {
         guard row.isBlocked else { return }
+        broker.passIfPending(key: row.key)
         notifier.dismissed(row.key)
         writeDismissal(row, event: AttentionRecord.dismissEvent)
     }

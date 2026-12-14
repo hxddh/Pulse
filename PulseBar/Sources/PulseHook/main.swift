@@ -1,16 +1,15 @@
-import AppKit
 import Darwin
 import Foundation
 import PulseKit
 
 /// Lightweight native hook receiver (`Pulse.app/Contents/MacOS/pulse-hook`).
 ///
-/// Links only `PulseKit`, Foundation, and AppKit (for LaunchServices' exact
-/// `NSWorkspace.shared.frontmostApplication` without starting `NSApplication`
-/// or touching SwiftUI/Carbon/UserNotifications) so every vendor hook event
-/// runs in milliseconds with exact frontmost-app accuracy — immune to floating
-/// overlays, Picture-in-Picture windows, or secondary-display layer-0 windows.
-/// Always exits 0 (except `--ping` failure) so a vendor hook never blocks its
+/// Links ONLY `PulseKit`, `Foundation`, and `Darwin` — zero AppKit, zero
+/// SwiftUI, zero CoreGraphics — so every hook invocation starts and returns in
+/// milliseconds. When Pulse is running, live events and interactive permission
+/// decisions go straight over the local 0600 Unix domain socket (`pulse.sock`),
+/// where the running app also resolves frontmost-window visibility in-process.
+/// Always exits 0 (except `--ping` failure) so a vendor hook never stalls its
 /// agent.
 enum PulseHookEntry {
     static func main() -> Int32 {
@@ -20,6 +19,13 @@ enum PulseHookEntry {
                 FileHandle.standardOutput.write(Data((output + "\n").utf8))
             }
             return 0
+        }
+        if arguments.contains("--decide") {
+            var stdinText = ""
+            if isatty(STDIN_FILENO) == 0, !PulseHookReceiver.payloadInArguments(arguments) {
+                stdinText = PulseHookReceiver.readStdin()
+            }
+            return PulseHookReceiver.runDecide(arguments: arguments, stdin: stdinText)
         }
         if !arguments.contains("--hook") {
             let program = arguments.first ?? "pulse-hook"
@@ -32,22 +38,7 @@ enum PulseHookEntry {
         return PulseHookReceiver.run(
             arguments: arguments,
             stdin: stdinText,
-            front: { promptIsFrontmost() }
-        )
-    }
-
-    /// Exact keyboard-focused application check via `NSWorkspace` (never
-    /// starts `NSApplication`, never fooled by floating overlays).
-    private static func promptIsFrontmost() -> Bool? {
-        guard let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-              frontmost > 0 else {
-            return nil
-        }
-        return PromptVisibility.isAncestor(
-            frontmost,
-            of: getpid(),
-            parentOf: PromptVisibility.parentPID(of:),
-            isApp: { pid in NSRunningApplication(processIdentifier: pid) != nil }
+            decisionSocket: PulseSocket.path()
         )
     }
 }

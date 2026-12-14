@@ -339,6 +339,13 @@ package enum L10n {
         case conflictJumpPeer
         case settingsBeaconPreview
         case beaconOpenTray
+        case decisionAllow
+        case decisionDeny
+        case decisionTerminal
+        case decisionDangerHint
+        case decisionViewInPulse
+        case stalledQuiet
+        case recentDismissed
     }
 }
 
@@ -367,7 +374,7 @@ extension L10n.Key {
         case .focusAppOnly: return ("Opened the app — can't select the exact terminal", "已打开应用——无法选中具体的终端")
         case .general: return ("General", "通用")
         case .launchAtLogin: return ("Open at login", "登录时打开")
-        case .hooksHint: return ("Installs each agent's own documented hook, plugin or extension — observe-only events, never one that can gate or answer. Remove puts every file back byte for byte.", "为每个 Agent 安装它自己文档里的 hook、插件或扩展——只用观察型事件，从不用能拦截或代答的事件。移除时每个文件逐字节还原。")
+        case .hooksHint: return ("Installs each agent's documented hook or plugin. Supported agents let you Allow or Deny explicitly when you click; all others stay observe-only. Remove puts every file back byte for byte.", "为每个 Agent 安装官方文档的 hook 或插件：支持的 Agent 可由你亲自点击放行或拒绝，其余仅作观察；移除时每个文件逐字节还原。")
         case .installHooks: return ("Install all", "全部安装")
         case .running: return ("Running", "运行中")
         case .settingsTitle: return ("Pulse Settings", "Pulse 设置")
@@ -618,6 +625,13 @@ extension L10n.Key {
         case .conflictJumpPeer: return ("Go", "前往")
         case .settingsBeaconPreview: return ("Preview for 5s", "预览 5 秒")
         case .beaconOpenTray: return ("Open tray", "展开托盘")
+        case .decisionAllow: return ("Allow", "允许")
+        case .decisionDeny: return ("Deny", "拒绝")
+        case .decisionTerminal: return ("Terminal", "去终端")
+        case .decisionDangerHint: return ("High-risk command — review carefully before allowing", "高危命令 · 请核对后再允许")
+        case .decisionViewInPulse: return ("Review", "查看并处理")
+        case .stalledQuiet: return ("Quiet for a while", "已静默一会儿")
+        case .recentDismissed: return ("Ignored wait", "已忽略等待")
         }
     }
 }

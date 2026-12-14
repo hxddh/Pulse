@@ -241,6 +241,40 @@ extension SessionBook {
         package static func step(tool: String, target: String, failed: Bool = false) -> Effect {
             .steps(StepRun(tool: tool, target: target, failed: failed))
         }
+
+        /// Privacy-safe English summary word for the diagnostic report.
+        package var reportWord: String {
+            switch self {
+            case .started: return "started"
+            case .prompt: return "prompt"
+            case .steps(let run):
+                if run.count == 1, let only = run.tools.first {
+                    let name = only.tool.isEmpty ? "step" : "step \(only.tool)"
+                    return run.failed > 0 ? "\(name) (failed)" : name
+                }
+                let list = run.tools.map { "\($0.tool)×\($0.count)" }.joined(separator: " ")
+                let base = list.isEmpty ? "steps ×\(run.count)" : "steps \(list)"
+                return run.failed > 0 ? "\(base) (\(run.failed) failed)" : base
+            case .working: return "working"
+            case .status: return "status"
+            case .raised(let kind): return "raised \(kind.rawValue)"
+            case .again: return "again"
+            case .answered: return "answered"
+            case .yourTurn: return "your turn"
+            case .turnEnded: return "turn ended"
+            case .failed: return "failed"
+            case .held: return "held"
+            case .atPrompt: return "at prompt"
+            case .resolved: return "resolved"
+            case .dismissed: return "dismissed"
+            case .seen: return "seen"
+            case .stopped: return "stopped"
+            case .named: return "named"
+            case .subagent: return "subagent lifecycle"
+            case .ended: return "ended"
+            case .skipped(let reason): return "not used (\(Connection.reportReason(reason)))"
+            }
+        }
     }
 
     /// One session: who it is, where it runs, the one state it is in and

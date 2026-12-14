@@ -277,7 +277,7 @@ struct BannerWithdrawalTests {
         store.installPreviewFixture("status-waiting")
         _ = store.takePendingReveal()
         store.notifier.handleBannerClick(agent: "claude", session: "gone", rowKey: "claude|gone")
-        #expect(store.pendingReveal?.key == nil, "no stale routing: the tray opens on its own selection")
+        #expect(store.pendingReveal == nil, "no stale routing: the tray opens on its own selection")
     }
 
     // MARK: - The deferred banner
@@ -451,7 +451,7 @@ final class BannerRevealTests: XCTestCase {
         let row = try! XCTUnwrap(store.rows.first(where: \.isBlocked))
         _ = store.takePendingReveal()
         store.focusAgent(idRaw: row.agent.rawValue, session: row.session, rowKey: row.key.description)
-        XCTAssertEqual(store.pendingReveal?.key, row.key)
+        XCTAssertEqual(store.pendingReveal, row.key)
     }
 
     @MainActor
@@ -463,12 +463,12 @@ final class BannerRevealTests: XCTestCase {
             // Fixture may be single-wait; still prove exact key wins.
             let row = try! XCTUnwrap(rows.first ?? store.rows.first)
             store.focusAgent(idRaw: "other", session: "nope", rowKey: row.key.description)
-            XCTAssertEqual(store.pendingReveal?.key, row.key)
+            XCTAssertEqual(store.pendingReveal, row.key)
             return
         }
         let target = rows[1]
         store.focusAgent(idRaw: rows[0].agent.rawValue, session: rows[0].session, rowKey: target.key.description)
-        XCTAssertEqual(store.pendingReveal?.key, target.key, "exact rowKey must not smear onto another wait")
+        XCTAssertEqual(store.pendingReveal, target.key, "exact rowKey must not smear onto another wait")
     }
 
     /// A banner whose row is gone opens the tray on the first (the
@@ -480,16 +480,16 @@ final class BannerRevealTests: XCTestCase {
         store.focusAgent(idRaw: "")
         let expected = store.rows.first(where: \.isBlocked)?.key
         XCTAssertNotNil(expected)
-        XCTAssertEqual(store.pendingReveal?.key, expected)
+        XCTAssertEqual(store.pendingReveal, expected)
     }
 
     @MainActor
     func testARevealIsTakenOnce() {
         let store = makeStore()
         store.requestTrayReveal(key: "demo-key")
-        XCTAssertEqual(store.pendingReveal?.key, "demo-key")
-        XCTAssertEqual(store.takePendingReveal()?.key, "demo-key")
-        XCTAssertNil(store.pendingReveal?.key)
+        XCTAssertEqual(store.pendingReveal, "demo-key")
+        XCTAssertEqual(store.takePendingReveal(), "demo-key")
+        XCTAssertNil(store.pendingReveal)
     }
 
     @MainActor
@@ -498,7 +498,7 @@ final class BannerRevealTests: XCTestCase {
         _ = store.takePendingReveal()
         store.focusAgent(idRaw: "claude", session: "", rowKey: "missing|session")
         // May resolve to a waiting claude from fixture, or the first wait.
-        XCTAssertNotNil(store.pendingReveal?.key)
+        XCTAssertNotNil(store.pendingReveal)
     }
 }
 
@@ -571,10 +571,10 @@ struct BannerRoutingTests {
             waitingRow("codex|b", since: now - Self.minute),
         ]
         store.focusAgent(idRaw: "")
-        #expect(store.pendingReveal?.key == "a")
+        #expect(store.pendingReveal == "a")
         store.rows = []
         store.focusAgent(idRaw: "")
-        #expect(store.pendingReveal?.key == nil)
+        #expect(store.pendingReveal == nil)
     }
 
     @Test func aBannerClickStaysInsideItsAgentAndNeedsAUniquePrefix() {
@@ -645,134 +645,8 @@ struct BannerIntentTests {
     }
 }
 
-/// "Tell me when this turn is done": one banner, only when asked, only when
-/// the turn is over; a session that is gone drops its watch.
-@Suite("Turn watch")
-struct TurnWatchTests {
-    private func row(_ key: SessionKey, _ status: AgentRow.Status) -> AgentRow {
-        var row = AgentRow(key: key)
-        row.status = status
-        return row
-    }
-
-    @Test func aWatchedTurnThatEndedIsDueAndAGoneOneDrops() {
-        let rows = [
-            row("claude|run", .running(stalled: false)),
-            row("claude|wait", .needsYou(Block(kind: .permission))),
-            row("claude|done", .yourTurn(sinceMs: 1)),
-            row("claude|ended", .recent(.ended(atMs: 1))),
-            row("claude|unwatched", .yourTurn(sinceMs: 1)),
-        ]
-        let watching: Set<SessionKey> = ["claude|run", "claude|wait", "claude|done", "claude|ended", "claude|gone"]
-        let result = TurnWatch.finished(watching: watching, rows: rows)
-        #expect(result.done.map(\.key) == ["claude|done", "claude|ended"])
-        #expect(result.gone == ["claude|gone"])
-        #expect(TurnWatch.finished(watching: [], rows: rows).done.isEmpty, "nothing asked, nothing said")
-    }
-
-    @Test func onlyALiveTurnCanBeWatched() {
-        #expect(TurnWatch.canWatch(row("claude|a", .running(stalled: true))))
-        #expect(TurnWatch.canWatch(row("claude|a", .needsYou(Block(kind: .question)))))
-        #expect(!TurnWatch.canWatch(row("claude|a", .yourTurn(sinceMs: 1))))
-        #expect(!TurnWatch.canWatch(row("claude|a", .processOnly)))
-    }
-
-    @Test func theBannerSaysDoneInItsOwnThread() {
-        let done = row("claude|s1", .yourTurn(sinceMs: 1))
-        let banner = TurnWatch.banner(done, lang: .zh)
-        #expect(banner.body == L10n.t(.turnDoneBanner, .zh))
-        #expect(banner.threadID != WaitingBanner.thread(done.key), "never stacked with its waits")
-        #expect(TurnWatch.bannerID(done.key) != WaitLedger.bannerID(done.key))
-    }
-
-    /// The store's side: a watch is set only on a live row, and the
-    /// projection that finds its turn over clears it.
-    @MainActor
-    @Test func theStoreClearsAWatchWhenItsTurnEnds() {
-        let store = StatusStore()
-        let live = row("claude|s1", .running(stalled: false))
-        store.toggleTurnWatch(live)
-        #expect(store.turnWatches == ["claude|s1"])
-        store.toggleTurnWatch(row("claude|s2", .yourTurn(sinceMs: 1)))
-        #expect(store.turnWatches == ["claude|s1"], "a finished turn cannot be watched")
-        var state = TrayState()
-        state.rows = [row("claude|s1", .yourTurn(sinceMs: 2))]
-        store.land(state, nowMs: 10)
-        #expect(store.turnWatches.isEmpty)
-    }
-
-    @Test func autoDoneNotifiesConfiguredAgentsAndLongTurnsOnly() {
-        let liveCodex = row("codex|c1", .running(stalled: false))
-        let liveClaudeShort = row("claude|s1", .running(stalled: false))
-        let liveClaudeLong = row("claude|s2", .running(stalled: false))
-        let doneCodex = row("codex|c1", .yourTurn(sinceMs: 500_000))
-        let doneShort = row("claude|s1", .yourTurn(sinceMs: 500_000))
-        let doneLong = row("claude|s2", .yourTurn(sinceMs: 500_000))
-        let settings = PulseSettings().setting(.codex, .waitsAndTurns).setting(.claude, .waitsAndLongTurns)
-        let facts: [SessionKey: SessionFacts] = [
-            "claude|s1": SessionFacts(turnStartMs: 470_000), // 30s
-            "claude|s2": SessionFacts(turnStartMs: 100_000), // 400s >= 300s, a long turn
-        ]
-        let due = TurnWatch.autoDone(
-            previous: [liveCodex, liveClaudeShort, liveClaudeLong],
-            current: [doneCodex, doneShort, doneLong],
-            facts: { facts[$0] ?? SessionFacts() },
-            settings: settings
-        )
-        #expect(due.map(\.key) == ["codex|c1", "claude|s2"])
-        // No banners means no done banner either.
-        let muted = TurnWatch.autoDone(
-            previous: [liveCodex],
-            current: [doneCodex],
-            facts: { _ in SessionFacts() },
-            settings: settings.setting(.codex, .off)
-        )
-        #expect(muted.isEmpty)
-    }
-
-    @Test func doneBannerCarriesLastWordsOrFailureWhenKnown() {
-        let done = row("codex|s1", .yourTurn(sinceMs: 1))
-        let words = TurnWatch.banner(done, facts: SessionFacts(lastWords: "All 42 tests pass."), lang: .en)
-        #expect(words.body == "Done · All 42 tests pass.")
-        let failed = TurnWatch.banner(done, facts: SessionFacts(lastError: "rate limited", failedTurn: true), lang: .zh)
-        #expect(failed.body == "回合出错：rate limited")
-    }
-
-    @MainActor
-    @Test func clickingADoneBannerRoutesToItsRow() {
-        let store = StatusStore()
-        var done = row("codex|s1", .yourTurn(sinceMs: 100))
-        done.session = "s1"
-        store.rows = [done]
-        _ = store.takePendingReveal()
-        store.notifier.handleBannerClick(agent: "codex", session: "s1", rowKey: "codex|s1", kind: PulseNotify.BannerKind.done.rawValue)
-        #expect(store.pendingReveal?.key == "codex|s1")
-        #expect(store.pendingReveal?.detail == true)
-    }
-
-    @MainActor
-    @Test func quietModeSuppressesBannersAndBurstDoneBannersQueueCalmly() {
-        let store = StatusStore()
-        store.notifyAuthorized = true
-        let future = Int64(Date().timeIntervalSince1970 * 1000) + 600_000
-        store.settings.quietUntilMs = future
-        let done1 = row("codex|q1", .yourTurn(sinceMs: 100))
-        let done2 = row("codex|q2", .yourTurn(sinceMs: 100))
-        store.notifier.postTurnDone(done1)
-        #expect(store.notifier.doneBannerKeys.isEmpty, "quiet mode posts no turn-done banners")
-
-        // Resume quiet mode: burst of two done banners delivers first and queues second.
-        store.resumeQuiet()
-        store.notifier.postTurnDone(done1)
-        store.notifier.postTurnDone(done2)
-        #expect(store.notifier.doneBannerKeys.contains(done1.key))
-        #expect(!store.notifier.doneBannerKeys.contains(done2.key), "second burst banner waits behind rate limit")
-        #expect(store.notifier.doneQueue.map(\.row.key) == [done2.key])
-        // Withdrawing clears queued item too.
-        store.notifier.withdrawTurnDone(done2.key)
-        #expect(store.notifier.doneQueue.isEmpty)
-    }
-
+@Suite("Quiet mode catch-up")
+struct QuietModeCatchUpTests {
     @MainActor
     @Test func quietModeQueuesOpenWaitsAndCatchesUpWhenResumed() {
         let store = StatusStore()

@@ -332,6 +332,8 @@ const EVENTS = new Set([/*__EVENTS__*/])
 const PARENTS = new Map()
 // Root session id → the ids of its open asks.
 const OPEN = new Map()
+// Active background `pulse-hook --decide` children by requestID.
+const DECIDERS = new Map()
 // 1.x: tool call id → tool name; 2.x: tool call id → { name, target, at }.
 const NAMES = new Map()
 const CALLS = new Map()
@@ -432,10 +434,64 @@ function step(own, extra) {
   return extra
 }
 
+function cancelDecider(id) {
+  if (!id) return
+  const entry = DECIDERS.get(id)
+  if (!entry) return
+  DECIDERS.delete(id)
+  try {
+    entry.child.kill()
+  } catch {}
+}
+
+function cancelRootDeciders(root) {
+  for (const [id, entry] of DECIDERS.entries()) {
+    if (!root || entry.root === root) cancelDecider(id)
+  }
+}
+
+// Spawn a non-blocking `pulse-hook --decide` child for an open permission
+// request so the person can allow or deny directly in Pulse without switching
+// windows. Never throws, never blocks the event bus; cancelled immediately if
+// the person answers in OpenCode first.
+function watchDecision(root, requestID, payload, onDecision) {
+  if (!requestID || typeof onDecision !== "function") return
+  cancelDecider(requestID)
+  try {
+    const child = spawn(PULSE_HOOK, ["--decide", "opencode", "permission.asked", JSON.stringify(payload)], {
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+    let out = ""
+    if (child.stdout) {
+      child.stdout.on("data", (chunk) => {
+        if (out.length < 4096) out += String(chunk)
+      })
+    }
+    const done = () => {
+      if (DECIDERS.get(requestID)?.child === child) DECIDERS.delete(requestID)
+      const trimmed = out.trim()
+      if (!trimmed) return
+      try {
+        const parsed = JSON.parse(trimmed)
+        if (parsed && (parsed.decision === "allow" || parsed.decision === "deny")) {
+          Promise.resolve(onDecision(parsed.decision)).catch(() => {})
+        }
+      } catch {}
+    }
+    child.on("error", () => {
+      if (DECIDERS.get(requestID)?.child === child) DECIDERS.delete(requestID)
+    })
+    child.on("exit", done)
+    child.unref()
+    DECIDERS.set(requestID, { root, child })
+  } catch {}
+}
+
 function forget(id) {
   TITLES.delete(id)
   STATUS.delete(id)
   OPEN.delete(id)
+  cancelRootDeciders(id)
   ABORTED.delete(id)
   ARCHIVED.delete(id)
 }
@@ -448,7 +504,7 @@ function prompt(own, id, directory, words) {
 }
 
 // 1.x: { type, properties }.
-function legacy(event, base) {
+function legacy(event, base, client) {
   const type = event.type
   const p = event.properties || {}
   const info = p.info || {}
@@ -534,14 +590,27 @@ function legacy(event, base) {
     }
     const call = p.tool && p.tool.callID
     const permission = text(p.permission || p.type, 64)
-    return deliver(type, own, directory, {
+    const extra = {
       permission,
       patterns: list(p.patterns),
       title: text(p.title),
       tool_name: (call && NAMES.get(call)) || permission,
-    })
+    }
+    deliver(type, own, directory, extra)
+    if (p.id && client && client.permission && typeof client.permission.reply === "function") {
+      const root = rootOf(own)
+      watchDecision(root, p.id, Object.assign({ sessionID: root, directory: directory || "" }, extra), (decision) =>
+        client.permission.reply({
+          requestID: p.id,
+          directory,
+          reply: decision === "allow" ? "once" : "reject",
+        }),
+      )
+    }
+    return
   }
   if (type === "permission.replied" || type === "question.replied" || type === "question.rejected") {
+    cancelDecider(p.requestID)
     return deliver(type, own, directory, { pending: closed(rootOf(own), p.requestID) })
   }
   if (child(own)) return
@@ -575,6 +644,7 @@ function legacy(event, base) {
     STATUS.delete(own)
     // The run is over: no ask of it is still open.
     OPEN.delete(own)
+    cancelRootDeciders(own)
     if (ABORTED.has(own)) {
       ABORTED.delete(own)
       return
@@ -595,7 +665,7 @@ function legacy(event, base) {
 }
 
 // 2.x: { type, data, location }.
-function current(event, base) {
+function current(event, base, ctx) {
   const type = event.type
   const d = event.data || {}
   const directory = (event.location && event.location.directory) || base
@@ -635,14 +705,27 @@ function current(event, base) {
     opened(rootOf(own), d.id)
     const call = d.source && d.source.id && CALLS.get(d.source.id)
     const permission = text(d.action, 64)
-    return deliver(type, own, directory, {
+    const extra = {
       permission,
       patterns: list(d.resources),
       title: text(d.message),
       tool_name: (call && call.name) || permission,
-    })
+    }
+    deliver(type, own, directory, extra)
+    if (d.id && ctx && ctx.permission && typeof ctx.permission.reply === "function") {
+      const root = rootOf(own)
+      watchDecision(root, d.id, Object.assign({ sessionID: root, directory: directory || "" }, extra), (decision) =>
+        ctx.permission.reply({
+          sessionID: own,
+          requestID: d.id,
+          decision: decision === "allow" ? "once" : "reject",
+        }),
+      )
+    }
+    return
   }
   if (type === "permission.replied") {
+    cancelDecider(d.requestID)
     return deliver(type, own, directory, { pending: closed(rootOf(own), d.requestID) })
   }
   if (type === "form.created") {
@@ -689,6 +772,7 @@ function current(event, base) {
   // The run is over: no ask of it is still open.
   if (type === "session.execution.succeeded" || type === "session.execution.failed" || type === "session.execution.interrupted") {
     OPEN.delete(own)
+    cancelRootDeciders(own)
   }
   if (type === "session.execution.failed") {
     const e = d.error || {}
@@ -707,11 +791,12 @@ function current(event, base) {
 
 export default {
   id: "pulse",
-  // 1.x: the plugin's hooks; only `event`, which returns nothing.
-  server: async ({ directory }) => ({
+  // 1.x: the plugin's hooks; observes `event` and, when `client.permission.reply`
+  // is present, bridges explicit human decisions back without blocking.
+  server: async ({ directory, client }) => ({
     event: async ({ event }) => {
       try {
-        if (event && typeof event.type === "string") legacy(event, directory || "")
+        if (event && typeof event.type === "string") legacy(event, directory || "", client)
       } catch {}
     },
   }),
@@ -730,13 +815,14 @@ export default {
             if (!event || typeof event.type !== "string") continue
             const where = event.location && event.location.directory
             if (base && where && where !== base) continue
-            current(event, base)
+            current(event, base, ctx)
           } catch {}
         }
       } catch {}
     })()
     return () => {
       try {
+        cancelRootDeciders("")
         controller.abort()
       } catch {}
     }

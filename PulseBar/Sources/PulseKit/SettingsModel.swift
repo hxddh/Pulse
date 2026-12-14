@@ -34,40 +34,17 @@ package struct SettingsModel: Equatable {
         case openLoginItems
         case enableNotifications
         case openNotificationSettings
-        /// Every agent on this Mac.
         case installHooks
-        /// Every agent's hook.
         case uninstallHooks
         case copyReport
-        /// The footer's "Releases…": Pulse's releases page, in the browser.
         case openReleases
-        /// The global shortcut, on or off.
         case setGlobalShortcut(Bool)
-        /// The direct-jump global shortcut (⌃⌥⌘↩), on or off.
-        case setDirectJumpShortcut(Bool)
-        /// One agent's banners (`BannerPolicy`).
-        case setBanner(AgentID, BannerPolicy)
-        /// Notification banner sound preference.
-        case setNotificationSound(NotificationSound)
-        /// Install or update one agent's hook.
         case installAgent(AgentID)
-        /// Remove one agent's hook.
         case uninstallAgent(AgentID)
-        /// Run the installed launcher once (`HookPing`).
         case testConnection
-        /// The global shortcut's chord.
         case setShortcut(ShortcutChoice)
-        /// Group the tray by project, or not.
-        case setGroupByProject(Bool)
-        /// Menu bar display density beside the lamp.
-        case setMenuBarStyle(MenuBarStyle)
-        /// Show or hide the floating waiting beacon HUD.
-        case setFloatingBeacon(Bool)
-        /// Temporarily preview the floating beacon for 5 seconds so the user can position it.
-        case previewBeacon
-        /// Resume notifications immediately when quiet mode is active.
+        case setQuiet(Int)
         case resumeQuiet
-        /// System Settings → Privacy & Security → Automation.
         case openAutomationSettings
     }
 
@@ -105,27 +82,15 @@ package struct SettingsModel: Equatable {
     package var buildWarning: String?
     /// Where a deep link asked the page to scroll.
     package var focus: Section?
-    // Added in 34: the shortcut, muting, the connection test.
     /// The global shortcut's toggle.
     package var globalShortcut = true
     /// Said under it when macOS refused the chord.
     package var shortcutNote: String?
-    /// The agents on this Mac, one banner row each, in roster order.
-    package var bannerAgents: [AgentID] = []
-    package var banners: [AgentID: BannerPolicy] = [:]
     /// The last connection test, in words; nil not run.
     package var pingLine: String?
     package var pingWarning = false
     /// The global shortcut's chord.
     package var shortcutChoice: ShortcutChoice = .default
-    /// Direct jump to oldest wait (⌃⌥⌘↩).
-    package var directJumpShortcut = false
-    /// Said under it when macOS refused ⌃⌥⌘↩.
-    package var directJumpNote: String?
-    package var groupByProject = false
-    package var menuBarStyle: MenuBarStyle = .minimal
-    package var floatingBeacon = false
-    package var notificationSound: NotificationSound = .default
     /// Remaining quiet-mode snooze duration label when active; nil when not snoozed.
     package var quietRemaining: String? = nil
     /// Each running terminal's Apple Events permission; empty when none
@@ -191,46 +156,6 @@ package struct SettingsModel: Equatable {
     ) -> String? {
         guard on, registered == false else { return nil }
         return String(format: L10n.t(.settingsShortcutTaken, lang), choice.display)
-    }
-
-    /// Why the direct-jump shortcut (⌃⌥⌘↩) is not working when macOS refused it.
-    package static func directJumpNote(on: Bool, registered: Bool?, lang: ResolvedLanguage) -> String? {
-        guard on, registered == false else { return nil }
-        return String(format: L10n.t(.settingsShortcutTaken, lang), "⌃⌥⌘↩")
-    }
-
-    /// The agents on this Mac, one banner row each.
-    package static func bannerAgents(present: Set<AgentID>) -> [AgentID] {
-        AgentID.priority.filter { present.contains($0) }
-    }
-
-    /// The choices one agent's row offers. An agent that cannot report a
-    /// wait has no "needs you" banner to keep or drop: "no banners" and
-    /// "when it needs you" are the same, so only one of them is offered.
-    package static func bannerOptions(for agent: AgentID) -> [BannerPolicy] {
-        agent.waitingSource == .none
-            ? [.waits, .waitsAndLongTurns, .waitsAndTurns]
-            : [.off, .waits, .waitsAndLongTurns, .waitsAndTurns]
-    }
-
-    /// One choice, in the words of the agent's row.
-    package static func bannerLabel(_ policy: BannerPolicy, for agent: AgentID, lang: ResolvedLanguage) -> String {
-        let reportsWaits = agent.waitingSource != .none
-        switch policy {
-        case .off: return L10n.t(.bannerOff, lang)
-        case .waits: return L10n.t(reportsWaits ? .bannerWaits : .bannerOff, lang)
-        case .waitsAndLongTurns: return L10n.t(reportsWaits ? .bannerWaitsAndLongTurns : .bannerLongTurns, lang)
-        case .waitsAndTurns: return L10n.t(reportsWaits ? .bannerWaitsAndTurns : .bannerTurns, lang)
-        }
-    }
-
-    /// Label for one menu bar display style.
-    package static func menuBarStyleLabel(_ style: MenuBarStyle, lang: ResolvedLanguage) -> String {
-        switch style {
-        case .minimal: return L10n.t(.settingsMenuBarMinimal, lang)
-        case .compact: return L10n.t(.settingsMenuBarCompact, lang)
-        case .counts: return L10n.t(.settingsMenuBarCounts, lang)
-        }
     }
 
     /// What the connection test found, in words, and whether it is a

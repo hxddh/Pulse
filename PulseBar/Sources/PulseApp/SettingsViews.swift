@@ -1,15 +1,12 @@
-// Settings: one page of three short groups and a footer. `SettingsView`
-// builds a `SettingsModel` from the store (settings and a few flags, never a
-// scan) and performs its actions; `SettingsFace` renders the value.
+// Settings: four clean controls on one page — Launch at login, Global
+// shortcut, Quiet / Notifications, and Hooks connection — plus a minimal
+// footer. `SettingsFace` renders a pure `SettingsModel` value.
 
-import SwiftUI
 import AppKit
+import SwiftUI
 
 @MainActor
 struct SettingsView: View {
-    /// The store itself. Under Observation this page is redrawn only
-    /// by the properties it reads, and it reads no per-scan fact
-    /// (`surface_check.py` keeps it so).
     let store: StatusStore
 
     init(store: StatusStore) {
@@ -35,11 +32,8 @@ struct SettingsView: View {
 
 @MainActor
 extension StatusStore {
-    /// The Settings page as a value.
     var settingsModel: SettingsModel {
         var warning: String?
-        // A stale `Pulse.app` beside a fresh build; never for a QA fixture,
-        // whose host bundle's version is unrelated to Pulse.
         if !previewFixtureActive, case .mismatch(let bundle) = PulseVersion.channel {
             warning = String(format: tr(.versionMismatchHint), PulseVersion.semver, bundle)
         } else if PulseVersion.distributionChannel == "preview" {
@@ -60,7 +54,7 @@ extension StatusStore {
             hookAgents: SettingsModel.hookAgents(
                 connections: connections,
                 present: presentAgents,
-                nowMs: Int64(Date().timeIntervalSince1970 * 1000),
+                nowMs: nowMs,
                 lang: lang
             ),
             absentAgents: SettingsModel.absentAgents(connections: connections, present: presentAgents),
@@ -73,26 +67,36 @@ extension StatusStore {
             on: settings.globalShortcut, registered: shortcutRegistered, choice: settings.shortcut, lang: lang
         )
         model.shortcutChoice = settings.shortcut
-        model.directJumpShortcut = settings.directJumpShortcut
-        model.directJumpNote = SettingsModel.directJumpNote(
-            on: settings.directJumpShortcut, registered: directJumpRegistered, lang: lang
-        )
-        model.groupByProject = settings.groupByProject
-        model.menuBarStyle = settings.menuBarStyle
-        model.floatingBeacon = settings.floatingBeacon
         model.automation = SettingsModel.automationLines(automation, lang: lang)
-        model.bannerAgents = SettingsModel.bannerAgents(present: presentAgents)
-        model.banners = Dictionary(uniqueKeysWithValues: model.bannerAgents.map { agent in
-            // An agent that reports no waits shows "none" as its "when it needs you".
-            let policy = settings.banner(agent)
-            return (agent, policy == .off && agent.waitingSource == .none ? .waits : policy)
-        })
-        model.notificationSound = settings.notificationSound
         model.quietRemaining = settings.quietRemaining(at: nowMs, lang: lang)
         let ping = SettingsModel.pingLine(hookPing, nowMs: nowMs, lang: lang)
         model.pingLine = ping?.text
         model.pingWarning = ping?.warning ?? false
         return model
+    }
+
+    var reportText: String {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let input = SettingsModel.ReportInput(
+            version: PulseVersion.buildLine.isEmpty ? PulseVersion.about : "\(PulseVersion.about) · \(PulseVersion.buildLine)",
+            macOS: ProcessInfo.processInfo.operatingSystemVersionString,
+            connections: connections,
+            present: presentAgents,
+            nowMs: nowMs,
+            notifyAuthorized: notifyAuthorized,
+            launchAtLogin: settings.launchAtLogin,
+            loginItem: loginItem,
+            sessions: rows.map { SettingsModel.ReportSession($0, facts: facts(for: $0.key)) },
+            vitals: engine.vitals
+        )
+        return SettingsModel.report(input)
+    }
+
+    func copyReport() {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(reportText, forType: .string)
+        DebugLog.write("report copied")
     }
 
     func performSettings(_ action: SettingsModel.Action) {
@@ -109,359 +113,236 @@ extension StatusStore {
         case .openReleases:
             if let url = URL(string: SettingsModel.releasesURL) { NSWorkspace.shared.open(url) }
         case .setGlobalShortcut(let on): setGlobalShortcut(on)
-        case .setDirectJumpShortcut(let on): setDirectJumpShortcut(on)
-        case .setBanner(let agent, let policy): setBanner(agent, policy)
-        case .setNotificationSound(let sound): setNotificationSound(sound)
         case .testConnection: testHookConnection()
         case .setShortcut(let choice): setShortcut(choice)
-        case .setGroupByProject(let on): set(\.groupByProject, on)
-        case .setMenuBarStyle(let style): setMenuBarStyle(style)
-        case .setFloatingBeacon(let on): set(\.floatingBeacon, on)
-        case .previewBeacon: FloatingBeaconController.shared?.showPreview()
+        case .setQuiet(let minutes): setQuiet(minutes: minutes)
         case .resumeQuiet: resumeQuiet()
-        case .openAutomationSettings:
-            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
-                NSWorkspace.shared.open(url)
-            }
+        case .openAutomationSettings: AutomationCheck.openSystemSettings()
         }
-    }
-
-    /// "Copy report": the plain-text report (`SettingsModel.report`), only
-    /// on the person's click, only to their own clipboard.
-    var reportText: String {
-        let os = ProcessInfo.processInfo.operatingSystemVersion
-        return SettingsModel.report(SettingsModel.ReportInput(
-            version: "\(PulseVersion.fingerprint) · \(PulseVersion.distributionChannel)",
-            macOS: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
-            connections: connections,
-            present: presentAgents,
-            nowMs: Int64(Date().timeIntervalSince1970 * 1000),
-            notifyAuthorized: notifyAuthorized,
-            launchAtLogin: settings.launchAtLogin,
-            loginItem: loginItem,
-            sessions: rows.map { SettingsModel.ReportSession($0, facts: facts(for: $0.key)) },
-            vitals: vitals
-        ))
-    }
-
-    /// The engine's and the notifier's counts since launch, together.
-    var vitals: Vitals {
-        var v = engine.currentVitals
-        v.bannersPosted = notifier.bannersPosted
-        v.bannersRefused = notifier.bannersRefused
-        v.bannersWithdrawn = notifier.bannersWithdrawn
-        v.quietQueued = notifier.quietHeld
-        return v
-    }
-
-    func copyReport() {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(reportText, forType: .string)
-        DebugLog.write("report copied")
     }
 }
 
-/// Renders a `SettingsModel` and sends its actions. A deep link scrolls to
-/// the section it names (the token moves on every link, so a second link to
-/// the same place still lands).
+// MARK: - SettingsFace (pure)
+
 struct SettingsFace: View {
     let model: SettingsModel
-    var focusToken = 0
-    /// Sendable: the page's bindings carry it.
-    var send: @MainActor @Sendable (SettingsModel.Action) -> Void = { _ in }
+    var focusToken: Int = 0
+    let onAction: (SettingsModel.Action) -> Void
 
     private func t(_ key: L10n.Key) -> String { L10n.t(key, model.lang) }
 
     var body: some View {
         ScrollViewReader { proxy in
             Form {
-                ForEach(SettingsModel.sections, id: \.self) { section in
-                    Section {
-                        rows(section)
-                    } header: {
-                        Text(SettingsModel.title(section, lang: model.lang))
-                    } footer: {
-                        footer(section)
-                    }
-                    .id(section)
-                }
-                about
+                generalSection.id(SettingsModel.Section.general)
+                notificationsSection.id(SettingsModel.Section.notifications)
+                hooksSection.id(SettingsModel.Section.hooks)
+                aboutSection
             }
             .formStyle(.grouped)
-            .onAppear { follow(proxy) }
-            .onChange(of: focusToken) { _, _ in follow(proxy) }
-        }
-    }
-
-    private func follow(_ proxy: ScrollViewProxy) {
-        guard let target = model.focus else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-            withAnimation(PulseTheme.motion) { proxy.scrollTo(target, anchor: .top) }
-        }
-    }
-
-    private func binding(_ value: Bool, _ action: @escaping @Sendable (Bool) -> SettingsModel.Action) -> Binding<Bool> {
-        let send = self.send
-        return Binding(get: { value }, set: { send(action($0)) })
-    }
-
-    // MARK: Rows
-
-    @ViewBuilder
-    private func rows(_ section: SettingsModel.Section) -> some View {
-        switch section {
-        case .general:
-            Toggle(t(.launchAtLogin), isOn: binding(model.launchAtLogin) { .setLaunchAtLogin($0) })
-            switch model.loginNote {
-            case .needsApproval?:
-                LabeledContent {
-                    Button(t(.openLoginItems)) { send(.openLoginItems) }
-                } label: {
-                    Text(t(.loginItemNeedsApproval))
-                        .foregroundStyle(PulseTheme.warning)
-                }
-            case .failed?:
-                Label(t(.loginItemFailed), systemImage: "exclamationmark.triangle")
-                    .font(PulseTheme.Font.caption)
-                    .foregroundStyle(PulseTheme.warning)
-            case nil:
-                EmptyView()
+            .onChange(of: focusToken) { _, _ in
+                guard let focus = model.focus else { return }
+                withAnimation(PulseTheme.motion) { proxy.scrollTo(focus, anchor: .top) }
             }
-            Toggle(String(format: t(.settingsShortcut), model.shortcutChoice.display), isOn: binding(model.globalShortcut) { .setGlobalShortcut($0) })
+        }
+    }
+
+    private var generalSection: some View {
+        Section(t(.general)) {
+            Toggle(t(.launchAtLogin), isOn: Binding(
+                get: { model.launchAtLogin },
+                set: { onAction(.setLaunchAtLogin($0)) }
+            ))
+            if let note = model.loginNote {
+                HStack {
+                    Text(t(note == .needsApproval ? .loginItemNeedsApproval : .loginItemFailed))
+                        .font(PulseTheme.Font.caption)
+                        .foregroundStyle(PulseTheme.warning)
+                    Spacer()
+                    if note == .needsApproval {
+                        Button(t(.openLoginItems)) { onAction(.openLoginItems) }
+                            .controlSize(.small)
+                    }
+                }
+            }
+            Toggle(String(format: t(.settingsShortcut), model.shortcutChoice.display), isOn: Binding(
+                get: { model.globalShortcut },
+                set: { onAction(.setGlobalShortcut($0)) }
+            ))
             if model.globalShortcut {
-                Picker(t(.settingsShortcutChoice), selection: Binding(
+                Picker("", selection: Binding(
                     get: { model.shortcutChoice },
-                    set: { [send] choice in send(.setShortcut(choice)) }
+                    set: { onAction(.setShortcut($0)) }
                 )) {
                     ForEach(ShortcutChoice.allCases, id: \.self) { choice in
                         Text(choice.display).tag(choice)
                     }
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
             }
             if let note = model.shortcutNote {
-                Label(note, systemImage: "exclamationmark.triangle")
+                Text(note)
                     .font(PulseTheme.Font.caption)
                     .foregroundStyle(PulseTheme.warning)
             }
-            Toggle(t(.settingsDirectJump), isOn: binding(model.directJumpShortcut) { .setDirectJumpShortcut($0) })
-            Text(t(.settingsDirectJumpHint))
-                .font(PulseTheme.Font.caption)
-                .foregroundStyle(.secondary)
-            if let note = model.directJumpNote {
-                Label(note, systemImage: "exclamationmark.triangle")
-                    .font(PulseTheme.Font.caption)
-                    .foregroundStyle(PulseTheme.warning)
-            }
-            Toggle(t(.settingsGroupByProject), isOn: binding(model.groupByProject) { .setGroupByProject($0) })
-            Picker(t(.settingsMenuBarStyleTitle), selection: Binding(
-                get: { model.menuBarStyle },
-                set: { [send] style in send(.setMenuBarStyle(style)) }
-            )) {
-                ForEach(MenuBarStyle.allCases, id: \.self) { style in
-                    Text(SettingsModel.menuBarStyleLabel(style, lang: model.lang)).tag(style)
-                }
-            }
-            Toggle(t(.settingsFloatingBeacon), isOn: binding(model.floatingBeacon) { .setFloatingBeacon($0) })
-            LabeledContent {
-                Button(t(.settingsBeaconPreview)) { send(.previewBeacon) }
-                    .controlSize(.small)
-            } label: {
-                Text(t(.settingsFloatingBeaconHint))
-                    .font(PulseTheme.Font.caption)
-                    .foregroundStyle(.secondary)
-            }
-        case .notifications:
-            switch model.notifications {
-            case .notAsked:
-                LabeledContent {
-                    Button(t(.enableNotifications)) { send(.enableNotifications) }
-                } label: {
-                    Text(t(.notifyNotConfigured))
-                }
-            case .denied:
-                LabeledContent {
-                    Button(t(.openNotificationSettings)) { send(.openNotificationSettings) }
-                } label: {
+        }
+    }
+
+    private var notificationsSection: some View {
+        Section(t(.notificationsSection)) {
+            HStack {
+                switch model.notifications {
+                case .allowed:
+                    Text(t(.notifyAllowed))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(t(.openNotificationSettings)) { onAction(.openNotificationSettings) }
+                        .controlSize(.small)
+                case .denied:
                     Text(t(.notifyDenied))
                         .foregroundStyle(PulseTheme.warning)
-                }
-            case .allowed:
-                LabeledContent {
-                    Button(t(.openNotificationSettings)) { send(.openNotificationSettings) }
-                } label: {
-                    Text(t(.notifyAllowed))
-                    Text(t(.notifyFocusNote))
-                }
-            }
-            if let quietRemaining = model.quietRemaining {
-                LabeledContent {
-                    Button(t(.quietResume)) { send(.resumeQuiet) }
-                } label: {
-                    Label(String(format: t(.quietActiveBadge), quietRemaining), systemImage: "bell.slash.fill")
+                    Spacer()
+                    Button(t(.openNotificationSettings)) { onAction(.openNotificationSettings) }
+                        .controlSize(.small)
+                case .notAsked:
+                    Text(t(.notifyNotConfigured))
                         .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(t(.enableNotifications)) { onAction(.enableNotifications) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
                 }
             }
-            Picker(t(.settingsSoundTitle), selection: Binding(
-                get: { model.notificationSound },
-                set: { [send] sound in send(.setNotificationSound(sound)) }
-            )) {
-                Text(t(.settingsSoundDefault)).tag(NotificationSound.default)
-                Text(t(.settingsSoundDistinct)).tag(NotificationSound.distinct)
-                Text(t(.settingsSoundSilent)).tag(NotificationSound.silent)
-            }
-            if !model.bannerAgents.isEmpty {
-                VStack(alignment: .leading, spacing: PulseTheme.Space.xs) {
-                    Text(t(.settingsBannersTitle))
-                    // One row per agent on this Mac: every interruption it
-                    // can cause, chosen in one place.
-                    ForEach(model.bannerAgents, id: \.self) { agent in
-                        Picker(selection: Binding(
-                            get: { model.banners[agent] ?? .waits },
-                            set: { [send] policy in send(.setBanner(agent, policy)) }
-                        )) {
-                            ForEach(SettingsModel.bannerOptions(for: agent), id: \.self) { policy in
-                                Text(SettingsModel.bannerLabel(policy, for: agent, lang: model.lang)).tag(policy)
-                            }
-                        } label: {
-                            Label { Text(agent.displayName) } icon: { AgentIconView(id: agent) }
-                        }
-                    }
-                    Text(t(.settingsBannersHint))
-                        .font(PulseTheme.Font.caption)
+            HStack {
+                if let remaining = model.quietRemaining {
+                    Text(String(format: t(.quietActiveBadge), remaining))
                         .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(t(.quietResume)) { onAction(.resumeQuiet) }
+                        .controlSize(.small)
+                } else {
+                    Text(t(.quietNotifications))
+                    Spacer()
+                    Button(t(.quietFor30m)) { onAction(.setQuiet(30)) }
+                        .controlSize(.small)
+                    Button(t(.quietFor1h)) { onAction(.setQuiet(60)) }
+                        .controlSize(.small)
                 }
             }
-        case .hooks:
-            LabeledContent {
-                HStack(spacing: PulseTheme.Space.s) {
-                    if model.hooksInstalled {
-                        Button(t(.uninstallHooks), role: .destructive) { send(.uninstallHooks) }
-                            .disabled(model.hooksBusy)
-                    }
-                    Button(t(.installHooks)) { send(.installHooks) }
+        }
+    }
+
+    private var hooksSection: some View {
+        Section {
+            HStack(spacing: PulseTheme.Space.s) {
+                Button(t(.installHooks)) { onAction(.installHooks) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.hooksBusy)
+                if model.hooksInstalled {
+                    Button(t(.uninstallHooks)) { onAction(.uninstallHooks) }
                         .disabled(model.hooksBusy)
                 }
-            } label: {
-                Text(t(.settingsHooksTitle))
-                Text(model.hooksStatus)
-                    .foregroundStyle(model.hooksInstalled ? AnyShapeStyle(.secondary) : AnyShapeStyle(PulseTheme.warning))
+                Spacer()
+                Button(t(.settingsTestConnection)) { onAction(.testConnection) }
+                    .disabled(model.hooksBusy)
             }
-            if model.hooksNeedUpdate {
-                Text(t(.settingsHookUpdateHint))
+            if let pingLine = model.pingLine {
+                Text(pingLine)
                     .font(PulseTheme.Font.caption)
-                    .foregroundStyle(PulseTheme.warning)
+                    .foregroundStyle(model.pingWarning ? PulseTheme.warning : .secondary)
             }
-            // One line per agent: its name and state, with a quick per-agent
-            // Install / Update / Remove button beside the state.
-            ForEach(model.hookAgents) { line in
-                LabeledContent {
+            ForEach(model.hookAgents) { item in
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: PulseTheme.Space.s) {
-                        Text(line.state)
-                            .foregroundStyle(Self.style(line.tone))
-                        if line.connection.install.needsUpdate {
-                            Button(t(.updateOne)) { send(.installAgent(line.agent)) }
-                                .controlSize(.small)
-                                .disabled(model.hooksBusy)
-                        } else if line.installed {
-                            Button(t(.removeOne)) { send(.uninstallAgent(line.agent)) }
-                                .controlSize(.small)
+                        AgentIconView(id: item.agent)
+                        Text(item.agent.displayName)
+                            .font(PulseTheme.Font.bodyEmphasis)
+                        Spacer()
+                        Text(item.state)
+                            .font(PulseTheme.Font.caption)
+                            .foregroundStyle(item.tone == .warning ? PulseTheme.warning : .secondary)
+                        if item.installed {
+                            if item.connection.install.needsUpdate {
+                                Button(t(.updateOne)) { onAction(.installAgent(item.agent)) }
+                                    .controlSize(.mini)
+                                    .disabled(model.hooksBusy)
+                            }
+                            Button(t(.removeOne)) { onAction(.uninstallAgent(item.agent)) }
+                                .controlSize(.mini)
                                 .disabled(model.hooksBusy)
                         } else {
-                            Button(t(.installOne)) { send(.installAgent(line.agent)) }
-                                .controlSize(.small)
+                            Button(t(.installOne)) { onAction(.installAgent(item.agent)) }
+                                .controlSize(.mini)
                                 .disabled(model.hooksBusy)
                         }
                     }
-                } label: {
-                    Label {
-                        Text(line.agent.displayName)
-                        if let noWaits = line.noWaits {
-                            Text(noWaits)
-                        }
-                        if !line.detail.isEmpty {
-                            Text(line.detail)
-                        }
-                        if let notUsed = line.notUsed {
-                            Text(notUsed)
-                        }
-                    } icon: {
-                        AgentIconView(id: line.agent)
+                    if let noWaits = item.noWaits {
+                        Text(noWaits)
+                            .font(PulseTheme.Font.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if !item.detail.isEmpty {
+                        Text(item.detail)
+                            .font(PulseTheme.Font.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let notUsed = item.notUsed {
+                        Text(notUsed)
+                            .font(PulseTheme.Font.caption)
+                            .foregroundStyle(.tertiary)
                     }
                 }
+                .padding(.vertical, 2)
             }
             if let absent = SettingsModel.absentLine(model.absentAgents, lang: model.lang) {
                 Text(absent)
+                    .font(PulseTheme.Font.caption)
                     .foregroundStyle(.secondary)
             }
             ForEach(model.automation) { line in
-                LabeledContent {
-                    if line.warning {
-                        Button(t(.openAutomationSettings)) { send(.openAutomationSettings) }
-                    }
-                } label: {
+                HStack {
                     Text(line.name)
+                        .font(PulseTheme.Font.caption)
+                    Spacer()
                     Text(line.text)
-                        .foregroundStyle(line.warning ? AnyShapeStyle(PulseTheme.warning) : AnyShapeStyle(.secondary))
+                        .font(PulseTheme.Font.caption)
+                        .foregroundStyle(line.warning ? PulseTheme.warning : .secondary)
+                    if line.warning {
+                        Button(t(.openAutomationSettings)) { onAction(.openAutomationSettings) }
+                            .controlSize(.mini)
+                    }
                 }
             }
-            LabeledContent {
-                Button(t(.settingsTestConnection)) { send(.testConnection) }
-                    .disabled(model.hooksBusy)
-            } label: {
-                if let ping = model.pingLine {
-                    Text(ping)
-                        .foregroundStyle(model.pingWarning ? AnyShapeStyle(PulseTheme.warning) : AnyShapeStyle(.secondary))
-                } else {
-                    Text(t(.settingsTestConnection))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            LabeledContent {
-                Button(t(.copyReport)) { send(.copyReport) }
-            } label: {
-                Text(t(.settingsReportHint))
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private static func style(_ tone: SettingsModel.HookAgent.Tone) -> AnyShapeStyle {
-        switch tone {
-        case .ok: return AnyShapeStyle(.secondary)
-        case .warning: return AnyShapeStyle(PulseTheme.warning)
-        case .quiet: return AnyShapeStyle(.tertiary)
-        }
-    }
-
-    @ViewBuilder
-    private func footer(_ section: SettingsModel.Section) -> some View {
-        switch section {
-        case .hooks:
+        } header: {
+            Text(t(.settingsHooksSection))
+        } footer: {
             Text(t(.hooksHint))
                 .font(PulseTheme.Font.caption)
                 .foregroundStyle(.secondary)
-        case .general, .notifications:
-            EmptyView()
         }
     }
 
-    /// The version and what kind of build it is — one small block — and
-    /// "Releases…", the one way to a newer Pulse.
-    private var about: some View {
+    private var aboutSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: PulseTheme.Space.xs) {
-                Text(model.version)
-                    .font(PulseTheme.Font.caption)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                if let warning = model.buildWarning {
-                    Text(warning)
+            HStack {
+                VStack(alignment: .leading, spacing: PulseTheme.Space.xs) {
+                    Text(model.version)
                         .font(PulseTheme.Font.caption)
-                        .foregroundStyle(PulseTheme.warning)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    if let warning = model.buildWarning {
+                        Text(warning)
+                            .font(PulseTheme.Font.caption)
+                            .foregroundStyle(PulseTheme.warning)
+                    }
                 }
+                Spacer()
+                Button(t(.copyReport)) { onAction(.copyReport) }
+                    .controlSize(.small)
+                Button(t(.releases)) { onAction(.openReleases) }
+                    .controlSize(.small)
             }
-            Button(t(.releases)) { send(.openReleases) }
         }
     }
 }
@@ -471,15 +352,11 @@ struct SettingsFace: View {
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     static let shared = SettingsWindowController()
 
-    /// Read by `PulseQA`'s settings capture.
     private(set) var window: NSWindow?
     private var hosting: NSHostingController<SettingsView>?
     private(set) var isOpen = false
 
-    /// Where it scrolls is `store.settingsFocus`, set by
-    /// `StatusStore.openSettings(focus:)`.
     func show(store: StatusStore) {
-        // Fast path: reuse window + hosting; SettingsView already observes store.
         if let window, let hosting {
             hosting.rootView = SettingsView(store: store)
             window.title = store.tr(.settingsTitle)
@@ -493,9 +370,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         win.title = store.tr(.settingsTitle)
         win.identifier = NSUserInterfaceItemIdentifier("pulse-settings")
         win.styleMask = [.titled, .closable, .miniaturizable]
-        // One page of short groups (EXPERIENCE.md, Settings).
-        win.setContentSize(NSSize(width: 500, height: 620))
-        win.contentMinSize = NSSize(width: 460, height: 420)
+        win.setContentSize(NSSize(width: 480, height: 540))
+        win.contentMinSize = NSSize(width: 440, height: 380)
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
@@ -512,10 +388,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
         NSApp?.activate(ignoringOtherApps: true)
-        // Escalate only if the window did not become key (the slow path):
-        // Pulse is a regular app while Settings is open, an accessory again
-        // once it closes. Flipping the policy is the slow part, so it stays
-        // `.accessory` whenever it can.
         DispatchQueue.main.async {
             if !window.isKeyWindow {
                 if NSApp?.activationPolicy() != .regular {
