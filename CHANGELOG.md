@@ -26,7 +26,7 @@ All notable changes to Pulse are documented here.
 ### 已知限制
 
 - 仅 Claude Code 与 OpenCode 支持原地 Allow/Deny；其余 Agent 仍需点击「终端（`⌘↩`）」回到宿主处理。
-- 仓库暂未配置 Apple Developer ID 公证凭据，安装包仍为 ad-hoc 签名的 `preview` 构建；且本次构建尚未在真机运行 `scripts/smoke.sh`，按规则作为预发布版本处理。
+- **未经真机验证，由 owner 决定直接正式发布 `41.0.0`**：没有在真机上跑过 `scripts/smoke.sh`；仓库未配置 Apple Developer ID 凭据，分发包是 ad-hoc 签名、未公证的 `preview` 构建。
 
 ## 40.3.0 — Reach（达）
 
