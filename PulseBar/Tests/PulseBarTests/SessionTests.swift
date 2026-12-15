@@ -162,6 +162,44 @@ struct SessionBookTests {
         #expect(run.states == ["idle", "working", "working", "turn", "ended"])
     }
 
+    /// Antigravity never says it waits (it has no notification, permission
+    /// or waiting event, and PreToolUse is a gate Pulse never installs). It
+    /// sends no prompt event: a model call (`PreInvocation`) after the turn
+    /// ended is what makes the conversation run again. A subagent's
+    /// conversation (its own `conversationId` under the root's
+    /// `rootConversationId`) is not the person: its call and its stop move
+    /// nothing once the turn ended. A cancelled run is stopped; an error is
+    /// a failed turn.
+    @Test func antigravity() throws {
+        let child: [String: Any] = ["rootConversationId": "s1", "conversationId": "child-1"]
+        let run = play(.antigravity, [
+            ("SessionStart", [:]),
+            ("PreInvocation", ["lastUserInput": "Fix the failing unit test"]),
+            ("PostToolUse", ["toolCall": ["id": "t1", "name": "run_command", "args": ["CommandLine": "npm test"]], "error": ""]),
+            ("PreToolUse", ["toolCall": ["id": "t2", "name": "run_command", "args": ["CommandLine": "rm -rf build"]]]),
+            ("Stop", ["terminationReason": "NO_TOOL_CALL", "fullyIdle": true]),
+            ("PreInvocation", child),
+            ("Stop", ["rootConversationId": "s1", "conversationId": "child-1", "terminationReason": "NO_TOOL_CALL"]),
+            ("PreInvocation", [:]),
+            ("Stop", ["terminationReason": "USER_CANCELED"]),
+            ("PreInvocation", [:]),
+            ("Stop", ["terminationReason": "ERROR", "error": "model invocation failed"]),
+        ])
+        #expect(run.states == [
+            "idle", "working", "working", "working", "turn", "turn", "turn", "working", "idle", "working", "turn",
+        ])
+        let session = try #require(run.book.sessions[SessionKey(.antigravity, "s1")])
+        #expect(session.lastError == "model invocation failed")
+        #expect(session.title.isEmpty, "lastUserInput is never read as a prompt")
+        #expect(session.timeline.contains { $0.steps.contains { $0.tool == "run_command" && $0.target == "npm test" } })
+        #expect(AgentID.antigravity.waitingSource == .none, "never red")
+        #expect(AgentID.antigravity.reportsToolActivity, "its steps")
+        #expect(!AgentID.antigravity.silenceCanStall, "no tool start: its silence is never a stall")
+        let sub = HookFeed.write(.antigravity, "Stop", child, at: t0).lines.first
+        #expect(sub?.session == "s1", "the root conversation is the session")
+        #expect(sub?.sub == "child-1", "the child conversation is a subagent")
+    }
+
     /// Pi, with payloads shaped like the current extension API
     /// (earendil-works/pi `extensions/types.ts`) as Pulse's extension
     /// forwards them: the person's message is the prompt, a tool's one
@@ -289,6 +327,7 @@ struct SessionBookTests {
             (.opencode, "message.part.updated", ["phase": "done", "tool_name": "read", "target": "src/x.ts"], "read", "src/x.ts", .read),
             (.opencode, "session.tool.success", ["tool_name": "grep", "target": "TODO"], "grep", "TODO", .search),
             (.cursor, "afterShellExecution", ["command": "make test"], "Shell", "make test", .shell),
+            (.antigravity, "PostToolUse", ["toolCall": ["name": "run_command", "args": ["CommandLine": "make test"]]], "run_command", "make test", .shell),
         ]
         for (agent, event, payload, tool, target, category) in cases {
             var book = SessionBook()
@@ -296,7 +335,9 @@ struct SessionBookTests {
             let step = book.sessions[SessionKey(agent, "s1")]?.lastStep
             #expect(step == SessionBook.Step(tool: tool, target: target, ms: t0, category: category), "\(agent.rawValue)")
         }
-        let quiet: [(AgentID, String, [String: Any])] = [(.cursor, "afterAgentResponse", [:]), (.opencode, "session.status", ["status": "busy"])]
+        let quiet: [(AgentID, String, [String: Any])] = [
+            (.cursor, "afterAgentResponse", [:]), (.opencode, "session.status", ["status": "busy"]), (.antigravity, "PreInvocation", [:]),
+        ]
         for (agent, event, payload) in quiet {
             var book = SessionBook()
             for line in HookFeed.write(agent, event, payload, at: t0).lines { book.apply(line, nowMs: t0) }

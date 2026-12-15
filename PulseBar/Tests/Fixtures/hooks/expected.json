@@ -116,7 +116,16 @@
     "pi/ui_prompt_end": "done",
     "pi/ui_prompt_start": "permission",
     "pi/ui_prompt_start@custom": "ignored:a prompt that does not block",
-    "pi/ui_prompt_start@select": "question"
+    "pi/ui_prompt_start@select": "question",
+    "antigravity/PostToolUse": "tool",
+    "antigravity/PostToolUse@edit_file": "tool",
+    "antigravity/PostToolUse@error": "tool",
+    "antigravity/PreInvocation": "tool",
+    "antigravity/SessionStart": "start",
+    "antigravity/Stop": "turn",
+    "antigravity/Stop@canceled": "stopped",
+    "antigravity/Stop@error": "failed",
+    "antigravity/Stop@subagent": "turn"
   },
   "fields": {
     "claude/PostToolUse": {
@@ -282,6 +291,36 @@
       "tool": "bash",
       "cat": "shell",
       "took": "1834"
+    },
+    "antigravity/PostToolUse": {
+      "tool": "run_command",
+      "cat": "shell",
+      "err": "",
+      "message": "printenv API_TOKEN",
+      "sub": ""
+    },
+    "antigravity/PostToolUse@edit_file": {
+      "tool": "edit_file",
+      "cat": "edit",
+      "message": "src/app.ts"
+    },
+    "antigravity/PostToolUse@error": {
+      "tool": "run_command",
+      "cat": "shell",
+      "err": "1",
+      "meta": "err=Command failed with exit code 1",
+      "message": "npm test"
+    },
+    "antigravity/PreInvocation": {
+      "tool": "",
+      "cat": "",
+      "message": ""
+    },
+    "antigravity/Stop@error": {
+      "message": "model invocation failed"
+    },
+    "antigravity/Stop@subagent": {
+      "sub": "5b1d7e20-3c4a-4f61-9a2e-0d8c7b6a5f43"
     }
   }
 }

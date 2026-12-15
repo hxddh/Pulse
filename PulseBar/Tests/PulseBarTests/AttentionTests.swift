@@ -806,6 +806,47 @@ final class PulseHookReceiverTests: XCTestCase {
         XCTAssertEqual(Array(book.sessions.keys), [SessionKey(.cursor, "conv-9")])
     }
 
+    // MARK: - Antigravity (one shared hooks.json, synchronous hooks)
+
+    /// Antigravity's session is the top-level conversation; a subagent's
+    /// events carry its own `conversationId` under it and are marked as
+    /// its. A conversation with no workspace has an empty `cwd`: its folder
+    /// is the first workspace path. A tool's step names the tool and its one
+    /// argument; a model call names no tool; a cancelled run is stopped and
+    /// an error a failed turn. The tool's output is never read.
+    func testAntigravityReadsItsConversationsAndSteps() throws {
+        let root = #""conversationId":"ag-root","rootConversationId":"ag-root","cwd":"","workspacePaths":["/Users/me/app"]"#
+        let child = #""conversationId":"ag-child","rootConversationId":"ag-root","cwd":"/Users/me/app","workspacePaths":["/Users/me/app"]"#
+        deliver("antigravity", "SessionStart", "{\(root),\"hookEventName\":\"SessionStart\"}")
+        deliver("antigravity", "PreInvocation", "{\(root),\"hookEventName\":\"PreInvocation\",\"lastUserInput\":\"Fix it\"}")
+        deliver("antigravity", "PostToolUse", "{\(root),\"toolCall\":{\"id\":\"t1\",\"name\":\"read_file\",\"args\":{\"Path\":\"/Users/me/app/src/a.ts\"}},\"result\":\"SECRET-OUTPUT\",\"error\":\"\"}")
+        deliver("antigravity", "PostToolUse", "{\(child),\"toolCall\":{\"id\":\"t2\",\"name\":\"run_command\",\"args\":{\"CommandLine\":\"npm test\"}},\"result\":\"\",\"error\":\"exit status 1\\nmore\"}")
+        deliver("antigravity", "PostToolUse", "{\(root),\"toolCall\":{\"id\":\"t3\",\"name\":\"mcp_linear_create_issue\",\"args\":{}},\"error\":\"\"}")
+        deliver("antigravity", "Stop", "{\(child),\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true}")
+        deliver("antigravity", "Stop", "{\(root),\"terminationReason\":\"USER_CANCELED\",\"fullyIdle\":true}")
+        deliver("antigravity", "Stop", "{\(root),\"terminationReason\":\"ERROR\",\"error\":\"model invocation failed\",\"fullyIdle\":true}")
+        deliver("antigravity", "PreToolUse", "{\(root),\"toolCall\":{\"id\":\"t4\",\"name\":\"run_command\",\"args\":{\"CommandLine\":\"rm -rf build\"}}}")
+        let lines = records()
+        XCTAssertEqual(lines.map(\.kind), [.start, .tool, .tool, .tool, .tool, .turn, .stopped, .failed])
+        XCTAssertEqual(Set(lines.map(\.session)), ["ag-root"], "the top-level conversation is the session")
+        XCTAssertEqual(lines.map(\.sub), ["", "", "", "ag-child", "", "ag-child", "", ""])
+        XCTAssertEqual(lines[0].cwd, "/Users/me/app", "no cwd: the first workspace path")
+        XCTAssertEqual(lines[1].tool, "", "a model call names no tool")
+        XCTAssertEqual(lines[1].message, "", "lastUserInput is never read")
+        XCTAssertEqual(lines[2].tool, "read_file")
+        XCTAssertEqual(lines[2].message, "src/a.ts", "short: relative to the workspace")
+        XCTAssertEqual(lines[2].category, .read)
+        XCTAssertEqual(lines[3].tool, "run_command")
+        XCTAssertEqual(lines[3].message, "npm test")
+        XCTAssertEqual(lines[3].category, .shell)
+        XCTAssertTrue(lines[3].failed)
+        XCTAssertEqual(lines[3].meta.err, "exit status 1")
+        XCTAssertEqual(lines[4].category, .mcp, "an eager MCP tool")
+        XCTAssertEqual(lines[7].message, "model invocation failed")
+        XCTAssertEqual(ignored(), [PulseHookReceiver.Ignored.notInstalled.rawValue], "PreToolUse is a gate, never installed")
+        XCTAssertFalse(try String(contentsOf: log, encoding: .utf8).contains("SECRET-OUTPUT"), "a tool's output is never read")
+    }
+
     // MARK: - Pi (extension events)
 
     /// A Pi prompt with no title never says its event's
@@ -1047,7 +1088,7 @@ final class PulseHookReceiverTests: XCTestCase {
 
     /// Only the agent's own adapter reads an event: the protocol's kind words
     /// (`permission`, `turn`, `done`, …) are not events of any agent. Each is
-    /// heard as an `ignored` line; an agent that is not one of the six has
+    /// heard as an `ignored` line; an agent that is not one of the roster has
     /// no line at all.
     func testUnknownEventsAndAgentsAreOnlyHeard() throws {
         XCTAssertEqual(deliver("goose", "permission", #"{"message":"x","session_id":"x"}"#), 0, "not a supported agent")
@@ -1767,6 +1808,74 @@ final class HooksInstallerTests: XCTestCase {
         XCTAssertTrue(after.hasSuffix(",\n  \"env\": {\"Z\": \"1\", \"A\": \"2\"}\n}\n"), after)
     }
 
+    /// Antigravity's `hooks.json` is shared by every hook, keyed by hook
+    /// name: Pulse adds its one member, `pulse`, after the person's own and
+    /// removes only it — every other byte as written. A tool event nests its
+    /// handler under a matcher, the others list it flat; the timeout is in
+    /// seconds. A file Pulse created goes on removal, with the folder it
+    /// made; a `pulse` member Pulse did not write is the person's.
+    func testAntigravityOwnsOneNamedMemberOfItsSharedFile() throws {
+        let path = ".gemini/config/hooks.json"
+        let original = """
+        {
+          "my-linter-hook": {
+            "PostToolUse": [
+              {"matcher": "run_command", "hooks": [{"type": "command", "command": "./scripts/lint.sh", "timeout": 10}]}
+            ]
+          },
+          "safety-gate": {"enabled": false, "PreToolUse": [{"matcher": "run_command", "hooks": [{"command": "./scripts/safety-check.sh"}]}]}
+        }
+
+        """
+        try write(path, original)
+        XCTAssertEqual(try HooksInstaller.install(agents: [.antigravity]).map(\.failure), [nil])
+        let installed = try XCTUnwrap(read(path))
+        let member = try XCTUnwrap(installed.range(of: ",\n  \"pulse\": "))
+        XCTAssertEqual(String(installed[..<member.lowerBound]) + "\n}\n", original, "every byte before Pulse's member is the person's")
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(installed.utf8)) as? [String: Any])
+        XCTAssertEqual(Set(root.keys), ["my-linter-hook", "safety-gate", "pulse"])
+        let pulse = try XCTUnwrap(root["pulse"] as? [String: Any])
+        XCTAssertEqual(Set(pulse.keys), Set(AgentID.antigravity.spec.hooks.events.map(\.name)))
+        let tool = try XCTUnwrap((pulse["PostToolUse"] as? [[String: Any]])?.first)
+        XCTAssertEqual(tool["matcher"] as? String, "*")
+        let handler = try XCTUnwrap((tool["hooks"] as? [[String: Any]])?.first)
+        XCTAssertEqual(handler["timeout"] as? Int, HooksInstaller.hookTimeoutSeconds)
+        XCTAssertEqual(handler["command"] as? String, HooksInstaller.hookCommand(agent: .antigravity, event: "PostToolUse"))
+        let flat = try XCTUnwrap((pulse["Stop"] as? [[String: Any]])?.first)
+        XCTAssertNil(flat["matcher"], "a lifecycle event lists its handler flat")
+        XCTAssertEqual(flat["type"] as? String, "command")
+        XCTAssertEqual(flat["command"] as? String, HooksInstaller.hookCommand(agent: .antigravity, event: "Stop"))
+        XCTAssertEqual(HooksInstaller.installedEvents(.antigravity, text: installed), Set(pulse.keys))
+        XCTAssertEqual(HooksSupport.inspect(.antigravity), .complete)
+        try HooksInstaller.install(agents: [.antigravity])
+        XCTAssertEqual(read(path), installed, "a second install changes nothing")
+
+        // The person edits their own hook since: removal keeps the edit and
+        // takes Pulse's member only.
+        let edited = installed.replacingOccurrences(of: "\"timeout\": 10", with: "\"timeout\": 20")
+        try write(path, edited)
+        HooksInstaller.uninstall(agents: [.antigravity])
+        XCTAssertEqual(read(path), original.replacingOccurrences(of: "\"timeout\": 10", with: "\"timeout\": 20"))
+
+        // No file: Pulse's own document, gone again on removal with the
+        // folder it made.
+        let folder = tempHome.appendingPathComponent(".gemini/config")
+        try FileManager.default.removeItem(at: folder)
+        try HooksInstaller.install(agents: [.antigravity])
+        let fresh = try XCTUnwrap(read(path))
+        XCTAssertTrue(fresh.hasPrefix("{\n  \"pulse\": {\n"), fresh)
+        HooksInstaller.uninstall(agents: [.antigravity])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "the file and the folder Pulse made are gone")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tempHome.appendingPathComponent(".gemini").path))
+
+        // A `pulse` member Pulse did not write is refused and never removed.
+        let theirs = "{\"pulse\": {\"Stop\": [{\"command\": \"./mine.sh\"}]}}\n"
+        try write(path, theirs)
+        XCTAssertEqual(try HooksInstaller.install(agents: [.antigravity]).map(\.failure), [.notOurs])
+        HooksInstaller.uninstall(agents: [.antigravity])
+        XCTAssertEqual(read(path), theirs)
+    }
+
     /// A `hooks` member left empty by an uninstall goes, with its comma;
     /// a file without one gets it after its last member.
     func testTheHooksMemberIsAddedAndRemovedCleanly() throws {
@@ -1891,6 +2000,7 @@ final class HooksInstallerTests: XCTestCase {
             Connection(agent: .claude, install: .complete, lastHeard: Connection.Heard(event: "Stop", ms: now - 12 * 60_000)),
             Connection(agent: .codex, install: .partial(found: 4, of: 6)),
             Connection(agent: .cursor, install: .complete),
+            Connection(agent: .antigravity, install: .notInstalled),
             Connection(agent: .copilot, install: .notInstalled),
             Connection(agent: .opencode, install: .notInstalled),
             Connection(agent: .pi, install: .notInstalled),
@@ -1920,7 +2030,7 @@ final class HooksInstallerTests: XCTestCase {
         )
         XCTAssertTrue(model.hooksNeedUpdate, "a partial install is said once, under Install all")
         let absent = SettingsModel.absentAgents(connections: connections, present: present)
-        XCTAssertEqual(absent, [.opencode, .pi], "in roster order")
+        XCTAssertEqual(absent, [.antigravity, .opencode, .pi], "in roster order")
         let line = SettingsModel.absentLine(absent, lang: .en)
         XCTAssertNotNil(line)
         for agent in absent { XCTAssertTrue(line?.contains(agent.displayName) == true, agent.rawValue) }

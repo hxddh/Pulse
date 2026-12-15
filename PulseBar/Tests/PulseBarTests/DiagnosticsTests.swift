@@ -609,7 +609,7 @@ struct HooksSectionTests {
         let listed = Set(AgentID.waitingNoneAgents)
         #expect(listed == none)
         #expect(!listed.contains(.claude))
-        #expect(listed == [.codex, .cursor])
+        #expect(listed == [.codex, .cursor, .antigravity])
     }
 
     @MainActor

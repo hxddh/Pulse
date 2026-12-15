@@ -16,14 +16,15 @@ Every installed event also has a payload in
 event without one. They are reconstructed from the pinned source, not
 captured from a live run: a field no primary source confirms is listed under
 the agent's `unverified` in `vendor-formats.json` (today: Cursor's payload
-fields, and the Cursor / VS Code shapes that run Claude's hooks). Beside each
+fields, the Cursor / VS Code shapes that run Claude's hooks, and the
+Antigravity payloads, built from the examples in its hooks page). Beside each
 kind, `expected.json`'s `fields` pins some of the columns a fixture's line is
 written with (`tool`, `cat`, `err`, `took`, `meta`, `sub`, `message`). `RecordedPayloadTests` reads them in process and `scripts/e2e.sh`
 through the packaged app ([`architecture.md`](architecture.md), "Proof").
 
 Each agent is one adapter file in `PulseBar/Sources/PulseKit/Agents/`
 (`Claude.swift`, `Codex.swift`, `Cursor.swift`, `Pi.swift`, `Copilot.swift`,
-`OpenCode.swift`): its identity, process rule, where its hook goes and in
+`OpenCode.swift`, `Antigravity.swift`): its identity, process rule, where its hook goes and in
 which format, every installed event with the action it means, whether it
 can report a wait, and a `read` for the events whose meaning is in the
 payload. The tables below are those files in prose.
@@ -47,7 +48,12 @@ payload. The tables below are those files in prose.
   never installed: its `continue: false` stops the compaction. One exception, an owner decision: Copilot's `agentStop`
   and `postToolUse` / `postToolUseFailure` are synchronous and could return
   a decision (`decision: "block"`, `modifiedResult`); Pulse's hook appends
-  one line and prints nothing, so it never decides. An event whose hook takes the vendor's place —
+  one line and prints nothing, so it never decides. A second, the same
+  decision: every Antigravity hook is synchronous and every event can decide
+  on exit 0 (`PreInvocation` `terminate`, `Stop` `continue`, `PostToolUse`
+  `overwriteResult`); the launcher sends the hook's stdout to `/dev/null`
+  and it exits 0, so it never decides. Its `PreToolUse` (a tool gate) and
+  `PostInvocation` are never installed. An event whose hook takes the vendor's place —
   `PreToolUse` gates a tool, `Elicitation` can answer an MCP form for the
   person, `WorktreeCreate` makes the worktree, `MessageDisplay` holds every
   streamed batch and replaces what is shown — is never installed, async or
@@ -82,6 +88,8 @@ payload. The tables below are those files in prose.
   The same holds for OpenCode (`OPENCODE_CONFIG_DIR` — 1.x an extra folder,
   2.x the global one — and `XDG_CONFIG_HOME`, which moves `~/.config`) and
   Copilot (`COPILOT_HOME`: hooks then load from `$COPILOT_HOME/hooks/`).
+  Antigravity's folder is `~/.gemini`, which Gemini CLI (not supported) uses
+  too: its presence alone installs `~/.gemini/config/hooks.json`.
   Copilot's session sandbox runs user hooks inside it with the agent's own
   access: Pulse's folder (`~/Library/Application Support/Pulse`) must be
   granted in `sandbox.userPolicy` (`~/.copilot/settings.json`), or the hook
@@ -102,14 +110,16 @@ payload. The tables below are those files in prose.
 
 ## Where each hook is installed
 
-Four formats (`HookFormat`), each with one writer in the installer: `nested`
+Five formats (`HookFormat`), each with one writer in the installer: `nested`
 (a user's settings file, Claude's and Codex's shape — the flavor says
 `async` and which events the vendor runs synchronously), `versioned` (a
 user's `{"version": 1, "hooks"}` file), `ownedJSON` (a hook file Pulse owns
 whole; `OwnedCommand` says whether an entry is a shell line or the launcher
 run directly — `exec` + `args` — and an event's `matcher` is written) and
 `module` (a JavaScript plugin or extension Pulse owns whole, rendered by its
-adapter).
+adapter) and `namedEntry` (a hook file shared by every hook, keyed by hook
+name: Pulse owns one root member, spliced in and out like `hooks` — every
+other byte kept, a file Pulse created deleted again).
 
 | Agent | Installed into | Form | Reports "needs you" |
 | --- | --- | --- | --- |
@@ -119,6 +129,7 @@ adapter).
 | OpenCode (1.x and 2.x) | `~/.config/opencode/plugins/pulse.js` (Pulse's own file; `OPENCODE_CONFIG_DIR` / `XDG_CONFIG_HOME` are not followed) | `module`: one plugin, `export default { id, server, setup }` — 1.x calls `server` (its `event` hook), 2.x calls `setup` (`ctx.event.subscribe`) | yes — 1.x `permission.asked` / `question.asked`, 2.x `permission.asked` / `form.created` |
 | Cursor | `~/.cursor/hooks.json` | `versioned` | **no** — it has no observe-only wait event |
 | Pi | `~/.pi/agent/extensions/pulse.js` (Pulse's own file; `PI_CODING_AGENT_DIR` is not followed) | `module`: an extension | yes — `ui_prompt_start` / `ui_prompt_end` (not its `/login` wait or its missing-cwd confirm) |
+| Antigravity (App, `agy` CLI, IDE) | member `pulse` of `~/.gemini/config/hooks.json` (shared by every hook; the rest is never touched) | `namedEntry`: `SessionStart` / `PreInvocation` / `Stop` a flat handler list, `PostToolUse` under `matcher` `*`; `timeout` in seconds; every hook synchronous (the owner exception above) | **no** — it has no notification, permission or waiting event |
 
 ## What each event becomes
 
@@ -156,7 +167,8 @@ or whose `hook_event_name` is not the installed event is an `ignored` line,
 **Subagents.** Inside a subagent Claude's and Codex's events carry
 `agent_id`, Copilot's `agentId`, the OpenCode plugin's steps of a child
 session `subagent_id` (`AgentSpec.subagentKeys`): the line's `sub`
-column. A subagent's line never answers the main agent's block (or another
+column; Antigravity's subagent conversation is its own `conversationId`
+when it differs from `rootConversationId` (the session). A subagent's line never answers the main agent's block (or another
 subagent's), never revives an ended turn, and its prompt is not the person's
 (`attention-protocol.md`, reader rules). OpenCode's plugin folds a child
 session's asks (and their answers) into the root session, sends its steps
@@ -244,6 +256,11 @@ events carry: its status line is marked with the name.
 | | `ui_prompt_end` | `done` |
 | | `agent_settled` (*payload*) | `turn` (message = the run's last assistant words, which the extension kept from `agent_end`); `failed` when that message stopped on an error (message = its `errorMessage`); `stopped` when `aborted` (the person pressed Escape: no words) |
 | | `agent_end` | observed by the extension to fill `agent_settled`; never sent |
+| **Antigravity** (member `pulse` of `~/.gemini/config/hooks.json`; session = `rootConversationId`, else `conversationId`; `sub` = `conversationId` when it differs from the root; cwd = `cwd`, else `workspacePaths[0]`) — never blocked | `SessionStart` | `start` (a subagent's: timeline only) |
+| | `PreInvocation` (before each model call) | `tool` with no tool name: work going on — it makes a done conversation read running again (no prompt event exists; `lastUserInput` is never read) |
+| | `PostToolUse` (*payload*; `matcher` `*`) | `tool` (tool = `toolCall.name`; message = `CommandLine` for `run_command`, `Path` relative to its workspace for `read_file` / `write_file` / `edit_file`, `query` for `search_web`, `ServerName · ToolName` for `call_mcp_tool`; `err` = 1 and `meta` `err` = the first line of a non-empty `error`; `cat` from the tool's name, an `mcp_` tool `mcp`; `result` is never read) |
+| | `Stop` (*payload*: `terminationReason`) | `turn`; `USER_CANCELED` → `stopped`; `ERROR` or a non-empty `error` → `failed` (message = `error`) |
+| | `PreToolUse` / `PostInvocation` | never installed (a tool gate; a turn's continue / terminate) |
 
 **What Claude says without a prompt.** Claude runs `PermissionRequest`
 hooks in sessions that cannot show a prompt and denies the call when no hook

@@ -553,11 +553,11 @@ struct EventFeedTests {
     }
 }
 
-/// End to end, for each of the six agents: the vendor's own hook payload
+/// End to end, for each agent of the roster: the vendor's own hook payload
 /// → `pulse-hook` writes its line to an event log (a file of the test's
 /// own) → the engine reads it after its cursor and applies it → the lamp →
 /// the banner owed → the vendor's answer → the lamp goes out and the banner
-/// is withdrawn. Codex and Cursor cannot say they wait: a
+/// is withdrawn. Codex, Cursor and Antigravity cannot say they wait: a
 /// PermissionRequest-like payload never turns them red.
 @Suite("Hook to banner", .serialized)
 @MainActor
@@ -631,6 +631,18 @@ struct HookToBannerTests {
                 ("beforeMCPExecution", #"{"conversation_id":"cu1","workspace_roots":["/w/app"],"hook_event_name":"beforeMCPExecution","tool_name":"deploy"}"#),
             ],
             answer: ("stop", #"{"conversation_id":"cu1","workspace_roots":["/w/app"],"hook_event_name":"stop","status":"completed"}"#)
+        ),
+        // No cwd: the folder is the first workspace path.
+        Case(
+            agent: .antigravity, session: "ag1",
+            before: [
+                ("SessionStart", #"{"hookEventName":"SessionStart","conversationId":"ag1","rootConversationId":"ag1","cwd":"","workspacePaths":["/w/app"]}"#),
+                ("PreInvocation", #"{"hookEventName":"PreInvocation","conversationId":"ag1","rootConversationId":"ag1","cwd":"","workspacePaths":["/w/app"],"invocationNum":0,"lastUserInput":"Clean the build"}"#),
+            ],
+            ask: [
+                ("PreToolUse", #"{"hookEventName":"PreToolUse","conversationId":"ag1","rootConversationId":"ag1","cwd":"","workspacePaths":["/w/app"],"toolCall":{"id":"t1","name":"run_command","args":{"CommandLine":"rm -rf build"}}}"#),
+            ],
+            answer: ("Stop", #"{"hookEventName":"Stop","conversationId":"ag1","rootConversationId":"ag1","cwd":"","workspacePaths":["/w/app"],"terminationReason":"NO_TOOL_CALL","error":"","fullyIdle":true}"#)
         ),
     ]
 

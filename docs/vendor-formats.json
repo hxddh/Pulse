@@ -306,6 +306,43 @@
           "SessionTests.swift"
         ]
       }
+    },
+    "antigravity": {
+      "hooks": {
+        "source": "docs",
+        "urls": [
+          "https://antigravity.google/docs/hooks"
+        ],
+        "checked": "2026-12-15",
+        "unverified": [
+          "the CLI's executable name agy (the docs name `agy acp` only; the process rule matches the basename agy, needs a TTY for a process-only row, and treats `agy acp` as a service)",
+          "PreInvocation firing once per model call in every surface (App, CLI, IDE) — read as work going on, never as a prompt",
+          "Stop's payload beyond the common fields and the documented executionNum / terminationReason / error / fullyIdle / continuationActive",
+          "rootConversationId on older versions (sent by App v2.38.0+ and CLI v1.5.22+; without it every subagent conversation is a session of its own)",
+          "cwd on the IDE and the ACP integrations (empty when the conversation has no workspace: the first workspacePaths entry is read instead)",
+          "toolCall.args key spellings beyond the documented CommandLine / Path / query / ServerName / ToolName",
+          "whether the App and the IDE run the hook under a process Pulse can match (they are terminal hosts, never agent processes: their sessions have no pid)"
+        ],
+        "note": "One global hooks.json (~/.gemini/config/hooks.json) is read by the Antigravity App, the agy CLI, the Antigravity IDE and the ACP-based IDE integrations; it maps a hook name to its events. Pulse owns the root member `pulse` (HookFormat.namedEntry) and splices only it (JSONSplice.replacingMember): every other hook and byte stays as written, removal deletes the member, and a file Pulse created is deleted again. ~/.gemini is shared with Gemini CLI (not supported; its settings.json is never read or written): the folder's presence installs Antigravity's file. Tool events take [{matcher, hooks: [{type, command, timeout}]}], the others a flat [{type, command, timeout}]; timeout is in seconds. Every Antigravity hook is synchronous and every event can return a decision on exit 0 (PreToolUse deny/ask, Pre/PostInvocation terminate, Stop continue, PostToolUse overwriteResult) — an owner-approved exception: the launcher discards this hook's stdout and exits 0, so it never decides; execution failures fail open. PreToolUse (a tool gate) and PostInvocation are never installed. No notification, permission or waiting event exists: waiting none (no red). SessionStart is a start; PreInvocation (before each model call) is a tool line that names no tool — work going on, which makes a done conversation read running again (Antigravity sends no prompt event; lastUserInput is never read); PostToolUse (matcher *) is a step: toolCall.name is the tool, its target CommandLine (run_command), Path relative to its workspace (read_file / write_file / edit_file), query (search_web), ServerName · ToolName (call_mcp_tool); a non-empty error marks it failed with its first line as meta err; result, args contents beyond the target, modelName, transcriptPath and artifactDirectoryPath are never read. Stop is your turn — terminationReason USER_CANCELED a stopped line, ERROR (or a non-empty error) a failed turn. The session is rootConversationId, else conversationId; a conversationId that differs from rootConversationId is a subagent, written as the line's sub column. cwd, else the first workspacePaths entry, is the folder.",
+        "events": [
+          "SessionStart",
+          "PreInvocation",
+          "PostToolUse",
+          "Stop"
+        ],
+        "tests": [
+          "AttentionTests.swift",
+          "SessionTests.swift"
+        ],
+        "known": [
+          "SessionStart",
+          "PreToolUse",
+          "PostToolUse",
+          "PreInvocation",
+          "PostInvocation",
+          "Stop"
+        ]
+      }
     }
   }
 }

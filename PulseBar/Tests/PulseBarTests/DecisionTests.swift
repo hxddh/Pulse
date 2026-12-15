@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import PulseApp
@@ -295,6 +296,125 @@ struct DecisionTests {
         #expect(PulseSocketClient.isFront(pid: 42, socketPath: sockPath) == true)
         #expect(PulseSocketClient.isFront(pid: 43, socketPath: sockPath) == false)
         #expect(PulseSocketClient.isFront(pid: 44, socketPath: sockPath) == nil)
+    }
+
+    // MARK: - Held-decision limits
+
+    @Test func aSilentClientNeverHoldsTheServerQueue() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("p-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sockPath = dir.appendingPathComponent("s.sock").path
+
+        let server = PulseSocketServer(socketPath: sockPath)
+        server.onFrontQuery = { pid in pid == 42 }
+        #expect(server.start())
+        defer { server.stop() }
+
+        // Connected, never writes: its first-frame read waits up to 1 s.
+        let silent = try #require(Self.rawConnect(sockPath))
+        defer { Darwin.close(silent) }
+        Thread.sleep(forTimeInterval: 0.05)
+
+        let started = Date()
+        #expect(PulseSocketClient.isFront(pid: 42, socketPath: sockPath) == true)
+        #expect(PulseSocketClient.ping(socketPath: sockPath))
+        #expect(!server.resolve(id: "nobody", verdict: .pass), "the main actor's sync entry is not held")
+        #expect(Date().timeIntervalSince(started) < 0.2, "a silent client delayed others")
+    }
+
+    @MainActor
+    @Test func aCancelThatOvertakesItsRequestDropsTheRequest() {
+        let store = Self.brokerStore()
+        let broker = store.broker
+        broker.isHookFrontmost = { _ in false }
+
+        broker.handleCancelled(id: "gone")
+        broker.handleIncoming(Self.request(id: "gone", session: "s1"))
+        #expect(store.pendingDecisions.isEmpty, "a request whose client already left is no card")
+
+        broker.handleIncoming(Self.request(id: "live", session: "s1"))
+        #expect(store.pendingDecisions.values.map(\.id) == ["live"], "only the overtaken id is dropped")
+
+        broker.handleCancelled(id: "live")
+        #expect(store.pendingDecisions.isEmpty)
+    }
+
+    @MainActor
+    @Test func aHeldClaudeDecisionPassesWhenItsTerminalComesToFront() {
+        let store = Self.brokerStore()
+        let broker = store.broker
+        var front = false
+        var asked: [Int32] = []
+        broker.isHookFrontmost = { pid in
+            asked.append(pid)
+            return front
+        }
+
+        broker.handleIncoming(Self.request(id: "c1", session: "s1", hookPID: 4242))
+        broker.handleIncoming(Self.request(id: "o1", agent: .opencode, session: "s2", hookPID: 4343))
+        #expect(store.pendingDecisions.count == 2)
+
+        broker.frontmostChanged()
+        #expect(store.pendingDecisions.count == 2, "another app came to front: still held")
+
+        front = true
+        broker.frontmostChanged()
+        #expect(store.pendingDecisions.values.map(\.id) == ["o1"], "Claude's prompt is passed; OpenCode's is not synchronous")
+        #expect(!asked.contains(4343), "only a synchronous hook is re-checked")
+        broker.stop()
+    }
+
+    private static func request(
+        id: String,
+        agent: AgentID = .claude,
+        session: String,
+        hookPID: Int32 = 2
+    ) -> DecisionRequest {
+        DecisionRequest(
+            id: id, agent: agent, session: session, cwd: "/w",
+            pid: 1, hookPID: hookPID, tool: "Bash", ask: "Bash: swift test",
+            fullText: "swift test", dangerous: false, canBannerAllow: true,
+            createdAtMs: 1_800_000_000_000, timeoutSeconds: 5
+        )
+    }
+
+    /// A store whose broker never listens and whose engine reads an empty log.
+    @MainActor
+    private static func brokerStore() -> StatusStore {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("p-\(UUID().uuidString.prefix(8))-none.sock").path
+        let store = StatusStore(lang: .en, socketPath: path)
+        let log = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pulse-none-\(UUID().uuidString)/events.tsv")
+        store.engine.readLog = { EventLog.read(at: log, after: $0) }
+        return store
+    }
+
+    /// A raw `AF_UNIX` connect, as `PulseSocketClient` does, that sends nothing.
+    private static func rawConnect(_ path: String) -> Int32? {
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: addr.sun_path) else { return nil }
+        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
+            buf.initializeMemory(as: UInt8.self, repeating: 0)
+            for (i, b) in bytes.enumerated() { buf[i] = b }
+        }
+        let len = socklen_t(MemoryLayout.offset(of: \sockaddr_un.sun_path)! + bytes.count + 1)
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, len)
+            }
+        }
+        if rc != 0 {
+            Darwin.close(fd)
+            return nil
+        }
+        return fd
     }
 }
 

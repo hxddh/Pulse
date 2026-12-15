@@ -28,7 +28,7 @@ payload, and the payload keys that name its session when they are not the
 common order — Cursor's `conversation_id` first). `AgentSpec.reading(_:payload:)` is the whole dispatch: an event
 not in the contract writes nothing, otherwise `read` decides or the event's
 own action stands. The installer has one writer per `HookFormat`
-(`nested`, `versioned`, `ownedJSON`, `module`), parameterized by the
+(`nested`, `versioned`, `ownedJSON`, `module`, `namedEntry`), parameterized by the
 format's flavor — never by the agent.
 
 ## The reducer

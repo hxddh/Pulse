@@ -13,8 +13,8 @@ its component's file, not by a document.
 | [`docs/attention-protocol.md`](docs/attention-protocol.md) | The event log (`events.tsv`, protocol v10) or a hook's line |
 | [`docs/vendor-formats.md`](docs/vendor-formats.md) | A hook receiver, the installer, any per-agent fact (`vendor-formats.json`, weekly drift check) |
 
-**Six agents**, an owner decision: Claude Code, Codex, Cursor (IDE + CLI), Pi,
-Copilot CLI, OpenCode. Adding one: a `case` in `PulseKit/Agents/Agents.swift`,
+**Seven agents**, an owner decision: Claude Code, Codex, Cursor (IDE + CLI), Pi,
+Copilot CLI, OpenCode, Antigravity (App + `agy` CLI + IDE, one `hooks.json`). Adding one: a `case` in `PulseKit/Agents/Agents.swift`,
 its adapter file (`AgentSpec`: process rule, waiting source, `HookContract`,
 `read`), icon, README row, truth table in `SessionBookTests`, a `hooks` entry
 in `vendor-formats.json`, a recorded payload per installed event
@@ -27,8 +27,8 @@ switches on an agent or spells a vendor word (`catalog_check`).
   report a tool start (`silenceCanStall`: Pi, OpenCode) can read "quiet"
   (orange).
 - **No fake waiting. Red means blocked** (`permission`, `question`,
-  `waiting`), and only from the vendor's own blocking event. Codex and
-  Cursor cannot report one (`waiting: .none`): their blocked lines are
+  `waiting`), and only from the vendor's own blocking event. Codex,
+  Cursor and Antigravity cannot report one (`waiting: .none`): their blocked lines are
   `ignored`. A request nobody can be shown, or a notice that may be another
   session's, is `ignored` too. A finished turn is "done" (好了): a quiet
   count, never red, and a banner only when the person asked for that turn
@@ -83,11 +83,14 @@ switches on an agent or spells a vendor word (`catalog_check`).
   (`ScanQuietTests`). Side effects live in `ScanEngine`, `WaitNotifier`,
   `StatusStore`.
 - **Observe-only hooks, reversibly.** Never a gating event
-  (`gatingEvents`); decision-capable events are installed async. Two owner
+  (`gatingEvents`); decision-capable events are installed async. Three owner
   exceptions: Copilot's synchronous `agentStop` / `postToolUse` print
   nothing; Claude's `PermissionRequest` is synchronous (a contract's
   `interactive` event) and is the only hook the launcher lets print — its
-  explicit verdict, or nothing. Owned plugins read the event stream only and never throw or
+  explicit verdict, or nothing. Third: every Antigravity hook is synchronous
+  and decision-capable; the launcher discards its stdout and it exits 0, so
+  it never decides (its `PreToolUse` and `PostInvocation` are never
+  installed). Owned plugins read the event stream only and never throw or
   block. Every install reverts byte-for-byte; Codex's `config.toml` is never
   read. No environment variable is followed for a vendor's config folder —
   Settings says so when the default is missing.

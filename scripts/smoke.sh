@@ -140,7 +140,7 @@ else
 fi
 for pair in "Claude:.claude/settings.json" "Codex:.codex/hooks.json" "Cursor:.cursor/hooks.json" \
             "Pi:.pi/agent/extensions/pulse.js" "Copilot:.copilot/hooks/pulse.json" \
-            "OpenCode:.config/opencode/plugins/pulse.js"; do
+            "OpenCode:.config/opencode/plugins/pulse.js" "Antigravity:.gemini/config/hooks.json"; do
   name="${pair%%:*}" file="$HOME/${pair#*:}"
   if grep -q "pulse-hook" "$file" 2>/dev/null; then
     result "$name 钩子" ok "~/${pair#*:}"

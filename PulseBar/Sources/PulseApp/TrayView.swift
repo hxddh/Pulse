@@ -5,8 +5,9 @@
 //
 // macOS 26 only: the popover is the system's Liquid Glass surface, so the
 // content paints no material of its own — hierarchical fills (`.quinary`,
-// `.quaternary`) that stay legible on glass, system text styles, and glass
-// buttons only for the actions a person takes.
+// `.quaternary`) that stay legible on glass, system text styles, and the
+// system's standard controls, which take the Liquid Glass look themselves.
+// Content never draws glass of its own (no glass on glass).
 
 import AppKit
 import Observation
@@ -224,7 +225,7 @@ struct TrayHeaderFace: View {
                     .frame(width: TrayChrome.headerControlSize - 12, height: TrayChrome.headerControlSize - 12)
             }
             .menuStyle(.button)
-            .buttonStyle(.glass)
+            .buttonStyle(.bordered)
             .buttonBorderShape(.circle)
             .menuIndicator(.hidden)
             .fixedSize()
@@ -348,10 +349,7 @@ struct TrayRowFace: View {
             .padding(PulseTheme.Space.s)
             .background(PulseTheme.Fill.subtle, in: PulseTheme.innerShape)
 
-            // Action row: glass buttons, grouped so they share one glass layer.
-            GlassEffectContainer(spacing: PulseTheme.Space.s) {
-                actionRow(decision)
-            }
+            actionRow(decision)
 
             if let notice = model.actionNotice {
                 Text(notice.text)
@@ -382,17 +380,17 @@ struct TrayRowFace: View {
                     // No Return key and no prominence: a dangerous command is
                     // allowed only by a deliberate click.
                     Button(t(.decisionAllow)) { onAction(.allow) }
-                        .buttonStyle(.glass)
+                        .buttonStyle(.bordered)
                 } else {
                     Button { onAction(.allow) } label: {
                         keyed(t(.decisionAllow), "↩")
                     }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(.borderedProminent)
                 }
                 Button { onAction(.deny) } label: {
                     keyed(t(.decisionDeny), "⌫")
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.bordered)
                 Spacer(minLength: 4)
                 if model.canFocus {
                     Button { onAction(.focusTerminal) } label: {
@@ -405,10 +403,10 @@ struct TrayRowFace: View {
                     Button { onAction(.focusTerminal) } label: {
                         keyed(t(.decisionTerminal), "↩")
                     }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(.borderedProminent)
                 }
                 Button(t(.ignoreWait)) { onAction(.dismiss) }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.bordered)
                 Spacer(minLength: 4)
                 Button { onAction(.copyAsk) } label: {
                     Image(systemName: "doc.on.doc")

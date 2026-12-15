@@ -271,6 +271,76 @@ package enum JSONSplice {
         return bom + String(decoding: out, as: UTF8.self)
     }
 
+    /// `text` with its root object's member `name` set to an object of
+    /// `events` (each event's entries, already JSON text), or — `events`
+    /// empty — removed. The member is replaced whole, or appended after the
+    /// root's last member; every other byte is kept. A member `isPulse`
+    /// does not recognise is never removed. No file (or an empty one) with
+    /// nothing to add stays as it is.
+    package static func replacingMember(
+        in original: String,
+        name: String,
+        events: [(String, [String])],
+        isPulse: (String) -> Bool
+    ) throws -> String {
+        let (bom, text) = splitBOM(original)
+        let lineBreak = text.contains("\r\n") ? "\r\n" : "\n"
+        func breaks(_ fragment: String) -> String {
+            guard lineBreak != "\n" else { return fragment }
+            return fragment.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: lineBreak)
+        }
+        let bytes = Array(text.utf8)
+        let unit = indentUnit(bytes)
+        let object = events.filter { !$0.1.isEmpty }.map { Event(key: $0.0, raw: "", entries: $0.1, changed: true) }
+
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard !object.isEmpty else { return original }
+            // No file (or an empty one): a document of Pulse's own.
+            let value = hooksObject(object, indent: unit, unit: unit, inline: false)
+            return bom + "{\n" + unit + HookModules.literal(name) + ": " + value + "\n}\n"
+        }
+
+        var reader = Reader(bytes)
+        reader.skipSpace()
+        let open = reader.index
+        let root = try reader.members()
+        let close = reader.index - 1
+        let found = root.last { $0.key == name }
+
+        var edit: (range: Range<Int>, text: String)?
+        if let found {
+            let current = String(decoding: bytes[found.valueStart..<found.valueEnd], as: UTF8.self)
+            guard isPulse(current) else { return original }
+            if object.isEmpty {
+                edit = (removalRange(of: found, in: root, open: open, close: close), "")
+            } else {
+                let indent = lineIndent(bytes, at: found.start)
+                let value = hooksObject(object, indent: indent ?? "", unit: unit, inline: indent == nil)
+                guard value != current else { return original }
+                edit = (found.valueStart..<found.valueEnd, value)
+            }
+        } else if !object.isEmpty {
+            // A new member goes after the last one, indented like it.
+            let indent: String?
+            if let last = root.last {
+                indent = lineIndent(bytes, at: last.start)
+            } else {
+                indent = unit
+            }
+            let value = hooksObject(object, indent: indent ?? "", unit: unit, inline: indent == nil)
+            let member = HookModules.literal(name) + ": " + value
+            if let last = root.last {
+                edit = (last.valueEnd..<last.valueEnd, "," + (indent.map { "\n" + $0 } ?? " ") + member)
+            } else {
+                edit = ((open + 1)..<close, "\n" + unit + member + "\n")
+            }
+        }
+        guard let edit else { return original }
+        var out = bytes
+        out.replaceSubrange(edit.range, with: Array(breaks(edit.text).utf8))
+        return bom + String(decoding: out, as: UTF8.self)
+    }
+
     /// One event of the `hooks` object.
     package struct Event {
         package var key: String

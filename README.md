@@ -2,7 +2,7 @@
 
 macOS 菜单栏编码 Agent 状态灯与原地审批中心：**一眼知道谁在跑、谁在等你；安全短命令原地一键放行或拒绝，长命令与高危操作完整可见。**
 
-**版本：`41.1.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v41.1.0) · macOS 26+（Apple Silicon + Intel 通用）
+**版本：`41.2.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v41.2.0) · macOS 26+（Apple Silicon + Intel 通用）
 
 开着 Claude Code 或 OpenCode 写代码，切去开会或读文档，回来发现它早停在一个权限确认上。Pulse 把这件事收进菜单栏的一枚状态灯和一个 408pt 极简弹出框：
 
@@ -53,7 +53,7 @@ macOS 拦下而丢失。把 Pulse 换到别的位置时，打开一次新位置�
 
 ## 支持的 Agent
 
-只支持六个。全部通过厂商官方文档的 hook / 插件 / 扩展接入，卸载时逐字节还原；仅 Claude Code 与 OpenCode 支持你亲自点击触发的原地 Allow/Deny，其余四个保持纯观察模式，绝不内置自动审批规则。
+只支持七个。全部通过厂商官方文档的 hook / 插件 / 扩展接入，卸载时逐字节还原；仅 Claude Code 与 OpenCode 支持你亲自点击触发的原地 Allow/Deny，其余五个保持纯观察模式，绝不内置自动审批规则。
 
 | Agent | 上一步 | 最后一句话 | 原地审批 | 会不会报告「需要你」 |
 | --- | --- | --- | --- | --- |
@@ -63,8 +63,9 @@ macOS 拦下而丢失。把 Pulse 换到别的位置时，打开一次新位置�
 | Pi | `tool_execution_end` | 有 | 跳转终端 | 会（扩展：`ui_prompt_start`） |
 | Codex | `PostToolUse` | 有 | — | **不会** —— 它的 PermissionRequest 在自动审查之前触发，装了就是假等待 |
 | Cursor（编辑器与 `cursor-agent`） | `afterShellExecution` / `afterFileEdit` / `afterMCPExecution` | 有 | — | **不会** —— 没有不拦截的等待事件 |
+| Antigravity（App、`agy` CLI 与 IDE） | `PostToolUse` | — | — | **不会** —— 它没有通知、权限或等待事件 |
 
-不会报告等待的两个只显示「运行中」与「好了」，Pulse 在设置 → Hooks 和详情页如实这样写（「这个 Agent 不报告等待」），不伪造红灯。每个事件装在哪、变成什么、出处在哪，
+不会报告等待的三个只显示「运行中」与「好了」，Pulse 在设置 → Hooks 和详情页如实这样写（「这个 Agent 不报告等待」），不伪造红灯。每个事件装在哪、变成什么、出处在哪，
 见 [`docs/vendor-formats.md`](docs/vendor-formats.md)。
 
 Pi 的扩展装在 `~/.pi/agent/extensions/`。如果你用 `PI_CODING_AGENT_DIR` 或 `--agent-dir` 让 Pi 读别的文件夹，Pulse 看不到这个
@@ -80,6 +81,12 @@ Copilot CLI 的 hook 装在 `~/.copilot/hooks/pulse.json`，直接运行启动�
 运行：要在 `~/.copilot/settings.json` 的 `sandbox.userPolicy` 里放行 `~/Library/Application Support/Pulse`，
 否则 hook 写不进事件日志 —— 设置 → Hooks 会显示「已安装——还没有听到事件」。它的 `agentStop` 与 `postToolUse`
 是同步 hook、本可以返回决定：Pulse 的 hook 只追加一行、什么也不输出，所以从不做决定（一个经过确认的例外）。
+
+Antigravity 的 App、`agy` CLI 与 IDE 共用一个全局 `~/.gemini/config/hooks.json`，按 hook 名字分条：Pulse 只写其中名为
+`pulse` 的一条（`SessionStart`、`PreInvocation`、`PostToolUse`、`Stop`），别的 hook 与文件里其余每个字节都不动，
+移除时只删这一条（文件是 Pulse 建的就连文件一起删）。`~/.gemini` 也是 Gemini CLI 的文件夹 —— Pulse 不支持
+Gemini CLI，也不读写它的设置。Antigravity 的 hook 全是同步的、本可以返回决定：启动器把它的输出丢进 `/dev/null`
+并以 0 退出，所以从不做决定（同样是经过确认的例外）；能拦工具的 `PreToolUse` 与 `PostInvocation` 不装。
 
 ## 隐私
 

@@ -1,0 +1,23 @@
+{
+  "toolCall": {
+    "id": "toolu_02",
+    "name": "run_command",
+    "args": {
+      "CommandLine": "npm test",
+      "WaitMsBeforeAsync": 5000
+    }
+  },
+  "stepIdx": 19,
+  "result": "",
+  "error": "Command failed with exit code 1",
+  "hookEventName": "PostToolUse",
+  "cwd": "/workspace/project",
+  "conversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+  "rootConversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+  "workspacePaths": [
+    "/workspace/project"
+  ],
+  "transcriptPath": "~/.gemini/antigravity/brain/ec33ebf9-0cba-4100-8142-c61503f6c587/.system_generated/logs/transcript.jsonl",
+  "artifactDirectoryPath": "~/.gemini/antigravity/brain/ec33ebf9-0cba-4100-8142-c61503f6c587",
+  "modelName": "gemini-3.6-flash-medium"
+}
