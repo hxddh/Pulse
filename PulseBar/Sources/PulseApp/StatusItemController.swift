@@ -378,8 +378,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 /// read — and never for a change of something it did not read, which is the
 /// point: the status item is not woken by a write it does not draw.
 ///
-/// `Observations` (the async sequence) would do this, but needs macOS 26;
-/// Pulse deploys to 14.
+/// `Observations` (the async sequence) does much the same; this loop stays
+/// because `EngineTests` pin its exact delivery count (one per burst).
 ///
 /// Changes are delivered on the next main-actor turn, after the write has
 /// landed (Observation reports `willSet`), and a burst of writes inside one

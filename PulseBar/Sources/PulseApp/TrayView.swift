@@ -2,6 +2,11 @@
 // calm list where blocked sessions expand inline with their full untruncated
 // command/question and one-click Allow / Deny / Terminal actions. One single
 // TimelineView clock drives the whole list (zero per-row N+1 timers).
+//
+// macOS 26 only: the popover is the system's Liquid Glass surface, so the
+// content paints no material of its own — hierarchical fills (`.quinary`,
+// `.quaternary`) that stay legible on glass, system text styles, and glass
+// buttons only for the actions a person takes.
 
 import AppKit
 import Observation
@@ -76,14 +81,15 @@ struct TrayView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: PulseTheme.Space.s) {
-            PulseMarkView(size: 26)
-            Text(t(.noAgents))
-                .font(PulseTheme.Font.body)
-                .foregroundStyle(.secondary)
+        ContentUnavailableView {
+            Label {
+                Text(t(.noAgents))
+            } icon: {
+                PulseMarkView(size: 28)
+            }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 28)
+        .padding(.bottom, PulseTheme.Space.m)
     }
 
     private func agentList(_ rows: [AgentRow], multiBranch: Set<String>, at date: Date) -> some View {
@@ -192,9 +198,9 @@ struct TrayHeaderFace: View {
                 Text(String(format: t(.quietActiveBadge), quietRemaining))
                     .font(PulseTheme.Font.caption)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(Color.primary.opacity(PulseTheme.Fill.subtle), in: Capsule())
+                    .background(PulseTheme.Fill.subtle, in: Capsule())
             }
             Spacer(minLength: 4)
             Menu {
@@ -214,15 +220,16 @@ struct TrayHeaderFace: View {
                 Button(t(.settings)) { onAction(.settings) }
                 Button(t(.quit)) { onAction(.quit) }
             } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.secondary)
-                    .frame(width: TrayChrome.headerControlSize, height: TrayChrome.headerControlSize)
-                    .contentShape(Rectangle())
+                Image(systemName: "ellipsis")
+                    .frame(width: TrayChrome.headerControlSize - 12, height: TrayChrome.headerControlSize - 12)
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
             .menuIndicator(.hidden)
             .fixedSize()
+            .help(t(.moreActions))
+            .accessibilityLabel(t(.moreActions))
         }
         .padding(.horizontal, TrayChrome.padX)
         .padding(.vertical, PulseTheme.Space.m)
@@ -260,10 +267,7 @@ struct TrayNoticeFace: View {
             }
         }
         .padding(PulseTheme.Space.m)
-        .background(
-            Color.primary.opacity(PulseTheme.Fill.subtle),
-            in: RoundedRectangle(cornerRadius: PulseTheme.Radius.card, style: .continuous)
-        )
+        .background(PulseTheme.Fill.subtle, in: PulseTheme.cardShape)
     }
 }
 
@@ -306,7 +310,7 @@ struct TrayRowFace: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background(Color.primary.opacity(PulseTheme.Fill.subtle), in: RoundedRectangle(cornerRadius: 4))
+                        .background(PulseTheme.Fill.subtle, in: Capsule())
                 }
                 Spacer(minLength: 4)
                 if !model.ageText.isEmpty {
@@ -327,10 +331,7 @@ struct TrayRowFace: View {
                 .padding(.horizontal, PulseTheme.Space.s)
                 .padding(.vertical, 5)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    Lamp.waiting.color.opacity(0.12),
-                    in: RoundedRectangle(cornerRadius: PulseTheme.Radius.inner, style: .continuous)
-                )
+                .background(Lamp.waiting.color.opacity(0.12), in: PulseTheme.innerShape)
             }
 
             // Full, untruncated command/question text (scrollable if long).
@@ -345,95 +346,11 @@ struct TrayRowFace: View {
             .frame(maxHeight: 150)
             .fixedSize(horizontal: false, vertical: true)
             .padding(PulseTheme.Space.s)
-            .background(
-                Color.primary.opacity(0.05),
-                in: RoundedRectangle(cornerRadius: PulseTheme.Radius.inner, style: .continuous)
-            )
+            .background(PulseTheme.Fill.subtle, in: PulseTheme.innerShape)
 
-            // Action row.
-            HStack(spacing: PulseTheme.Space.s) {
-                if decision.canDecideInPlace {
-                    if decision.dangerous {
-                        Button {
-                            onAction(.allow)
-                        } label: {
-                            Text(t(.decisionAllow))
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    } else {
-                        Button {
-                            onAction(.allow)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(t(.decisionAllow))
-                                Text("↩")
-                                    .font(PulseTheme.Font.caption)
-                                    .opacity(0.75)
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.accentColor)
-                        .controlSize(.small)
-                    }
-
-                    Button {
-                        onAction(.deny)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(t(.decisionDeny))
-                            Text("⌫")
-                                .font(PulseTheme.Font.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-
-                    Spacer(minLength: 4)
-
-                    if model.canFocus {
-                        Button {
-                            onAction(.focusTerminal)
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text(t(.decisionTerminal))
-                                Text("⌘↩")
-                                    .font(PulseTheme.Font.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .buttonStyle(.borderless)
-                        .controlSize(.small)
-                    }
-                } else {
-                    if model.canFocus {
-                        Button {
-                            onAction(.focusTerminal)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(t(.decisionTerminal))
-                                Text("↩")
-                                    .font(PulseTheme.Font.caption)
-                                    .opacity(0.75)
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    }
-                    Button(t(.ignoreWait)) { onAction(.dismiss) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    Spacer(minLength: 4)
-                    Button {
-                        onAction(.copyAsk)
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 11))
-                    }
-                    .buttonStyle(.borderless)
-                    .help(t(.copyAsk))
-                }
+            // Action row: glass buttons, grouped so they share one glass layer.
+            GlassEffectContainer(spacing: PulseTheme.Space.s) {
+                actionRow(decision)
             }
 
             if let notice = model.actionNotice {
@@ -443,16 +360,75 @@ struct TrayRowFace: View {
             }
         }
         .padding(PulseTheme.Space.m)
-        .background(
-            RoundedRectangle(cornerRadius: PulseTheme.Radius.card, style: .continuous)
-                .fill(Lamp.waiting.color.opacity(selected ? 0.11 : PulseTheme.Fill.waitTint))
-                .overlay(
-                    RoundedRectangle(cornerRadius: PulseTheme.Radius.card, style: .continuous)
-                        .strokeBorder(Lamp.waiting.color.opacity(decision.dangerous ? 0.5 : (selected ? 0.35 : 0.18)), lineWidth: 1)
+        .background {
+            PulseTheme.cardShape
+                .fill(Lamp.waiting.color.opacity(selected ? 0.12 : PulseTheme.Fill.waitTint))
+                .strokeBorder(
+                    Lamp.waiting.color.opacity(decision.dangerous ? 0.5 : (selected ? 0.3 : 0.15)),
+                    lineWidth: 1
                 )
-        )
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(model.accessibilityLabel)
+    }
+
+    /// Allow (prominent unless dangerous) · Deny · Terminal — or, for an
+    /// agent that cannot be answered here, Terminal · Ignore · Copy.
+    @ViewBuilder
+    private func actionRow(_ decision: TrayRowModel.DecisionCard) -> some View {
+        HStack(spacing: PulseTheme.Space.s) {
+            if decision.canDecideInPlace {
+                if decision.dangerous {
+                    // No Return key and no prominence: a dangerous command is
+                    // allowed only by a deliberate click.
+                    Button(t(.decisionAllow)) { onAction(.allow) }
+                        .buttonStyle(.glass)
+                } else {
+                    Button { onAction(.allow) } label: {
+                        keyed(t(.decisionAllow), "↩")
+                    }
+                    .buttonStyle(.glassProminent)
+                }
+                Button { onAction(.deny) } label: {
+                    keyed(t(.decisionDeny), "⌫")
+                }
+                .buttonStyle(.glass)
+                Spacer(minLength: 4)
+                if model.canFocus {
+                    Button { onAction(.focusTerminal) } label: {
+                        keyed(t(.decisionTerminal), "⌘↩")
+                    }
+                    .buttonStyle(.borderless)
+                }
+            } else {
+                if model.canFocus {
+                    Button { onAction(.focusTerminal) } label: {
+                        keyed(t(.decisionTerminal), "↩")
+                    }
+                    .buttonStyle(.glassProminent)
+                }
+                Button(t(.ignoreWait)) { onAction(.dismiss) }
+                    .buttonStyle(.glass)
+                Spacer(minLength: 4)
+                Button { onAction(.copyAsk) } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .buttonStyle(.borderless)
+                .help(t(.copyAsk))
+                .accessibilityLabel(t(.copyAsk))
+            }
+        }
+        .controlSize(.small)
+    }
+
+    /// A button title with its key, the key dimmed as in a menu.
+    private func keyed(_ title: String, _ key: String) -> some View {
+        HStack(spacing: 4) {
+            Text(title)
+            Text(key)
+                .font(PulseTheme.Font.caption)
+                .opacity(0.6)
+        }
     }
 
     private var compactRow: some View {
@@ -508,11 +484,10 @@ struct TrayRowFace: View {
             .padding(.horizontal, PulseTheme.Space.s)
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                selected ? Color.primary.opacity(PulseTheme.Fill.selected) : Color.clear,
-                in: RoundedRectangle(cornerRadius: PulseTheme.Radius.card, style: .continuous)
-            )
-            .contentShape(Rectangle())
+            .background {
+                if selected { PulseTheme.cardShape.fill(PulseTheme.Fill.selected) }
+            }
+            .contentShape(PulseTheme.cardShape)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(model.accessibilityLabel)

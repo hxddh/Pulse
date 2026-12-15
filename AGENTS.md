@@ -93,7 +93,7 @@ switches on an agent or spells a vendor word (`catalog_check`).
 
 ## Code
 
-`PulseBar/` (Swift 6, warnings are errors, macOS 14+):
+`PulseBar/` (Swift 6, warnings are errors, macOS 26+):
 
 | Target | Holds |
 | --- | --- |
