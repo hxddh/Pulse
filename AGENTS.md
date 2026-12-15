@@ -144,16 +144,15 @@ Write the `## x.y.z` CHANGELOG section first, then:
 
 | Trigger | Result |
 | --- | --- |
-| `[release]` in a commit subject on `main` | build, tag, publish |
-| `[release] [prerelease]` | same, as a prerelease |
-| `[promote]` on `main` | the current prerelease becomes Latest (no rebuild) |
+| `[release]` in a commit subject on `main` | build, tag, publish as Latest |
 | `v*.*.*` tag push / `workflow_dispatch` | manual paths |
 
 ## Versioning and language
 
 Major: a breaking change to persisted state, a protocol, or how the code is
-extended. Feature or UI pass: minor. Fix: patch. A release not run on a real
-Mac (`scripts/smoke.sh`) is a prerelease unless the owner decides otherwise,
-and CHANGELOG says so. Every version on `main` is released. Code, comments
+extended. Feature or UI pass: minor. Fix: patch. Every release is a full
+release (an owner decision: no prereleases); CHANGELOG says plainly whether
+it was run on a real Mac (`scripts/smoke.sh`). Every version on `main` is
+released. Code, comments
 and agent docs are English; user copy, CHANGELOG, EXPERIENCE, README, plans
 and reviews are Chinese.

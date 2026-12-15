@@ -31,7 +31,11 @@ All notable changes to Pulse are documented here.
 
 - 终端在请求到达后才被你切到前台、或 Agent 跑在 tmux / screen 里时，Claude 的原生提示仍要等你在 Pulse 里点「终端」或超时（约 2 分钟）才出现。
 - 一个连上 socket 却不发数据的客户端最多会占住 socket 队列 1 秒。
-- **未经真机验证**：没有在真机上跑过 `scripts/smoke.sh`，Liquid Glass 的观感只经过 CI 编译与测试，因此作为预发布。
+- **由 owner 决定直接正式发布**：没有在真机上跑过 `scripts/smoke.sh`，Liquid Glass 的观感只经过 CI 编译、测试与端到端检查；仓库未配置 Apple Developer ID 凭据，分发包仍是 ad-hoc 签名、未公证的 `preview` 构建。
+
+### 发布流程
+
+- **不再有预发布**：去掉 `[prerelease]` 标记、`[promote]` 提升流程和 `release.sh --prerelease`。每个版本发布即为正式版并成为 Latest；是否在真机上验证过照实写进 CHANGELOG。
 
 ## 41.0.0 — Decisive Minimalism（一锤定音）
 
