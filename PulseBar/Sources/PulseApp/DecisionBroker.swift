@@ -14,10 +14,22 @@ import PulseKit
 ///   - Otherwise attaches a `PendingDecision` to `StatusStore.pendingDecisions`
 ///     and wakes `ScanEngine`, holding the socket open until the user clicks
 ///     Allow / Deny / Terminal, answers in the vendor TUI (EOF), or times out.
+///   - While a synchronous (Claude) decision is held, every application
+///     activation asks again: once its terminal comes to front it yields
+///     `.pass`, so the native prompt is not held behind the card.
 @MainActor
 final class DecisionBroker {
     weak var model: StatusStore?
     private let server: PulseSocketServer
+
+    /// Request id → hook pid of each held synchronous (Claude) decision:
+    /// what an activation re-checks. `PendingDecision` carries no pid.
+    private var heldHookPIDs: [String: Int32] = [:]
+    /// Ids whose cancel (EOF / timeout) landed before their request: the
+    /// two arrive by separate main-actor hops. Bounded, oldest first.
+    private var cancelledUnseen: [String] = []
+    static let cancelledUnseenLimit = 64
+    private var activationObserver: NSObjectProtocol?
 
     /// Hook for tests to override frontmost detection.
     var isHookFrontmost: (Int32) -> Bool? = { pid in
@@ -58,6 +70,8 @@ final class DecisionBroker {
 
     func stop() {
         server.stop()
+        heldHookPIDs.removeAll()
+        updateActivationObserver()
     }
 
     /// Resolves the live pending decision for `key` with an explicit verdict
@@ -68,6 +82,8 @@ final class DecisionBroker {
         var next = model.pendingDecisions
         next.removeValue(forKey: key)
         model.land(\.pendingDecisions, next)
+        heldHookPIDs.removeValue(forKey: pending.id)
+        updateActivationObserver()
         let delivered = server.resolve(id: pending.id, verdict: verdict)
         if verdict == .allow || verdict == .deny {
             model.notifier.dismissed(key)
@@ -83,7 +99,12 @@ final class DecisionBroker {
         _ = resolve(key: key, verdict: .pass)
     }
 
-    private func handleIncoming(_ request: DecisionRequest) {
+    func handleIncoming(_ request: DecisionRequest) {
+        // Its cancel came first: the client is gone, nothing to show.
+        if let index = cancelledUnseen.firstIndex(of: request.id) {
+            cancelledUnseen.remove(at: index)
+            return
+        }
         guard let model else {
             _ = server.resolve(id: request.id, verdict: .pass)
             return
@@ -98,19 +119,69 @@ final class DecisionBroker {
         }
         let pending = PendingDecision(from: request)
         if let existing = model.pendingDecisions[pending.key], existing.id != pending.id {
+            heldHookPIDs.removeValue(forKey: existing.id)
             _ = server.resolve(id: existing.id, verdict: .pass)
         }
+        if request.agent == .claude {
+            heldHookPIDs[request.id] = request.hookPID
+        }
+        updateActivationObserver()
         var next = model.pendingDecisions
         next[pending.key] = pending
         model.land(\.pendingDecisions, next)
         model.engine.nudgeFromSocket()
     }
 
-    private func handleCancelled(id: String) {
-        guard let model else { return }
-        guard let entry = model.pendingDecisions.first(where: { $0.value.id == id }) else { return }
+    func handleCancelled(id: String) {
+        heldHookPIDs.removeValue(forKey: id)
+        updateActivationObserver()
+        guard let model,
+              let entry = model.pendingDecisions.first(where: { $0.value.id == id }) else {
+            // Not seen yet: its request is still on the way — drop it then.
+            cancelledUnseen.append(id)
+            if cancelledUnseen.count > Self.cancelledUnseenLimit {
+                cancelledUnseen.removeFirst(cancelledUnseen.count - Self.cancelledUnseenLimit)
+            }
+            return
+        }
         var next = model.pendingDecisions
         next.removeValue(forKey: entry.key)
         model.land(\.pendingDecisions, next)
+    }
+
+    /// An application came to front: pass every held Claude decision whose
+    /// terminal is now frontmost, so its native prompt answers at once.
+    func frontmostChanged() {
+        guard let model else { return }
+        let held = model.pendingDecisions.values.filter { $0.agent == .claude }
+        for pending in held {
+            guard let hookPID = heldHookPIDs[pending.id],
+                  isHookFrontmost(hookPID) == true else { continue }
+            _ = resolve(key: pending.key, verdict: .pass)
+            DebugLog.write("decision passed: terminal came to front")
+        }
+        // Drop pids whose decision left by a path this broker did not see.
+        let live = Set(model.pendingDecisions.values.map(\.id))
+        heldHookPIDs = heldHookPIDs.filter { live.contains($0.key) }
+        updateActivationObserver()
+    }
+
+    /// Observe activations only while a synchronous decision is held.
+    private func updateActivationObserver() {
+        let center = NSWorkspace.shared.notificationCenter
+        if heldHookPIDs.isEmpty {
+            if let token = activationObserver {
+                center.removeObserver(token)
+                activationObserver = nil
+            }
+        } else if activationObserver == nil {
+            activationObserver = center.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.frontmostChanged()
+                }
+            }
+        }
     }
 }

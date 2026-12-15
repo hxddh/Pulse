@@ -184,6 +184,12 @@ package final class PulseSocketServer: @unchecked Sendable {
     private let socketPath: String
     private let queue = DispatchQueue(label: "pulse.socket.server", qos: .userInteractive)
     private let callbackQueue = DispatchQueue(label: "pulse.socket.callbacks", qos: .userInteractive)
+    /// Reads each client's first frame off `queue`: a connected-but-silent
+    /// client must never hold `queue`, which `resolve` / `stop` / `start`
+    /// enter synchronously from the main actor.
+    private let readQueue = DispatchQueue(
+        label: "pulse.socket.read", qos: .userInteractive, attributes: .concurrent
+    )
     private var listenFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
     private var pending: [String: Connection] = [:]
@@ -226,11 +232,15 @@ package final class PulseSocketServer: @unchecked Sendable {
             PulseSocket.disableSigPipe(fd)
             let flags = Darwin.fcntl(fd, F_GETFL, 0)
             if flags >= 0 { _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK) }
+            // The socket file is created 0600 from the start: no window
+            // with the process umask's wider bits before the chmod below.
+            let oldMask = Darwin.umask(0o077)
             let bound = withUnsafePointer(to: &addr) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                     Darwin.bind(fd, $0, len)
                 }
             }
+            _ = Darwin.umask(oldMask)
             guard bound == 0 else {
                 Darwin.close(fd)
                 return
@@ -305,10 +315,18 @@ package final class PulseSocketServer: @unchecked Sendable {
                 break
             }
             PulseSocket.disableSigPipe(clientFD)
-            handleClient(clientFD)
+            readQueue.async { [weak self] in
+                guard let self else {
+                    Darwin.close(clientFD)
+                    return
+                }
+                self.handleClient(clientFD)
+            }
         }
     }
 
+    /// Runs on `readQueue`. Touches no server state but the callbacks; a
+    /// `decide` frame hops onto `queue` to be registered.
     private func handleClient(_ fd: Int32) {
         // Initial frame must arrive promptly (< 1 s) since the client writes it
         // immediately after connect().
@@ -335,10 +353,22 @@ package final class PulseSocketServer: @unchecked Sendable {
                 Darwin.close(fd)
                 return
             }
-            registerPending(fd: fd, request: req)
+            queue.async { [weak self] in
+                guard let self, self.listenFD >= 0 else {
+                    // Stopped meanwhile: never leave the agent waiting.
+                    if var data = try? JSONEncoder().encode(DecisionReply(.pass)) {
+                        data.append(0x0A)
+                        _ = PulseSocket.writeAll(fd, data: data)
+                    }
+                    Darwin.close(fd)
+                    return
+                }
+                self.registerPending(fd: fd, request: req)
+            }
         }
     }
 
+    /// Runs on `queue`, which owns `pending` and `listenFD`.
     private func registerPending(fd: Int32, request: DecisionRequest) {
         // Watch client socket for premature disconnect (EOF — e.g. user
         // answered directly in OpenCode's TUI and the plugin killed pulse-hook).
