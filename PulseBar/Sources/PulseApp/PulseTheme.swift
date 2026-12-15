@@ -43,8 +43,11 @@ enum PulseTheme {
         static var subtle: HierarchicalShapeStyle { .quinary }
         /// The selected row, like a menu's hover.
         static var selected: HierarchicalShapeStyle { .quaternary }
-        /// A waiting card's red tint.
-        static let waitTint: Double = 0.08
+        /// Machine text's well inside a card: a step deeper than the card.
+        static var code: HierarchicalShapeStyle { .quaternary }
+        /// A waiting card's red wash, and the selected one's.
+        static let waitTint: Double = 0.07
+        static let waitTintSelected: Double = 0.13
     }
 
     // MARK: Type — the system's text styles, at the system's sizes

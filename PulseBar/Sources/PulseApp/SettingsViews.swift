@@ -169,7 +169,8 @@ struct SettingsFace: View {
                 set: { onAction(.setGlobalShortcut($0)) }
             ))
             if model.globalShortcut {
-                Picker("", selection: Binding(
+                // A labelled pop-up, as System Settings offers a choice.
+                Picker(t(.settingsShortcutChoice), selection: Binding(
                     get: { model.shortcutChoice },
                     set: { onAction(.setShortcut($0)) }
                 )) {
@@ -177,8 +178,7 @@ struct SettingsFace: View {
                         Text(choice.display).tag(choice)
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                .pickerStyle(.menu)
             }
             if let note = model.shortcutNote {
                 Text(note)
@@ -218,12 +218,17 @@ struct SettingsFace: View {
                     Text(String(format: t(.quietActiveBadge), remaining))
                 }
             } else {
-                LabeledContent(t(.quietNotifications)) {
-                    HStack(spacing: PulseTheme.Space.s) {
-                        Button(t(.quietFor30m)) { onAction(.setQuiet(30)) }
-                        Button(t(.quietFor1h)) { onAction(.setQuiet(60)) }
-                    }
+                // One pop-up rather than a row of buttons: off until chosen.
+                Picker(t(.quietNotifications), selection: Binding(
+                    get: { 0 },
+                    set: { minutes in if minutes > 0 { onAction(.setQuiet(minutes)) } }
+                )) {
+                    Text(t(.quietOff)).tag(0)
+                    Divider()
+                    Text(t(.quietFor30m)).tag(30)
+                    Text(t(.quietFor1h)).tag(60)
                 }
+                .pickerStyle(.menu)
             }
         }
     }
@@ -233,15 +238,17 @@ struct SettingsFace: View {
             HStack(spacing: PulseTheme.Space.s) {
                 Button(t(.installHooks)) { onAction(.installHooks) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.hooksBusy)
-                if model.hooksInstalled {
-                    Button(t(.uninstallHooks)) { onAction(.uninstallHooks) }
-                        .disabled(model.hooksBusy)
-                }
                 Spacer()
                 Button(t(.settingsTestConnection)) { onAction(.testConnection) }
-                    .disabled(model.hooksBusy)
+                if model.hooksInstalled {
+                    // The destructive "all" lives one click away, never
+                    // beside the default button.
+                    moreMenu {
+                        Button(t(.uninstallHooks), role: .destructive) { onAction(.uninstallHooks) }
+                    }
+                }
             }
+            .disabled(model.hooksBusy)
             if let pingLine = model.pingLine {
                 Text(pingLine)
                     .font(PulseTheme.Font.caption)
@@ -252,23 +259,24 @@ struct SettingsFace: View {
                     HStack(spacing: PulseTheme.Space.s) {
                         AgentIconView(id: item.agent)
                         Text(item.agent.displayName)
-                            .font(PulseTheme.Font.bodyEmphasis)
                         Spacer()
                         Text(item.state)
                             .font(PulseTheme.Font.caption)
                             .foregroundStyle(item.tone == .warning ? PulseTheme.warning : .secondary)
+                        // A row shows only the button it needs; removing is
+                        // in its menu, as a list in System Settings does.
                         if item.installed {
                             if item.connection.install.needsUpdate {
                                 Button(t(.updateOne)) { onAction(.installAgent(item.agent)) }
-                                    .disabled(model.hooksBusy)
                             }
-                            Button(t(.removeOne)) { onAction(.uninstallAgent(item.agent)) }
-                                .disabled(model.hooksBusy)
+                            moreMenu {
+                                Button(t(.removeOne), role: .destructive) { onAction(.uninstallAgent(item.agent)) }
+                            }
                         } else {
                             Button(t(.installOne)) { onAction(.installAgent(item.agent)) }
-                                .disabled(model.hooksBusy)
                         }
                     }
+                    .disabled(model.hooksBusy)
                     if let noWaits = item.noWaits {
                         Text(noWaits)
                             .font(PulseTheme.Font.caption)
@@ -312,6 +320,20 @@ struct SettingsFace: View {
                 .font(PulseTheme.Font.caption)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    /// A borderless ellipsis pop-up for a row's secondary actions.
+    private func moreMenu<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        Menu(content: content) {
+            Image(systemName: "ellipsis.circle")
+                .foregroundStyle(.secondary)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(t(.moreActions))
+        .accessibilityLabel(t(.moreActions))
     }
 
     private var aboutSection: some View {

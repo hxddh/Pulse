@@ -2,7 +2,7 @@
 
 macOS 菜单栏编码 Agent 状态灯与原地审批中心：**一眼知道谁在跑、谁在等你；安全短命令原地一键放行或拒绝，长命令与高危操作完整可见。**
 
-**版本：`41.3.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v41.3.0) · macOS 26+（Apple Silicon + Intel 通用）
+**版本：`41.4.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v41.4.0) · macOS 26+（Apple Silicon + Intel 通用）
 
 开着 Claude Code 或 OpenCode 写代码，切去开会或读文档，回来发现它早停在一个权限确认上。Pulse 把这件事收进菜单栏的一枚状态灯和一个 408pt 极简弹出框：
 
