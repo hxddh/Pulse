@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The owner's ~10-minute real-Mac check, before a prerelease is promoted.
+# The owner's ~10-minute real-Mac check; CHANGELOG records whether it ran.
 # Interactive: it checks what it can read, asks you to do what only a person
 # can (a real Claude permission prompt, a real Pi prompt, the answer, a
 # click), watches events.tsv for the lines each step must write, and prints

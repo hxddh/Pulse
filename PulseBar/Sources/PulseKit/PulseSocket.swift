@@ -125,6 +125,26 @@ package enum PulseSocketClient {
         return PulseSocket.writeAll(fd, data: data)
     }
 
+    /// Asks the running app whether the prompt of the hook `pid` is in the
+    /// frontmost application. Nil — unknown — when Pulse is not running or
+    /// does not answer within `timeoutMs`; unknown is never proof.
+    package static func isFront(
+        pid: Int32 = getpid(),
+        socketPath: String = PulseSocket.path(),
+        timeoutMs: Int32 = 250
+    ) -> Bool? {
+        guard let fd = connect(socketPath: socketPath) else { return nil }
+        defer { Darwin.close(fd) }
+        guard var data = try? JSONEncoder().encode(SocketFrame.front(pid: pid)) else { return nil }
+        data.append(0x0A)
+        guard PulseSocket.writeAll(fd, data: data),
+              let line = PulseSocket.readLine(fd, timeoutMs: timeoutMs),
+              let reply = try? JSONDecoder().decode(FrontReply.self, from: line) else {
+            return nil
+        }
+        return reply.front
+    }
+
     /// Sends a `DecisionRequest` to the running Pulse app and waits up to
     /// `request.timeoutSeconds` for the user's explicit verdict.
     /// Returns `.pass` immediately if Pulse is closed, crashes, or times out.
@@ -176,6 +196,9 @@ package final class PulseSocketServer: @unchecked Sendable {
     /// Called on `callbackQueue` when a pending client disconnects or times out before
     /// `resolve(id:verdict:)` was called.
     package var onDecisionCancelled: (@Sendable (String) -> Void)?
+    /// Called on the server queue for a `front` frame; must answer at once
+    /// (no main-actor hop). Unset → unknown.
+    package var onFrontQuery: (@Sendable (Int32) -> Bool?)?
 
     package init(socketPath: String = PulseSocket.path()) {
         self.socketPath = socketPath
@@ -300,6 +323,13 @@ package final class PulseSocketServer: @unchecked Sendable {
             if let handler = onPing {
                 callbackQueue.async { handler() }
             }
+        case .front:
+            let answer = frame.pid.flatMap { pid in onFrontQuery?(pid) }
+            if var data = try? JSONEncoder().encode(FrontReply(front: answer)) {
+                data.append(0x0A)
+                _ = PulseSocket.writeAll(fd, data: data)
+            }
+            Darwin.close(fd)
         case .decide:
             guard let req = frame.request else {
                 Darwin.close(fd)

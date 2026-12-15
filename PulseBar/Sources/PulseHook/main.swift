@@ -38,6 +38,7 @@ enum PulseHookEntry {
         return PulseHookReceiver.run(
             arguments: arguments,
             stdin: stdinText,
+            front: { PulseSocketClient.isFront() },
             decisionSocket: PulseSocket.path()
         )
     }

@@ -82,16 +82,30 @@ package struct DecisionReply: Codable, Equatable, Sendable {
 /// - `ping`: notifies the running app that a new hook event arrived.
 /// - `decide`: holds the connection open until the user clicks Allow/Deny/Pass
 ///   or the request times out / disconnects.
+/// The app's answer to a `front` frame: nil when it could not tell.
+package struct FrontReply: Codable, Equatable, Sendable {
+    package var front: Bool?
+    package init(front: Bool?) { self.front = front }
+}
+
 package struct SocketFrame: Codable, Equatable, Sendable {
     package enum Op: String, Codable, Sendable {
         case ping
         case decide
+        /// Is the prompt of the hook with this pid in front? `pulse-hook`
+        /// links no AppKit, so the running app answers (`FrontReply`).
+        case front
     }
 
     package var op: Op
     package var request: DecisionRequest?
+    package var pid: Int32?
 
     package static let ping = SocketFrame(op: .ping, request: nil)
+
+    package static func front(pid: Int32) -> SocketFrame {
+        SocketFrame(op: .front, request: nil, pid: pid)
+    }
 
     package static func decide(_ request: DecisionRequest) -> SocketFrame {
         SocketFrame(op: .decide, request: request)
@@ -152,14 +166,17 @@ package enum DecisionSafety {
     /// High-risk shell / file patterns that always show a red warning banner
     /// in the popover and are never eligible for one-tap notification approval.
     private static let dangerousPatterns: [String] = [
-        #"(?:^|[\s;|&`(])rm\s+-[a-zA-Z]*[rf][a-zA-Z]*\b"#,
-        #"(?:^|[\s;|&`(])sudo\b"#,
-        #"\bgit\s+push\b[^\n]*(\s--force\b|\s-f\b|\s--force-with-lease\b)"#,
+        // `rm`, `sudo` also by absolute path (`/bin/rm`, `/usr/bin/sudo`).
+        #"(?:^|[\s;|&`(])(?:/\S*/)?rm\s+-[a-zA-Z]*[rf][a-zA-Z]*\b"#,
+        #"(?:^|[\s;|&`(])(?:/\S*/)?(sudo|doas)\b"#,
+        #"\bgit\s+push\b[^\n]*(\s--force\b|\s-f\b|\s--force-with-lease\b|\s\+\S)"#,
+        #"\bfind\b[^\n]*\s-delete\b"#,
+        #"\b(ba|z|da|a)?sh\s+<\(\s*(curl|wget)\b"#,
         #"\bgit\s+reset\s+--hard\b"#,
         #"\bgit\s+clean\s+-[a-zA-Z]*f"#,
         #"(?i)\bdrop\s+(table|database|schema)\b"#,
         #"(?i)\btruncate\s+table\b"#,
-        #"\bchmod\s+(-R\s+)?777\b"#,
+        #"\bchmod\s+(-R\s+)?0?777\b"#,
         #"(?:^|[\s;|&`(])(mkfs|fdisk|diskutil\s+erase|dd\s+if=)"#,
         #">\s*/dev/"#,
         #"\b(curl|wget)\b[^\n]*\|\s*(ba|z|da|a)?sh\b"#,
@@ -189,6 +206,35 @@ package enum DecisionSafety {
         return !trimmed.contains(where: \.isNewline)
     }
 
+    /// The one assessment both hook paths use. Danger is judged on the raw
+    /// text — before redaction and before the 4096-character cut, so a long
+    /// heredoc cannot push `rm -rf` out of view. Banner approval needs the
+    /// whole request to be a shell command shown in full: a Write, an Edit or
+    /// an MCP call shows only its target here, never its content, so it is
+    /// reviewed in the tray. Pure.
+    package static func assess(payload: [String: Any], fallbackAsk: String)
+        -> (fullText: String, dangerous: Bool, canBannerAllow: Bool)
+    {
+        let raw = extractRawText(from: payload)
+        let isCommand = !raw.isEmpty && commandText(in: payload) != nil
+        let candidate = raw.isEmpty ? fallbackAsk : raw
+        let fullText = fullRequestText(payload: payload, fallbackAsk: fallbackAsk)
+        let dangerous = isDangerous(text: candidate)
+        let shownWhole = fullText == candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        let banner = isCommand && shownWhole && canApproveFromBanner(fullText: fullText, dangerous: dangerous)
+        return (fullText, dangerous, banner)
+    }
+
+    private static func commandText(in payload: [String: Any]) -> String? {
+        guard let input = payload["tool_input"] as? [String: Any] else { return nil }
+        for key in ["command", "cmd", "script"] {
+            if let value = input[key] as? String, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return value
+            }
+        }
+        return nil
+    }
+
     /// Extracts the complete, untruncated request body from a vendor hook
     /// payload (redacting credentials while keeping line breaks intact). Pure.
     package static func fullRequestText(payload: [String: Any], fallbackAsk: String) -> String {
@@ -202,12 +248,8 @@ package enum DecisionSafety {
 
     private static func extractRawText(from payload: [String: Any]) -> String {
         // Claude / nested tool_input payloads carry the full command or path.
+        if let command = commandText(in: payload) { return command }
         if let input = payload["tool_input"] as? [String: Any] {
-            for key in ["command", "cmd", "script"] {
-                if let value = input[key] as? String, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return value
-                }
-            }
             for key in ["file_path", "filePath", "path", "url", "pattern", "query"] {
                 if let value = input[key] as? String, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let tool = PulseHookReceiver.string(payload, keys: ["tool_name", "toolName"])

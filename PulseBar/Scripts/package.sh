@@ -95,7 +95,7 @@ if ACTOOL="$(xcrun -f actool 2>/dev/null)" && [[ -n "$ACTOOL" ]]; then
       --compile "$ICON_TMP" \
       --platform macosx \
       --target-device mac \
-      --minimum-deployment-target 14.0 \
+      --minimum-deployment-target 26.0 \
       --app-icon Pulse \
       --output-partial-info-plist "$ICON_TMP/icon.plist" \
       --output-format human-readable-text --notices --warnings --errors \
@@ -185,7 +185,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>PulseNotarized</key><string>${PULSE_NOTARIZED}</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
 ${ICON_NAME_PLIST}
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSMinimumSystemVersion</key><string>26.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -283,7 +283,7 @@ Gatekeeper 的信任策略，不是 Pulse 运行时崩溃。请只对 Pulse 做�
 
 macOS 15 起，按住 Control 点“打开”不再能放行未公证的 App。
 不要关闭“允许从以下位置下载的 App”或全局禁用 Gatekeeper。
-需要 macOS 14 或更高版本；支持 Apple silicon 与 Intel（Universal Binary）。
+需要 macOS 26 或更高版本；支持 Apple silicon 与 Intel（Universal Binary）。
 
 English: this DMG is channel=${DISTRIBUTION_CHANNEL} and not notarized. Drag Pulse to
 Applications and open it once; when macOS blocks it, go to System Settings →

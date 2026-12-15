@@ -83,9 +83,11 @@ switches on an agent or spells a vendor word (`catalog_check`).
   (`ScanQuietTests`). Side effects live in `ScanEngine`, `WaitNotifier`,
   `StatusStore`.
 - **Observe-only hooks, reversibly.** Never a gating event
-  (`gatingEvents`); decision-capable events are installed async. One owner
-  exception: Copilot's synchronous `agentStop` / `postToolUse` print
-  nothing. Owned plugins read the event stream only and never throw or
+  (`gatingEvents`); decision-capable events are installed async. Two owner
+  exceptions: Copilot's synchronous `agentStop` / `postToolUse` print
+  nothing; Claude's `PermissionRequest` is synchronous (a contract's
+  `interactive` event) and is the only hook the launcher lets print — its
+  explicit verdict, or nothing. Owned plugins read the event stream only and never throw or
   block. Every install reverts byte-for-byte; Codex's `config.toml` is never
   read. No environment variable is followed for a vendor's config folder —
   Settings says so when the default is missing.
@@ -93,7 +95,7 @@ switches on an agent or spells a vendor word (`catalog_check`).
 
 ## Code
 
-`PulseBar/` (Swift 6, warnings are errors, macOS 14+):
+`PulseBar/` (Swift 6, warnings are errors, macOS 26+):
 
 | Target | Holds |
 | --- | --- |
@@ -142,16 +144,15 @@ Write the `## x.y.z` CHANGELOG section first, then:
 
 | Trigger | Result |
 | --- | --- |
-| `[release]` in a commit subject on `main` | build, tag, publish |
-| `[release] [prerelease]` | same, as a prerelease |
-| `[promote]` on `main` | the current prerelease becomes Latest (no rebuild) |
+| `[release]` in a commit subject on `main` | build, tag, publish as Latest |
 | `v*.*.*` tag push / `workflow_dispatch` | manual paths |
 
 ## Versioning and language
 
 Major: a breaking change to persisted state, a protocol, or how the code is
-extended. Feature or UI pass: minor. Fix: patch. A release not run on a real
-Mac (`scripts/smoke.sh`) is a prerelease unless the owner decides otherwise,
-and CHANGELOG says so. Every version on `main` is released. Code, comments
+extended. Feature or UI pass: minor. Fix: patch. Every release is a full
+release (an owner decision: no prereleases); CHANGELOG says plainly whether
+it was run on a real Mac (`scripts/smoke.sh`). Every version on `main` is
+released. Code, comments
 and agent docs are English; user copy, CHANGELOG, EXPERIENCE, README, plans
 and reviews are Chinese.

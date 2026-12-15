@@ -1,6 +1,7 @@
 // swift-tools-version: 6.4
-// Xcode 27 / Swift 6.4 (CI and releases build on the `xcode-27` image; the
-// app still deploys to macOS 14). Every target is in the Swift 6 language mode
+// Xcode 27 / Swift 6.4 (CI and releases build on the `xcode-27` image). The
+// app deploys to macOS 26: the tray and Settings are Liquid Glass, with no
+// fallback for older systems. Every target is in the Swift 6 language mode
 // (complete concurrency checking is the language, not a flag); every product
 // target treats every warning as an error through the supported setting
 // rather than `unsafeFlags`.
@@ -12,7 +13,7 @@ let strict: [SwiftSetting] = [
 
 let package = Package(
     name: "PulseBar",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v26)],
     products: [
         // The shipping app. `package.sh` builds PulseBar + pulse-hook.
         .executable(name: "PulseBar", targets: ["PulseBar"]),

@@ -161,7 +161,6 @@ struct SettingsFace: View {
                     Spacer()
                     if note == .needsApproval {
                         Button(t(.openLoginItems)) { onAction(.openLoginItems) }
-                            .controlSize(.small)
                     }
                 }
             }
@@ -191,43 +190,39 @@ struct SettingsFace: View {
 
     private var notificationsSection: some View {
         Section(t(.notificationsSection)) {
-            HStack {
-                switch model.notifications {
-                case .allowed:
-                    Text(t(.notifyAllowed))
-                        .foregroundStyle(.secondary)
-                    Spacer()
+            switch model.notifications {
+            case .allowed:
+                LabeledContent {
                     Button(t(.openNotificationSettings)) { onAction(.openNotificationSettings) }
-                        .controlSize(.small)
-                case .denied:
-                    Text(t(.notifyDenied))
-                        .foregroundStyle(PulseTheme.warning)
-                    Spacer()
+                } label: {
+                    Text(t(.notifyAllowed)).foregroundStyle(.secondary)
+                }
+            case .denied:
+                LabeledContent {
                     Button(t(.openNotificationSettings)) { onAction(.openNotificationSettings) }
-                        .controlSize(.small)
-                case .notAsked:
-                    Text(t(.notifyNotConfigured))
-                        .foregroundStyle(.secondary)
-                    Spacer()
+                } label: {
+                    Text(t(.notifyDenied)).foregroundStyle(PulseTheme.warning)
+                }
+            case .notAsked:
+                LabeledContent {
                     Button(t(.enableNotifications)) { onAction(.enableNotifications) }
                         .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                } label: {
+                    Text(t(.notifyNotConfigured)).foregroundStyle(.secondary)
                 }
             }
-            HStack {
-                if let remaining = model.quietRemaining {
-                    Text(String(format: t(.quietActiveBadge), remaining))
-                        .foregroundStyle(.secondary)
-                    Spacer()
+            if let remaining = model.quietRemaining {
+                LabeledContent {
                     Button(t(.quietResume)) { onAction(.resumeQuiet) }
-                        .controlSize(.small)
-                } else {
-                    Text(t(.quietNotifications))
-                    Spacer()
-                    Button(t(.quietFor30m)) { onAction(.setQuiet(30)) }
-                        .controlSize(.small)
-                    Button(t(.quietFor1h)) { onAction(.setQuiet(60)) }
-                        .controlSize(.small)
+                } label: {
+                    Text(String(format: t(.quietActiveBadge), remaining))
+                }
+            } else {
+                LabeledContent(t(.quietNotifications)) {
+                    HStack(spacing: PulseTheme.Space.s) {
+                        Button(t(.quietFor30m)) { onAction(.setQuiet(30)) }
+                        Button(t(.quietFor1h)) { onAction(.setQuiet(60)) }
+                    }
                 }
             }
         }
@@ -265,15 +260,12 @@ struct SettingsFace: View {
                         if item.installed {
                             if item.connection.install.needsUpdate {
                                 Button(t(.updateOne)) { onAction(.installAgent(item.agent)) }
-                                    .controlSize(.mini)
                                     .disabled(model.hooksBusy)
                             }
                             Button(t(.removeOne)) { onAction(.uninstallAgent(item.agent)) }
-                                .controlSize(.mini)
                                 .disabled(model.hooksBusy)
                         } else {
                             Button(t(.installOne)) { onAction(.installAgent(item.agent)) }
-                                .controlSize(.mini)
                                 .disabled(model.hooksBusy)
                         }
                     }
@@ -310,7 +302,6 @@ struct SettingsFace: View {
                         .foregroundStyle(line.warning ? PulseTheme.warning : .secondary)
                     if line.warning {
                         Button(t(.openAutomationSettings)) { onAction(.openAutomationSettings) }
-                            .controlSize(.mini)
                     }
                 }
             }
@@ -339,9 +330,7 @@ struct SettingsFace: View {
                 }
                 Spacer()
                 Button(t(.copyReport)) { onAction(.copyReport) }
-                    .controlSize(.small)
                 Button(t(.releases)) { onAction(.openReleases) }
-                    .controlSize(.small)
             }
         }
     }
@@ -387,14 +376,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
-        NSApp?.activate(ignoringOtherApps: true)
+        NSApp?.activate()
         DispatchQueue.main.async {
             if !window.isKeyWindow {
                 if NSApp?.activationPolicy() != .regular {
                     NSApp?.setActivationPolicy(.regular)
                 }
                 window.makeKeyAndOrderFront(nil)
-                NSApp?.activate(ignoringOtherApps: true)
+                NSApp?.activate()
             }
         }
     }

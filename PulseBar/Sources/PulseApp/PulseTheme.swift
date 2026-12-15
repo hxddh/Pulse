@@ -23,37 +23,44 @@ enum PulseTheme {
 
     // MARK: Radii
 
+    /// Concentric with the macOS 26 popover: its corner radius less the
+    /// row's inset (`TrayChrome.highlightInset`), so a row's fill follows
+    /// the glass edge instead of fighting it.
     enum Radius {
         /// Inner blocks, fields inside a card.
-        static let inner: CGFloat = 6
+        static let inner: CGFloat = 8
         /// The selected row's fill and every card.
-        static let card: CGFloat = 10
+        static let card: CGFloat = 12
     }
 
-    // MARK: Fills — opacity of `.primary` over the material
+    static var cardShape: RoundedRectangle { RoundedRectangle(cornerRadius: Radius.card, style: .continuous) }
+    static var innerShape: RoundedRectangle { RoundedRectangle(cornerRadius: Radius.inner, style: .continuous) }
+
+    // MARK: Fills — hierarchical, so they stay vibrant over Liquid Glass
 
     enum Fill {
-        static let subtle: Double = 0.04
-        static let selected: Double = 0.10
-        /// A notice's tinted surface.
-        static let waitTint: Double = 0.07
+        /// A block inside a card, a badge.
+        static var subtle: HierarchicalShapeStyle { .quinary }
+        /// The selected row, like a menu's hover.
+        static var selected: HierarchicalShapeStyle { .quaternary }
+        /// A waiting card's red tint.
+        static let waitTint: Double = 0.08
     }
 
-    // MARK: Type — semantic styles, so the platform owns the sizes
+    // MARK: Type — the system's text styles, at the system's sizes
 
     enum Font {
-        /// A section or card heading.
-        static let heading: SwiftUI.Font = .system(.subheadline, design: .rounded).weight(.semibold)
-        /// The line a glance lands on: a row's task, a card's subject.
-        static let hero: SwiftUI.Font = .system(.body, design: .rounded).weight(.semibold)
-        static let heroQuiet: SwiftUI.Font = .system(.body, design: .rounded)
-        /// Sentences and facts.
-        static let body: SwiftUI.Font = .system(.subheadline)
-        static let bodyEmphasis: SwiftUI.Font = .system(.subheadline).weight(.medium)
+        /// The header's counts.
+        static let heading: SwiftUI.Font = .headline
+        /// The line a glance lands on: a waiting card's project.
+        static let hero: SwiftUI.Font = .body.weight(.semibold)
+        /// Sentences and facts: a row, like a menu item.
+        static let body: SwiftUI.Font = .body
+        static let bodyEmphasis: SwiftUI.Font = .body.weight(.medium)
         /// Times, sources, footnotes.
-        static let caption: SwiftUI.Font = .system(.caption)
+        static let caption: SwiftUI.Font = .subheadline
         /// Machine text: commands, paths, an agent's error in its own words.
-        static let code: SwiftUI.Font = .system(.caption, design: .monospaced)
+        static let code: SwiftUI.Font = .system(.callout, design: .monospaced)
     }
 
     // MARK: Motion
@@ -218,20 +225,5 @@ struct PulseMarkView: View {
         }
         img.isTemplate = true
         return img
-    }
-}
-
-// MARK: - Shared chrome
-
-extension View {
-    /// A block inside a card.
-    func pulseInner(padding: CGFloat = PulseTheme.Space.s) -> some View {
-        self
-            .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                Color.primary.opacity(PulseTheme.Fill.subtle),
-                in: RoundedRectangle(cornerRadius: PulseTheme.Radius.inner, style: .continuous)
-            )
     }
 }

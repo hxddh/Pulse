@@ -7,15 +7,11 @@ name: Release
 #   3. push to main with [release] in the message
 #
 # (3) exists because tag pushes need tag-write credentials that a CI/agent
-# session may not have. `[release] [prerelease]` (scripts/release.sh
-# --prerelease) publishes the same DMG and notes as a GitHub *prerelease*,
-# never marked Latest: GitHub's Latest does not show it until the owner
-# promotes it on GitHub after a
-# real-Mac smoke run (untick "pre-release", set as latest), or a push to main
-# with [promote] in the message promotes the current version's prerelease
-# (the `promote` job below) without rebuilding anything. The marker keeps it explicit — no push ever releases by
-# accident — and the job additionally refuses to publish a version that already
-# has a Release, so re-running is harmless.
+# session may not have. Every release is a full release and becomes Latest
+# (an owner decision: there are no prereleases). The marker keeps it
+# explicit — no push ever releases by accident — and the job additionally
+# refuses to publish a version that already has a Release, so re-running is
+# harmless.
 #
 # The marker path is limited to `main`. It was `**` while this workflow lived
 # only on a feature branch, which was the sole way to publish at all; now that
@@ -30,10 +26,6 @@ on:
       version:
         description: "Version to release (e.g. 0.22.0). Defaults to PulseVersion.semver."
         required: false
-      prerelease:
-        description: "Publish as a GitHub prerelease (not Latest)"
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -45,13 +37,11 @@ jobs:
     if: >-
       github.event_name != 'push'
       || startsWith(github.ref, 'refs/tags/')
-      || (contains(github.event.head_commit.message, '[release]')
-          && !contains(github.event.head_commit.message, '[promote]'))
+      || contains(github.event.head_commit.message, '[release]')
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.check.outputs.version }}
       release: ${{ steps.check.outputs.release }}
-      prerelease: ${{ steps.check.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7
 
@@ -62,7 +52,6 @@ jobs:
           # Through env, never interpolated into the script: a commit message
           # is arbitrary text.
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
-          DISPATCH_PRERELEASE: ${{ github.event.inputs.prerelease }}
         run: |
           set -euo pipefail
           CODE="$(sed -n 's/.*static let semver = "\([^"]*\)".*/\1/p' PulseBar/Sources/PulseApp/Models.swift)"
@@ -85,14 +74,6 @@ jobs:
           esac
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-          PRERELEASE=false
-          if [[ "${{ github.event_name }}" == "push" && "$COMMIT_MESSAGE" == *"[prerelease]"* ]]; then
-            PRERELEASE=true
-          elif [[ "${DISPATCH_PRERELEASE:-false}" == "true" ]]; then
-            PRERELEASE=true
-          fi
-          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
-
           # The tag must describe the code it points at.
           if [[ "$CODE" != "$VERSION" ]]; then
             echo "::error::asked to release $VERSION but Models.swift says $CODE"
@@ -109,7 +90,7 @@ jobs:
             exit 0
           fi
 
-          echo "releasing $VERSION (trigger: $REASON, prerelease: $PRERELEASE)"
+          echo "releasing $VERSION (trigger: $REASON)"
           echo "release=true" >> "$GITHUB_OUTPUT"
 
   release:
@@ -245,15 +226,6 @@ jobs:
           DMG_SHA256="$(awk '{print $1}' "zig-out/package/$DMG_NAME.sha256")"
           python3 scripts/render_cask.py "$VERSION" "$DMG_SHA256" "zig-out/package/pulse.rb"
           python3 scripts/changelog_section.py "$VERSION" > /tmp/notes.md
-          if [[ "${{ needs.decide.outputs.prerelease }}" == "true" ]]; then
-            {
-              echo
-              echo "### Prerelease"
-              echo
-              echo "Not yet verified on a real Mac. GitHub **Latest** does not offer this"
-              echo "version until it is promoted."
-            } >> /tmp/notes.md
-          fi
           if [[ "${{ steps.signing.outputs.sign_identity }}" == "-" || -z "${{ steps.signing.outputs.notary_profile }}" ]]; then
             {
               echo
@@ -296,53 +268,13 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Pulse ${{ needs.decide.outputs.version }}
           # Without an Apple Developer ID the DMG is still ad-hoc / unnotarized
-          # (Info.plist stays preview — never stamp stable). A release marked
-          # [prerelease] is published as a GitHub prerelease and never as
-          # Latest; every other release becomes Latest so /releases/latest
-          # tracks the current semver.
-          prerelease: ${{ needs.decide.outputs.prerelease == 'true' }}
-          make_latest: ${{ needs.decide.outputs.prerelease == 'true' && 'false' || 'true' }}
+          # (Info.plist stays preview — never stamp stable). Every release
+          # becomes Latest, so /releases/latest tracks the current semver.
+          prerelease: false
+          make_latest: true
           body_path: /tmp/notes.md
           files: |
             zig-out/package/pulse-${{ needs.decide.outputs.version }}-macos-PulseBar.dmg
             zig-out/package/pulse-${{ needs.decide.outputs.version }}-macos-PulseBar.dmg.sha256
             zig-out/package/pulse.rb
           fail_on_unmatched_files: true
-
-  promote:
-    name: Promote the prerelease to Latest
-    # A push to main carrying [promote]: the version in Models.swift, already
-    # published as a prerelease, becomes an ordinary release and Latest. Same
-    # tag, same DMG — only the flags and the prerelease note change.
-    if: >-
-      github.event_name == 'push'
-      && github.ref == 'refs/heads/main'
-      && contains(github.event.head_commit.message, '[promote]')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Promote
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          VERSION="$(sed -n 's/.*static let semver = "\([^"]*\)".*/\1/p' PulseBar/Sources/PulseApp/Models.swift)"
-          if [[ "$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isPrerelease -q .isPrerelease)" != "true" ]]; then
-            echo "v$VERSION is not a prerelease — nothing to promote"
-            exit 0
-          fi
-          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json body -q .body > /tmp/old.md
-          python3 scripts/changelog_section.py "$VERSION" > /tmp/section.md
-          # The notes are this version's CHANGELOG section as it reads now,
-          # followed by the release's own blocks (Gatekeeper, checksum) —
-          # without the prerelease note.
-          python3 - <<'PY'
-          import re
-          old = open("/tmp/old.md").read()
-          tail = old[m.start():] if (m := re.search(r"\n### (Gatekeeper|Download verification)\n", old)) else ""
-          open("/tmp/body.md", "w").write(open("/tmp/section.md").read().rstrip("\n") + "\n" + tail)
-          PY
-          gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" \
-            --prerelease=false --latest --notes-file /tmp/body.md
-          echo "promoted v$VERSION to Latest"

@@ -211,7 +211,7 @@ final class MainMenuActions: NSObject {
     static let shared = MainMenuActions()
 
     @objc func about(_ sender: Any?) {
-        NSApp?.activate(ignoringOtherApps: true)
+        NSApp?.activate()
         NSApp?.orderFrontStandardAboutPanel(sender)
     }
 

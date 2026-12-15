@@ -161,7 +161,8 @@ function watchDecision(root, requestID, payload, onDecision) {
     child.on("error", () => {
       if (DECIDERS.get(requestID)?.child === child) DECIDERS.delete(requestID)
     })
-    child.on("exit", done)
+    // "close", not "exit": exit can fire before stdout is drained.
+    child.on("close", done)
     child.unref()
     DECIDERS.set(requestID, { root, child })
   } catch {}

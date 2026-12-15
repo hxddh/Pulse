@@ -4,9 +4,6 @@
 #   ./scripts/release.sh 0.23.0            # dry run: bump, run gates, show the diff
 #   ./scripts/release.sh 0.23.0 --commit   # commit carrying the [release] marker
 #   ./scripts/release.sh 0.23.0 --tag      # commit + local annotated tag
-#   ./scripts/release.sh 0.23.0 --commit --prerelease
-#                                          # marker `[release] [prerelease]`:
-#                                          # a GitHub prerelease, not Latest
 #
 # Then `git push` (or `git push --tags` for --tag). Either lands in
 # .github/workflows/release.yml, which builds the DMG on macOS and publishes the
@@ -14,11 +11,7 @@
 #
 # --commit is the default path: CI creates the tag with its own contents:write
 # token, so publishing does not need tag-write rights on your account.
-#
-# --prerelease (with --commit) publishes the version as a GitHub prerelease:
-# GitHub Latest does not show it until the owner
-# promotes it on GitHub after a real-Mac smoke run. A tag push is always a
-# full release.
+# Every release is a full release and becomes Latest.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,7 +19,6 @@ cd "$ROOT"
 
 VERSION="${1:-}"
 MODE=""
-PRERELEASE=""
 if [[ $# -gt 0 ]]; then shift; fi
 for arg in "$@"; do
   case "$arg" in
@@ -37,20 +29,15 @@ for arg in "$@"; do
       fi
       MODE="$arg"
       ;;
-    --prerelease) PRERELEASE=" [prerelease]" ;;
     *)
-      echo "error: unknown option '$arg' (expected --commit, --tag or --prerelease)" >&2
+      echo "error: unknown option '$arg' (expected --commit or --tag)" >&2
       exit 2
       ;;
   esac
 done
 
 if [[ -z "$VERSION" ]]; then
-  echo "usage: $0 <MAJOR.MINOR.PATCH> [--commit|--tag] [--prerelease]" >&2
-  exit 2
-fi
-if [[ -n "$PRERELEASE" && "$MODE" == "--tag" ]]; then
-  echo "error: --prerelease rides on the commit marker; use --commit --prerelease" >&2
+  echo "usage: $0 <MAJOR.MINOR.PATCH> [--commit|--tag]" >&2
   exit 2
 fi
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -105,13 +92,12 @@ if [[ -z "$MODE" ]]; then
   echo "--- dry run: nothing committed ---"
   git --no-pager diff --stat
   echo
-  echo "next: $0 $VERSION --commit${PRERELEASE:+ --prerelease}"
+  echo "next: $0 $VERSION --commit"
   exit 0
 fi
 
-# `[release]` in the subject is what .github/workflows/release.yml watches for;
-# `[prerelease]` beside it publishes a GitHub prerelease.
-SUBJECT="Release $VERSION [release]$PRERELEASE"
+# `[release]` in the subject is what .github/workflows/release.yml watches for.
+SUBJECT="Release $VERSION [release]"
 git add -A
 if git diff --cached --quiet; then
   echo "nothing to commit — the version is already recorded at HEAD"
