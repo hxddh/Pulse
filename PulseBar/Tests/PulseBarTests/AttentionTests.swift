@@ -2000,6 +2000,7 @@ final class HooksInstallerTests: XCTestCase {
             Connection(agent: .claude, install: .complete, lastHeard: Connection.Heard(event: "Stop", ms: now - 12 * 60_000)),
             Connection(agent: .codex, install: .partial(found: 4, of: 6)),
             Connection(agent: .cursor, install: .complete),
+            Connection(agent: .antigravity, install: .notInstalled),
             Connection(agent: .copilot, install: .notInstalled),
             Connection(agent: .opencode, install: .notInstalled),
             Connection(agent: .pi, install: .notInstalled),
@@ -2029,7 +2030,7 @@ final class HooksInstallerTests: XCTestCase {
         )
         XCTAssertTrue(model.hooksNeedUpdate, "a partial install is said once, under Install all")
         let absent = SettingsModel.absentAgents(connections: connections, present: present)
-        XCTAssertEqual(absent, [.opencode, .pi], "in roster order")
+        XCTAssertEqual(absent, [.antigravity, .opencode, .pi], "in roster order")
         let line = SettingsModel.absentLine(absent, lang: .en)
         XCTAssertNotNil(line)
         for agent in absent { XCTAssertTrue(line?.contains(agent.displayName) == true, agent.rawValue) }
