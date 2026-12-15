@@ -319,6 +319,7 @@ package enum L10n {
         case filterPlaceholder
         case filterNoMatches
         case quietNotifications
+        case quietOff
         case quietFor30m
         case quietFor1h
         case quietActiveBadge
@@ -605,6 +606,7 @@ extension L10n.Key {
         case .filterPlaceholder: return ("Filter by project, branch, agent…", "按项目、分支或 Agent 筛选…")
         case .filterNoMatches: return ("No matching sessions", "没有匹配的会话")
         case .quietNotifications: return ("Quiet notifications", "静音通知")
+        case .quietOff: return ("Off", "关闭")
         case .quietFor30m: return ("For 30 minutes", "30 分钟")
         case .quietFor1h: return ("For 1 hour", "1 小时")
         case .quietActiveBadge: return ("Quiet · %@", "已静音 · %@")

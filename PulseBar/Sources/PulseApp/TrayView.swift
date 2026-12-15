@@ -181,16 +181,21 @@ struct TrayHeaderFace: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             } else {
-                HStack(spacing: 6) {
-                    ForEach(Array(model.counts.enumerated()), id: \.offset) { index, item in
-                        if index > 0 {
-                            Text("·")
+                // Each state as its lamp, its count, its word: the lamp
+                // carries the colour, the words stay in the system's text
+                // colours (a menu, not a scoreboard).
+                HStack(spacing: PulseTheme.Space.m) {
+                    ForEach(Array(model.counts.enumerated()), id: \.offset) { _, item in
+                        HStack(spacing: 5) {
+                            LampShapeView(lamp: item.tone, size: TrayChrome.lampSize + 1)
+                            Text("\(item.count)")
+                                .font(PulseTheme.Font.heading.monospacedDigit())
+                                .foregroundStyle(item.tone == .done ? .secondary : .primary)
+                            Text(item.label)
                                 .font(PulseTheme.Font.caption)
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                         }
-                        Text("\(item.count) \(item.label)")
-                            .font(PulseTheme.Font.heading)
-                            .foregroundStyle(item.tone == .done ? Color.secondary : item.tone.color)
+                        .accessibilityElement(children: .combine)
                     }
                 }
                 .lineLimit(1)
@@ -322,17 +327,10 @@ struct TrayRowFace: View {
             }
 
             if decision.dangerous {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11))
-                    Text(t(.decisionDangerHint))
-                        .font(PulseTheme.Font.caption.weight(.medium))
-                }
-                .foregroundStyle(Lamp.waiting.color)
-                .padding(.horizontal, PulseTheme.Space.s)
-                .padding(.vertical, 5)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Lamp.waiting.color.opacity(0.12), in: PulseTheme.innerShape)
+                Label(t(.decisionDangerHint), systemImage: "exclamationmark.triangle.fill")
+                    .font(PulseTheme.Font.caption.weight(.medium))
+                    .foregroundStyle(Lamp.waiting.color)
+                    .labelStyle(.titleAndIcon)
             }
 
             // Full, untruncated command/question text (scrollable if long).
@@ -346,8 +344,9 @@ struct TrayRowFace: View {
             }
             .frame(maxHeight: 150)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(PulseTheme.Space.s)
-            .background(PulseTheme.Fill.subtle, in: PulseTheme.innerShape)
+            .padding(.horizontal, PulseTheme.Space.s)
+            .padding(.vertical, 6)
+            .background(PulseTheme.Fill.code, in: PulseTheme.innerShape)
 
             actionRow(decision)
 
@@ -359,12 +358,12 @@ struct TrayRowFace: View {
         }
         .padding(PulseTheme.Space.m)
         .background {
+            // One faint red wash says "this one waits"; the selected card
+            // deepens like a menu's hover. Only a dangerous command earns
+            // an outline.
             PulseTheme.cardShape
-                .fill(Lamp.waiting.color.opacity(selected ? 0.12 : PulseTheme.Fill.waitTint))
-                .strokeBorder(
-                    Lamp.waiting.color.opacity(decision.dangerous ? 0.5 : (selected ? 0.3 : 0.15)),
-                    lineWidth: 1
-                )
+                .fill(Lamp.waiting.color.opacity(selected ? PulseTheme.Fill.waitTintSelected : PulseTheme.Fill.waitTint))
+                .strokeBorder(Lamp.waiting.color.opacity(decision.dangerous ? 0.45 : 0), lineWidth: 1)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(model.accessibilityLabel)
@@ -410,6 +409,7 @@ struct TrayRowFace: View {
                 Spacer(minLength: 4)
                 Button { onAction(.copyAsk) } label: {
                     Image(systemName: "doc.on.doc")
+                        .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.borderless)
                 .help(t(.copyAsk))
@@ -419,13 +419,19 @@ struct TrayRowFace: View {
         .controlSize(.small)
     }
 
-    /// A button title with its key, the key dimmed as in a menu.
+    /// A button title with its key, the key dimmed as in a menu — shown
+    /// only on the selected card, the one the keyboard answers.
+    @ViewBuilder
     private func keyed(_ title: String, _ key: String) -> some View {
-        HStack(spacing: 4) {
+        if selected {
+            HStack(spacing: 4) {
+                Text(title)
+                Text(key)
+                    .font(PulseTheme.Font.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } else {
             Text(title)
-            Text(key)
-                .font(PulseTheme.Font.caption)
-                .opacity(0.6)
         }
     }
 
@@ -433,50 +439,54 @@ struct TrayRowFace: View {
         Button {
             if model.canFocus { onAction(.focusTerminal) }
         } label: {
-            VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: PulseTheme.Space.s) {
+                // Lamp and icon sit on the title's line; the lines under it
+                // align with the title itself.
                 HStack(spacing: PulseTheme.Space.s) {
                     LampShapeView(lamp: model.lamp, size: TrayChrome.lampSize)
                     AgentIconView(id: model.agent)
-                    Text(model.project)
-                        .font((model.lamp == .running || model.lamp == .stalled) ? PulseTheme.Font.bodyEmphasis : PulseTheme.Font.body)
-                        .foregroundStyle(model.isRecent || model.isProcessOnly ? .secondary : .primary)
-                        .lineLimit(1)
-                    if let branch = model.branch {
-                        Text(branch)
-                            .font(PulseTheme.Font.caption)
-                            .foregroundStyle(.secondary)
+                }
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(model.project)
+                            .font((model.lamp == .running || model.lamp == .stalled) ? PulseTheme.Font.bodyEmphasis : PulseTheme.Font.body)
+                            .foregroundStyle(model.isRecent || model.isProcessOnly ? .secondary : .primary)
                             .lineLimit(1)
+                            .layoutPriority(1)
+                        if let branch = model.branch {
+                            Text(branch)
+                                .font(PulseTheme.Font.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        if model.headline != model.project, model.headline != model.agent.displayName {
+                            Text(model.headline)
+                                .font(PulseTheme.Font.body)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer(minLength: 4)
+                        if !model.ageText.isEmpty {
+                            Text(model.ageText)
+                                .font(PulseTheme.Font.caption.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                                .layoutPriority(1)
+                        }
                     }
-                    if model.headline != model.project, model.headline != model.agent.displayName {
-                        Text("·")
+                    if let subtitle = model.subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
                             .font(PulseTheme.Font.caption)
-                            .foregroundStyle(.tertiary)
-                        Text(model.headline)
-                            .font(PulseTheme.Font.body)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(model.subtitleIsError ? PulseTheme.warning : .secondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
-                    Spacer(minLength: 4)
-                    if !model.ageText.isEmpty {
-                        Text(model.ageText)
-                            .font(PulseTheme.Font.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                    if let notice = model.actionNotice {
+                        Text(notice.text)
+                            .font(PulseTheme.Font.caption)
+                            .foregroundStyle(PulseTheme.warning)
                     }
-                }
-                if let subtitle = model.subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(PulseTheme.Font.caption)
-                        .foregroundStyle(model.subtitleIsError ? PulseTheme.warning : .secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.leading, TrayChrome.lampSize + 16 + PulseTheme.Space.s * 2)
-                }
-                if let notice = model.actionNotice {
-                    Text(notice.text)
-                        .font(PulseTheme.Font.caption)
-                        .foregroundStyle(PulseTheme.warning)
-                        .padding(.leading, TrayChrome.lampSize + 16 + PulseTheme.Space.s * 2)
                 }
             }
             .padding(.horizontal, PulseTheme.Space.s)
