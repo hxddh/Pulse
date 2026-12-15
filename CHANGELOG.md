@@ -2,6 +2,41 @@
 
 All notable changes to Pulse are documented here.
 
+## 41.3.0 — Chorus（合唱）
+
+逐个严肃评估了主流编码 Agent：标准是有官方文档写明的 hook、能只听不拦，并且「需要你」来自厂商自己的阻塞事件。这次新增两个都会变红的 Agent：**Qwen Code** 和 **Factory Droid**，名单变成九个。**事件日志仍是 v10，设置文件不变**，所以是 minor。
+
+### 新增 Qwen Code
+
+- 装到 `~/.qwen/settings.json` 的 `hooks`，形状和 Claude Code 一样；每一条都在后台运行（`async`），Qwen 不会读到 Pulse 的任何决定。
+- **会变红**：权限对话框弹出时的 `PermissionRequest`，以及同时发出的 `permission_prompt` 通知。之后同一工具跑完，红灯就熄灭。回答永远在 Qwen 自己的对话框里，Pulse 只是告诉你它在等。
+- 每一步的工具和命令都看得到，失败的步骤带上错误的第一行；你中断工具时记为「已停止」；API 错误或死循环结束的回合记为失败；子 Agent 的开始和结束不会动你那一行。
+- `qwen -p` 运行时没人能看到对话框，不会变红；`disableAllHooks` 打开时，设置里会写明。
+- 能改变 Qwen 行为的事件一律不装：`PreToolUse`、`MessageDisplay`、`UserPromptExpansion`、`PostToolBatch`、`PreCompact` 和待办事件。
+
+### 新增 Factory Droid
+
+- 装到 `~/.factory/settings.json` 的 `hooks`，文件里你自己的 `hooksDisabled` 等内容原样保留。
+- **会变红**：执行工具前请你批准时的 `permission_prompt` 通知，以及要你填写结构化输入时的 `elicitation_dialog` 通知；工具跑完、你发出新提示或回合结束时红灯熄灭。
+- **owner 认可的第四个例外**：Droid 没有后台 hook，每个都是同步的、本可以返回决定。Pulse 的启动器把它的输出全部丢弃、一律退出 0，所以不会替你做任何决定，也不会往模型里塞任何文字。能拦工具的 `PreToolUse` 和能拦压缩的 `PreCompact` 不装。
+- Task 子 Agent 在 Droid 里是独立会话，在 Pulse 里也是单独一行，永远不会改变你那一行的状态。`droid exec` 一次性运行时不会变红。
+
+### 评估了但这次没有加
+
+- **Gemini CLI**：官方文档写明它已在 2026-06-18 由 Antigravity CLI 取代，Antigravity 已经支持。
+- **Windsurf**：已并入 Devin Local，hook 文档还在迁移。
+- **Kiro CLI**：配置格式正在 2.x 和 3.x 之间迁移。
+- **Cline**：hook 要在它的面板里手动启用，而且它是编辑器插件，Pulse 认不出它的进程。
+- **Amp**：没有官方 hook 文档。
+- **Kimi Code CLI**：事件表和等待事件都还没核实。
+
+### 已知限制
+
+- Droid 的 `~/.factory/hooks.json`（它的 `/hooks` 菜单保存在这里）里定义的事件会替换 `settings.json` 里的同名事件，Pulse 的那一条就不会运行，设置里会显示「已安装——还没有听到事件」。
+- 一个已获批准但执行失败的 Droid 工具不会触发 `PostToolUse`，红灯要等回合结束或你发出下一句话才熄灭。
+- Qwen Code 与 Droid 的格式来自各自的官方文档（2026-12-15 核对），没有录过真机负载；未核实的字段写在 `docs/vendor-formats.json` 的 `unverified` 里。
+- **由 owner 决定直接正式发布**：没有在真机上跑过 `scripts/smoke.sh`；分发包仍是 ad-hoc 签名、未公证的 `preview` 构建。
+
 ## 41.2.0 — Gravity（引力）
 
 第七个 Agent：**Google Antigravity**（App、`agy` CLI、IDE 共用一份 hook 配置），并把 41.1.0 写明的两条已知限制修掉。**事件日志仍是 v10，设置文件不变**，安装器多了一种「只占共享文件里一个具名成员」的写法，所以是 minor。

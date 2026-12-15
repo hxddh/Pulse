@@ -343,6 +343,105 @@
           "Stop"
         ]
       }
+    },
+    "qwen": {
+      "hooks": {
+        "source": "docs",
+        "urls": [
+          "https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/hooks.md"
+        ],
+        "checked": "2026-12-15",
+        "note": "Claude's nested shape under the `hooks` key of ~/.qwen/settings.json; timeout in seconds. Every Pulse entry runs `async: true` (\"Whether to run asynchronously in background\"): a background hook returns no decision, so PermissionRequest is heard only and Qwen's own dialog answers it. Off switch: top-level disableAllHooks (read only). Never installed: PreToolUse, MessageDisplay, UserPromptExpansion, PostToolBatch, PreCompact, TodoCreated / TodoCompleted (each can change what Qwen does), InstructionsLoaded, FileChanged, SessionDelete. Blocks: PermissionRequest (permission; an ask_user tool is a question) and Notification permission_prompt (permission, its message); idle_prompt is idle; auth_success says nothing. PostToolUse / PostToolUseFailure are the steps (is_interrupt is stopped; error's first line is meta err); StopFailure is a failed turn (error_details, else error); PermissionDenied is a status naming its tool; SubagentStart / SubagentStop are the subagent's own (agent_id, agent_type); PostCompact auto is a status, manual says nothing. tool_response, compact_summary, last_assistant_message on Stop and the transcript are never read.",
+        "events": [
+          "SessionStart",
+          "SessionEnd",
+          "UserPromptSubmit",
+          "PostToolUse",
+          "PostToolUseFailure",
+          "PermissionRequest",
+          "Notification",
+          "Stop",
+          "StopFailure",
+          "PermissionDenied",
+          "SubagentStart",
+          "SubagentStop",
+          "PostCompact"
+        ],
+        "tests": [
+          "AttentionTests.swift",
+          "SessionTests.swift"
+        ],
+        "unverified": [
+          "per-event payload fields beyond the events table (read from the docs' sections, not a recorded run): tool_use_id, duration_ms, is_interrupt, error_details, agent_id",
+          "tool names beyond the documented write_file / run_shell_command matchers (the category table also maps Claude-style names)",
+          "the MCP tool spelling mcp__<server>__<tool>",
+          "the process rule: the npm package @qwen-code/qwen-code and the `qwen` executable; `serve` and the ACP flags as services"
+        ],
+        "known": [
+          "PreToolUse",
+          "PostToolUse",
+          "PostToolUseFailure",
+          "PostToolBatch",
+          "UserPromptSubmit",
+          "UserPromptExpansion",
+          "SessionStart",
+          "SessionEnd",
+          "SessionDelete",
+          "MessageDisplay",
+          "Stop",
+          "StopFailure",
+          "SubagentStart",
+          "SubagentStop",
+          "PreCompact",
+          "PostCompact",
+          "Notification",
+          "PermissionRequest",
+          "PermissionDenied",
+          "TodoCreated",
+          "TodoCompleted",
+          "InstructionsLoaded",
+          "FileChanged"
+        ]
+      }
+    },
+    "droid": {
+      "hooks": {
+        "source": "docs",
+        "urls": [
+          "https://docs.factory.ai/reference/hooks-reference"
+        ],
+        "checked": "2026-12-15",
+        "note": "Claude's nested shape under the `hooks` key of ~/.factory/settings.json; timeout in whole seconds. Droid has no background hooks: every one runs synchronously, and PostToolUse, UserPromptSubmit, Stop and SubagentStop can return a decision on exit 0 — an owner-approved exception: the launcher discards this hook's stdout and exits 0, so nothing Pulse prints decides or reaches the model (plain stdout would be context on UserPromptSubmit / SessionStart). PreToolUse and PreCompact are never installed. An event defined in ~/.factory/hooks.json (where Droid's /hooks menu saves) replaces the same event of settings.json in that folder: Pulse's entry for it then never runs. Off switches (read only): hooksDisabled at the top of hooks.json or inside settings.json's hooks. Blocks: Notification permission_prompt (permission) and elicitation_dialog (question), each with its message; idle_prompt is idle. PostToolUse is the step (only a call that returned a result fires it; an MCP tool is <server>___<tool>). A Task subagent runs in a session of its own: SessionStart names calling_session_id, its turn ends with SubagentStop in place of Stop — its own row, never the person's. tool_response, the transcript and SessionEnd's counts are never read.",
+        "events": [
+          "SessionStart",
+          "SessionEnd",
+          "UserPromptSubmit",
+          "PostToolUse",
+          "Notification",
+          "Stop",
+          "SubagentStop"
+        ],
+        "tests": [
+          "AttentionTests.swift",
+          "SessionTests.swift"
+        ],
+        "unverified": [
+          "the process rule: the installer's ~/.local/bin/droid and `droid exec` as a one-shot run nobody can be asked in",
+          "Notification message wording for permission_prompt and elicitation_dialog",
+          "tool names beyond the documented Execute, Read, Edit, Create, ApplyPatch, LS, Glob, Grep, Task, FetchUrl, WebSearch"
+        ],
+        "known": [
+          "PreToolUse",
+          "PostToolUse",
+          "UserPromptSubmit",
+          "Notification",
+          "Stop",
+          "SubagentStop",
+          "PreCompact",
+          "SessionStart",
+          "SessionEnd"
+        ]
+      }
     }
   }
 }

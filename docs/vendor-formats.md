@@ -17,14 +17,14 @@ event without one. They are reconstructed from the pinned source, not
 captured from a live run: a field no primary source confirms is listed under
 the agent's `unverified` in `vendor-formats.json` (today: Cursor's payload
 fields, the Cursor / VS Code shapes that run Claude's hooks, and the
-Antigravity payloads, built from the examples in its hooks page). Beside each
+Antigravity, Qwen Code and Droid payloads, built from their hooks pages). Beside each
 kind, `expected.json`'s `fields` pins some of the columns a fixture's line is
 written with (`tool`, `cat`, `err`, `took`, `meta`, `sub`, `message`). `RecordedPayloadTests` reads them in process and `scripts/e2e.sh`
 through the packaged app ([`architecture.md`](architecture.md), "Proof").
 
 Each agent is one adapter file in `PulseBar/Sources/PulseKit/Agents/`
 (`Claude.swift`, `Codex.swift`, `Cursor.swift`, `Pi.swift`, `Copilot.swift`,
-`OpenCode.swift`, `Antigravity.swift`): its identity, process rule, where its hook goes and in
+`OpenCode.swift`, `Antigravity.swift`, `Qwen.swift`, `Droid.swift`): its identity, process rule, where its hook goes and in
 which format, every installed event with the action it means, whether it
 can report a wait, and a `read` for the events whose meaning is in the
 payload. The tables below are those files in prose.
@@ -53,7 +53,12 @@ payload. The tables below are those files in prose.
   on exit 0 (`PreInvocation` `terminate`, `Stop` `continue`, `PostToolUse`
   `overwriteResult`); the launcher sends the hook's stdout to `/dev/null`
   and it exits 0, so it never decides. Its `PreToolUse` (a tool gate) and
-  `PostInvocation` are never installed. An event whose hook takes the vendor's place —
+  `PostInvocation` are never installed. A third, the same decision: Droid
+  has no background hooks — every one is synchronous, and `PostToolUse`,
+  `UserPromptSubmit`, `Stop` and `SubagentStop` can decide on exit 0; the
+  launcher discards its stdout and it exits 0. Its `PreToolUse` and
+  `PreCompact` are never installed. Qwen Code's entries are `async: true`,
+  like Claude's: its `PermissionRequest` is heard, never answered. An event whose hook takes the vendor's place —
   `PreToolUse` gates a tool, `Elicitation` can answer an MCP form for the
   person, `WorktreeCreate` makes the worktree, `MessageDisplay` holds every
   streamed batch and replaces what is shown — is never installed, async or
@@ -90,6 +95,10 @@ payload. The tables below are those files in prose.
   Copilot (`COPILOT_HOME`: hooks then load from `$COPILOT_HOME/hooks/`).
   Antigravity's folder is `~/.gemini`, which Gemini CLI (not supported) uses
   too: its presence alone installs `~/.gemini/config/hooks.json`.
+  Droid reads `~/.factory/hooks.json` (where its `/hooks` menu saves)
+  before `settings.json`: an event defined there replaces the same event
+  of `settings.json`, and Pulse's entry for it then never runs — Settings
+  says "installed, nothing heard yet".
   Copilot's session sandbox runs user hooks inside it with the agent's own
   access: Pulse's folder (`~/Library/Application Support/Pulse`) must be
   granted in `sandbox.userPolicy` (`~/.copilot/settings.json`), or the hook
@@ -130,6 +139,8 @@ other byte kept, a file Pulse created deleted again).
 | Cursor | `~/.cursor/hooks.json` | `versioned` | **no** — it has no observe-only wait event |
 | Pi | `~/.pi/agent/extensions/pulse.js` (Pulse's own file; `PI_CODING_AGENT_DIR` is not followed) | `module`: an extension | yes — `ui_prompt_start` / `ui_prompt_end` (not its `/login` wait or its missing-cwd confirm) |
 | Antigravity (App, `agy` CLI, IDE) | member `pulse` of `~/.gemini/config/hooks.json` (shared by every hook; the rest is never touched) | `namedEntry`: `SessionStart` / `PreInvocation` / `Stop` a flat handler list, `PostToolUse` under `matcher` `*`; `timeout` in seconds; every hook synchronous (the owner exception above) | **no** — it has no notification, permission or waiting event |
+| Qwen Code | `hooks` in `~/.qwen/settings.json` | `nested`, every entry `async: true`; `Notification` with `matcher` `permission_prompt\|idle_prompt` | yes — `PermissionRequest`, `Notification` `permission_prompt` (not from `qwen -p`) |
+| Droid (Factory) | `hooks` in `~/.factory/settings.json` | `nested`, no `async` (Droid has none: the owner exception above); `Notification` with `matcher` `permission_prompt\|idle_prompt\|elicitation_dialog` | yes — `Notification` `permission_prompt` / `elicitation_dialog` (not from `droid exec`) |
 
 ## What each event becomes
 
@@ -168,7 +179,10 @@ or whose `hook_event_name` is not the installed event is an `ignored` line,
 `agent_id`, Copilot's `agentId`, the OpenCode plugin's steps of a child
 session `subagent_id` (`AgentSpec.subagentKeys`): the line's `sub`
 column; Antigravity's subagent conversation is its own `conversationId`
-when it differs from `rootConversationId` (the session). A subagent's line never answers the main agent's block (or another
+when it differs from `rootConversationId` (the session); Qwen Code's
+subagent events carry `agent_id`. A Droid Task subagent runs in a session
+of its own (`calling_session_id` names its caller): its own row, never the
+person's. A subagent's line never answers the main agent's block (or another
 subagent's), never revives an ended turn, and its prompt is not the person's
 (`attention-protocol.md`, reader rules). OpenCode's plugin folds a child
 session's asks (and their answers) into the root session, sends its steps
@@ -260,6 +274,20 @@ events carry: its status line is marked with the name.
 | | `PreInvocation` (before each model call) | `tool` with no tool name: work going on — it makes a done conversation read running again (no prompt event exists; `lastUserInput` is never read) |
 | | `PostToolUse` (*payload*; `matcher` `*`) | `tool` (tool = `toolCall.name`; message = `CommandLine` for `run_command`, `Path` relative to its workspace for `read_file` / `write_file` / `edit_file`, `query` for `search_web`, `ServerName · ToolName` for `call_mcp_tool`; `err` = 1 and `meta` `err` = the first line of a non-empty `error`; `cat` from the tool's name, an `mcp_` tool `mcp`; `result` is never read) |
 | | `Stop` (*payload*: `terminationReason`) | `turn`; `USER_CANCELED` → `stopped`; `ERROR` or a non-empty `error` → `failed` (message = `error`) |
+| **Qwen Code** (`hooks` in `~/.qwen/settings.json`; session = `session_id`; `sub` = `agent_id`) | `SessionStart` / `SessionEnd` | `start` (`meta` `src` = `source`) / `end` (`meta` `why` = `reason`) |
+| | `UserPromptSubmit` | `working` (message = `prompt`) |
+| | `PostToolUse` / `PostToolUseFailure` (*payload*) | `tool` (tool = `tool_name`, message = its target, `took` = `duration_ms`; a failure: `err` = 1, `meta` `err` = the first line of `error`; `is_interrupt: true` → `stopped`; `tool_response` is never read) |
+| | `PermissionRequest` (*payload*; heard only — async) | `permission` (ask = the tool call); an `ask_user…` tool → `question`; from `qwen -p` → `ignored` |
+| | `Notification` (*payload*) | `permission_prompt` → `permission` (ask = `message`); `idle_prompt` → `idle`; anything else → `ignored` |
+| | `Stop` / `StopFailure` | `turn` / `failed` (message = `error_details`, else `error`) |
+| | `PermissionDenied` (*payload*) | `status` ("auto mode denied <tool>") |
+| | `SubagentStart` / `SubagentStop` (*payload*) | `start` / `turn` of the subagent (`sub` = `agent_id`, `meta` `type` = `agent_type`) |
+| | `PostCompact` (*payload*) | `auto` → `status` ("compacted"); `manual` → `ignored` (`compact_summary` is never read) |
+| **Droid** (`hooks` in `~/.factory/settings.json`; session = `session_id` — a Task subagent's is its own) | `SessionStart` / `SessionEnd` | `start` / `end` |
+| | `UserPromptSubmit` | `working` (message = `prompt`) |
+| | `PostToolUse` (*payload*) | `tool` (tool = `tool_name`, message = its target; an MCP tool `<server>___<tool>` → `server · tool`, `cat` = `mcp`; `tool_response` is never read) |
+| | `Notification` (*payload*) | `permission_prompt` → `permission`, `elicitation_dialog` → `question` (ask = `message`); `idle_prompt` → `idle` |
+| | `Stop` / `SubagentStop` | `turn` (a subagent's on its own session) |
 | | `PreToolUse` / `PostInvocation` | never installed (a tool gate; a turn's continue / terminate) |
 
 **What Claude says without a prompt.** Claude runs `PermissionRequest`

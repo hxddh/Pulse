@@ -162,6 +162,70 @@ struct SessionBookTests {
         #expect(run.states == ["idle", "working", "working", "turn", "ended"])
     }
 
+    /// Qwen Code says it waits the way Claude does: PermissionRequest when
+    /// its dialog is shown (and Notification `permission_prompt` with it), a
+    /// tool that ran after it answers it. Its hooks run in the background,
+    /// so Pulse is never the one that answers. A subagent's stop moves
+    /// nothing; StopFailure is a failed turn; an interrupted tool is stopped.
+    @Test func qwen() throws {
+        let run = play(.qwen, [
+            ("SessionStart", ["source": "startup"]),
+            ("UserPromptSubmit", ["prompt": "Fix the login test"]),
+            ("PostToolUse", ["tool_name": "read_file", "tool_input": ["file_path": "src/login.ts"]]),
+            ("PermissionRequest", ["tool_name": "run_shell_command", "tool_input": ["command": "npm test"]]),
+            ("Notification", ["notification_type": "permission_prompt", "message": "Qwen Code needs your permission"]),
+            ("PostToolUseFailure", ["tool_name": "run_shell_command", "error": "exit 1"]),
+            ("SubagentStart", ["agent_id": "sub-1", "agent_type": "Explorer"]),
+            ("SubagentStop", ["agent_id": "sub-1", "agent_type": "Explorer"]),
+            ("Stop", [:]),
+            ("Notification", ["notification_type": "idle_prompt"]),
+            ("UserPromptSubmit", ["prompt": "Again"]),
+            ("StopFailure", ["error": "rate_limit", "error_details": "Rate limit exceeded"]),
+            ("UserPromptSubmit", ["prompt": "Once more"]),
+            ("PostToolUseFailure", ["tool_name": "run_shell_command", "is_interrupt": true]),
+            ("SessionEnd", ["reason": "prompt_input_exit"]),
+        ])
+        #expect(run.states == [
+            "idle", "working", "working", "blocked:permission", "blocked:permission", "working",
+            "working", "working", "turn", "turn", "working", "turn", "working", "idle", "ended",
+        ])
+        #expect(AgentID.qwen.waitingSource == .hooks)
+        #expect(AgentID.qwen.reportsToolActivity, "its steps")
+        #expect(!AgentID.qwen.silenceCanStall, "no tool start: its silence is never a stall")
+        var book = SessionBook()
+        for line in HookFeed.write(.qwen, "PermissionRequest", ["tool_name": "run_shell_command", "tool_input": ["command": "rm -rf dist"]], at: t0).lines {
+            book.apply(line, nowMs: t0)
+        }
+        guard case .blocked(let block) = book.sessions[SessionKey(.qwen, "s1")]?.state else {
+            Issue.record("not blocked")
+            return
+        }
+        #expect(block.ask == "run_shell_command: rm -rf dist")
+    }
+
+    /// Droid says it waits through Notification: `permission_prompt` before
+    /// a tool-call approval, `elicitation_dialog` before a structured
+    /// question; the tool's PostToolUse answers it, a prompt or the turn's
+    /// end clears it. `idle_prompt` after the turn changes nothing.
+    @Test func droid() {
+        let run = play(.droid, [
+            ("SessionStart", ["source": "startup"]),
+            ("UserPromptSubmit", ["prompt": "Add a health check"]),
+            ("Notification", ["notification_type": "permission_prompt", "message": "Droid needs your permission to run Execute"]),
+            ("PostToolUse", ["tool_name": "Execute", "tool_input": ["command": "npm test"]]),
+            ("Notification", ["notification_type": "elicitation_dialog", "message": "Pick a port"]),
+            ("Stop", [:]),
+            ("Notification", ["notification_type": "idle_prompt"]),
+            ("SessionEnd", ["reason": "prompt_input_exit"]),
+        ])
+        #expect(run.states == [
+            "idle", "working", "blocked:permission", "working", "blocked:question", "turn", "turn", "ended",
+        ])
+        #expect(AgentID.droid.waitingSource == .hooks)
+        #expect(AgentID.droid.reportsToolActivity, "its steps")
+        #expect(!AgentID.droid.silenceCanStall)
+    }
+
     /// Antigravity never says it waits (it has no notification, permission
     /// or waiting event, and PreToolUse is a gate Pulse never installs). It
     /// sends no prompt event: a model call (`PreInvocation`) after the turn

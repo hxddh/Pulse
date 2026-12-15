@@ -1,8 +1,9 @@
 import Foundation
 
-// The agent roster: seven agents, one adapter file each in this folder
+// The agent roster: nine agents, one adapter file each in this folder
 // (`Claude.swift`, `Codex.swift`, `Cursor.swift`, `Pi.swift`,
-// `Copilot.swift`, `OpenCode.swift`, `Antigravity.swift`). An adapter is data where it can be —
+// `Copilot.swift`, `OpenCode.swift`, `Antigravity.swift`, `Qwen.swift`,
+// `Droid.swift`). An adapter is data where it can be —
 // identity, process rule, where its hook is installed and in which format,
 // each event with the action it means, whether it can report a wait — and
 // a `read` for the few events whose meaning is in the payload. Nothing else
@@ -19,7 +20,7 @@ import Foundation
 // also process-rule precedence (the first matching rule wins).
 
 package enum AgentID: String, CaseIterable, Identifiable, Hashable, Sendable, Codable {
-    case claude, codex, cursor, pi, copilot, opencode, antigravity
+    case claude, codex, cursor, pi, copilot, opencode, antigravity, qwen, droid
 
     package var id: String { rawValue }
 
@@ -48,7 +49,7 @@ package enum AgentID: String, CaseIterable, Identifiable, Hashable, Sendable, Co
     /// The order the person sees the agents in (Settings, the setup card,
     /// a report).
     package static let priority: [AgentID] = [
-        .claude, .codex, .cursor, .antigravity, .copilot, .opencode, .pi,
+        .claude, .codex, .cursor, .antigravity, .copilot, .opencode, .pi, .qwen, .droid,
     ]
 
     /// Agents whose hook never reports a blocked session — they show running
@@ -321,8 +322,8 @@ package enum OwnedCommand: Sendable, Equatable {
 /// prints nothing and exits 0; Claude and Codex entries also run `async`,
 /// and an async entry's decision output is never read — so an event whose
 /// only control is a decision, Claude's `PermissionDenied` `retry`, is
-/// observe-only there; Copilot's and Antigravity's synchronous events are
-/// owner exceptions, silent because the launcher discards their stdout);
+/// observe-only there; Copilot's, Antigravity's and Droid's synchronous
+/// events are owner exceptions, silent because the launcher discards their stdout);
 /// and every install is reversible byte for byte.
 package struct HookContract: Sendable {
     package let format: HookFormat
@@ -694,7 +695,7 @@ package enum EndReason: String, CaseIterable, Sendable {
 package enum Agents {
     /// One adapter per `AgentID`, in declaration order.
     package static let all: [AgentSpec] = [
-        .claude, .codex, .cursor, .pi, .copilot, .opencode, .antigravity,
+        .claude, .codex, .cursor, .pi, .copilot, .opencode, .antigravity, .qwen, .droid,
     ]
 
     private static let byID: [AgentID: AgentSpec] = Dictionary(

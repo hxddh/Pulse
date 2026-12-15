@@ -39,10 +39,10 @@ final class AgentCatalogTests: XCTestCase {
     }
 
     /// The owner's roster, and nothing else.
-    func testRosterIsTheSevenSupportedAgents() {
+    func testRosterIsTheNineSupportedAgents() {
         XCTAssertEqual(
             AgentID.allCases.map(\.rawValue),
-            ["claude", "codex", "cursor", "pi", "copilot", "opencode", "antigravity"]
+            ["claude", "codex", "cursor", "pi", "copilot", "opencode", "antigravity", "qwen", "droid"]
         )
         XCTAssertNil(Agents.agent(named: "gemini"), "Gemini CLI is not supported")
         XCTAssertEqual(Set(AgentID.priority), Set(AgentID.allCases))
@@ -52,7 +52,7 @@ final class AgentCatalogTests: XCTestCase {
 
     /// Waiting by evidence — only a vendor hook that reports a block.
     func testWaitingComesOnlyFromAVendorBlockEvent() {
-        let reportsBlocks: Set<AgentID> = [.claude, .copilot, .opencode, .pi]
+        let reportsBlocks: Set<AgentID> = [.claude, .copilot, .opencode, .pi, .qwen, .droid]
         for id in AgentID.allCases {
             XCTAssertEqual(id.waitingSource == .hooks, reportsBlocks.contains(id), id.rawValue)
         }
@@ -83,6 +83,17 @@ final class AgentCatalogTests: XCTestCase {
         let antigravity = Set(AgentID.antigravity.spec.hooks.events.map(\.name))
         XCTAssertFalse(antigravity.contains("PreToolUse"), "a tool gate")
         XCTAssertFalse(antigravity.contains("PostInvocation"), "it can force a turn on or off")
+        let qwen = Set(AgentID.qwen.spec.hooks.events.map(\.name))
+        for gate in ["PreToolUse", "MessageDisplay", "UserPromptExpansion", "PostToolBatch", "PreCompact", "TodoCreated", "TodoCompleted"] {
+            XCTAssertFalse(qwen.contains(gate), "qwen \(gate)")
+        }
+        let droid = Set(AgentID.droid.spec.hooks.events.map(\.name))
+        XCTAssertFalse(droid.contains("PreToolUse"), "a tool gate")
+        XCTAssertFalse(droid.contains("PreCompact"), "it can block a compaction")
+        // Qwen's entries run in the background; Droid has no background
+        // hooks, so none of its entries says `async`.
+        if case .nested(let flavor) = AgentID.qwen.spec.hooks.format { XCTAssertTrue(flavor.async) } else { XCTFail("qwen is nested") }
+        if case .nested(let flavor) = AgentID.droid.spec.hooks.format { XCTAssertFalse(flavor.async) } else { XCTFail("droid is nested") }
     }
 }
 
@@ -255,6 +266,8 @@ final class AgentProcessesTests: XCTestCase {
             (.copilot, "/opt/homebrew/bin/copilot"),
             (.opencode, "opencode"),
             (.antigravity, "/opt/homebrew/bin/agy"),
+            (.qwen, "/opt/homebrew/bin/node /opt/homebrew/lib/node_modules/@qwen-code/qwen-code/cli.js"),
+            (.droid, "/Users/me/.local/bin/droid"),
         ]
 
         XCTAssertEqual(Set(samples.map(\.0)), Set(AgentID.allCases))
@@ -272,6 +285,18 @@ final class AgentProcessesTests: XCTestCase {
         XCTAssertNil(AgentProcesses.match(args: "/Applications/Antigravity IDE.app/Contents/MacOS/Electron"))
         XCTAssertTrue(AgentProcesses.isService(args: "/opt/homebrew/bin/agy acp", arguments: AgentID.antigravity.spec.process.serviceArguments))
         XCTAssertTrue(AgentID.antigravity.spec.process.requireTTYForProcessOnly)
+    }
+
+    /// Qwen Code's `-p` and Droid's `exec` are runs nobody can be asked in;
+    /// `qwen serve` serves other programs' sessions.
+    func testQwenAndDroidPromptlessRunsAndServices() {
+        XCTAssertEqual(AgentProcesses.match(args: "qwen"), .qwen)
+        XCTAssertEqual(AgentProcesses.match(args: "droid"), .droid)
+        XCTAssertTrue(AgentID.qwen.spec.process.cannotPrompt(argv: ["qwen", "-p", "fix it"]))
+        XCTAssertFalse(AgentID.qwen.spec.process.cannotPrompt(argv: ["qwen"]))
+        XCTAssertTrue(AgentID.droid.spec.process.cannotPrompt(argv: ["droid", "exec", "fix it"]))
+        XCTAssertFalse(AgentID.droid.spec.process.cannotPrompt(argv: ["droid"]))
+        XCTAssertTrue(AgentProcesses.isService(args: "/opt/homebrew/bin/qwen serve", arguments: AgentID.qwen.spec.process.serviceArguments))
     }
 
     /// The IDE and the `cursor-agent` CLI are one agent. The CLI's newer

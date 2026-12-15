@@ -13,8 +13,9 @@ its component's file, not by a document.
 | [`docs/attention-protocol.md`](docs/attention-protocol.md) | The event log (`events.tsv`, protocol v10) or a hook's line |
 | [`docs/vendor-formats.md`](docs/vendor-formats.md) | A hook receiver, the installer, any per-agent fact (`vendor-formats.json`, weekly drift check) |
 
-**Seven agents**, an owner decision: Claude Code, Codex, Cursor (IDE + CLI), Pi,
-Copilot CLI, OpenCode, Antigravity (App + `agy` CLI + IDE, one `hooks.json`). Adding one: a `case` in `PulseKit/Agents/Agents.swift`,
+**Nine agents**, an owner decision: Claude Code, Codex, Cursor (IDE + CLI), Pi,
+Copilot CLI, OpenCode, Antigravity (App + `agy` CLI + IDE, one `hooks.json`),
+Qwen Code, Factory Droid. Adding one: a `case` in `PulseKit/Agents/Agents.swift`,
 its adapter file (`AgentSpec`: process rule, waiting source, `HookContract`,
 `read`), icon, README row, truth table in `SessionBookTests`, a `hooks` entry
 in `vendor-formats.json`, a recorded payload per installed event
@@ -83,14 +84,15 @@ switches on an agent or spells a vendor word (`catalog_check`).
   (`ScanQuietTests`). Side effects live in `ScanEngine`, `WaitNotifier`,
   `StatusStore`.
 - **Observe-only hooks, reversibly.** Never a gating event
-  (`gatingEvents`); decision-capable events are installed async. Three owner
+  (`gatingEvents`); decision-capable events are installed async. Four owner
   exceptions: Copilot's synchronous `agentStop` / `postToolUse` print
   nothing; Claude's `PermissionRequest` is synchronous (a contract's
   `interactive` event) and is the only hook the launcher lets print — its
   explicit verdict, or nothing. Third: every Antigravity hook is synchronous
   and decision-capable; the launcher discards its stdout and it exits 0, so
   it never decides (its `PreToolUse` and `PostInvocation` are never
-  installed). Owned plugins read the event stream only and never throw or
+  installed). Fourth: Droid has no async hooks; the same launcher rule keeps
+  every one silent (its `PreToolUse` and `PreCompact` are never installed). Owned plugins read the event stream only and never throw or
   block. Every install reverts byte-for-byte; Codex's `config.toml` is never
   read. No environment variable is followed for a vendor's config folder —
   Settings says so when the default is missing.
