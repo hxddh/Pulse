@@ -214,6 +214,25 @@ package enum HooksInstaller {
         return found
     }
 
+    /// False when an event the contract installs synchronously for an
+    /// in-place decision (Claude's `PermissionRequest`) still carries
+    /// Pulse's entry with `async` — an install from before 41.0.0. The
+    /// vendor reads no decision from an async hook, so Allow/Deny would
+    /// answer nothing while the agent still waits. Pure.
+    package static func interactiveHooksAreSync(_ agent: AgentID, text: String) -> Bool {
+        guard case .nested(let flavor) = agent.spec.hooks.format, !flavor.interactive.isEmpty else { return true }
+        guard let root = try? JSONSerialization.jsonObject(with: Data(JSONSplice.splitBOM(text).body.utf8)) as? [String: Any],
+              let hooks = root["hooks"] as? [String: Any] else { return true }
+        for event in flavor.interactive.keys {
+            guard let entries = hooks[event] as? [[String: Any]] else { continue }
+            for entry in entries where containsPulseMarker(blob(entry)) {
+                let inner = entry["hooks"] as? [[String: Any]] ?? []
+                if inner.contains(where: { ($0["async"] as? Bool) == true }) { return false }
+            }
+        }
+        return true
+    }
+
     /// The event names a module's `const EVENTS = …[…]` list holds (both
     /// modules render one, `HookModules.literal` per name); none when it has
     /// no such list.
@@ -601,21 +620,39 @@ package enum HooksInstaller {
         if [ -z "$RUNNER" ] || [ ! -x "$RUNNER" ]; then
           exit 0
         fi
-        # `--status` and `--decide` run directly; normal hooks keep stdout open
-        # so interactive permission decisions (when the user explicitly clicks
-        # Allow/Deny in Pulse) reach the vendor, while passive events print
-        # nothing and always exit 0.
+        # `--status` and `--decide` run directly. Only `pulse-hook` decides:
+        # the app binary would start the GUI. Only Claude's PermissionRequest
+        # may print (its in-place verdict); every other hook prints nothing.
         for arg in "$@"; do
           case "$arg" in
-            --status|--decide) exec "$RUNNER" "$@" 2>/dev/null ;;
+            --status) exec "$RUNNER" "$@" 2>/dev/null ;;
+            --decide)
+              case "$RUNNER" in
+                */pulse-hook) exec "$RUNNER" "$@" 2>/dev/null ;;
+                *) exit 0 ;;
+              esac ;;
           esac
         done
-        exec "$RUNNER" --hook "$@" 2>/dev/null
+        case "$1 $2" in
+          \(decisionEventsPattern)) exec "$RUNNER" --hook "$@" 2>/dev/null ;;
+        esac
+        exec "$RUNNER" --hook "$@" >/dev/null 2>&1
         """
         let data = Data(script.utf8)
         try data.write(to: launcherURL, options: .atomic)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcherURL.path)
         refreshRunnerPath()
+    }
+
+    /// The `case` pattern of the "agent event" pairs whose hook may print:
+    /// every nested contract's `interactive` events (Claude's
+    /// `PermissionRequest`). A pattern that matches nothing when none.
+    static var decisionEventsPattern: String {
+        let pairs = AgentID.allCases.flatMap { agent -> [String] in
+            guard case .nested(let flavor) = agent.spec.hooks.format else { return [] }
+            return flavor.interactive.keys.sorted().map { "\"\(agent.rawValue) \($0)\"" }
+        }
+        return pairs.isEmpty ? "\"\"" : pairs.joined(separator: "|")
     }
 
     /// Point Application Support launcher at the currently running PulseBar.

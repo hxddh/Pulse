@@ -37,9 +37,14 @@ package enum ContentSanitizer {
         // the surrounding sentence remains understandable.
         Rule(#"\b(Bearer\s+)[A-Za-z0-9._~+/\-=]{8,}"#, replacement: "$1••••"),
         Rule(
-            #"\b((?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|passwd|token)\s*[:=]\s*['"]?)[^\s'";,]{8,}"#,
+            // Also as the tail of a longer name: AWS_SECRET_ACCESS_KEY=…,
+            // DB_PASSWORD=…, GITHUB_TOKEN=….
+            #"((?:\b|_)(?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|secret|password|passwd|token)\s*[:=]\s*['"]?)[^\s'";,]{6,}"#,
             replacement: "$1••••"
         ),
+        // Command-line passwords: `--password hunter2`, `--token=…`, `mysql -pXXXX`.
+        Rule(#"(--(?:password|passwd|token|secret|api-key)(?:\s+|=)['"]?)[^\s'"]{4,}"#, replacement: "$1••••"),
+        Rule(#"(\bmysql(?:dump)?\b[^\n]*?\s-p)[^\s'"]{4,}"#, replacement: "$1••••"),
         // URL user info (HTTP, database, and broker URIs) and SSH identity paths.
         Rule(#"((?:https?|postgres(?:ql)?|mysql|mariadb|redis|rediss|mongodb(?:\+srv)?|amqps?)://[^/\s:@]*:)[^@\s/]+@"#, replacement: "$1••••@"),
         Rule(#"(\b(?:ssh\s+)?-i\s+)(?:~|/)[^\s'"]+"#, replacement: "$1••••"),

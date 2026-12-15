@@ -138,8 +138,7 @@ package enum PulseHookReceiver {
                let payload = parsedPayload,
                let contract = agent.spec.decision,
                contract.canDecide(event, payload) {
-                let fullText = DecisionSafety.fullRequestText(payload: payload, fallbackAsk: written.message)
-                let dangerous = DecisionSafety.isDangerous(tool: written.tool, text: fullText)
+                let assessed = DecisionSafety.assess(payload: payload, fallbackAsk: written.message)
                 let req = DecisionRequest(
                     agent: agent,
                     session: written.session,
@@ -148,9 +147,9 @@ package enum PulseHookReceiver {
                     hookPID: getpid(),
                     tool: written.tool,
                     ask: written.message,
-                    fullText: fullText,
-                    dangerous: dangerous,
-                    canBannerAllow: DecisionSafety.canApproveFromBanner(fullText: fullText, dangerous: dangerous),
+                    fullText: assessed.fullText,
+                    dangerous: assessed.dangerous,
+                    canBannerAllow: assessed.canBannerAllow,
                     createdAtMs: nowMs,
                     timeoutSeconds: contract.timeoutSeconds
                 )
@@ -194,8 +193,7 @@ package enum PulseHookReceiver {
         }
         let rec = record(agent: agent, event: event, payload: payload, nowMs: nowMs)
         let located = locate(agent, environment)
-        let fullText = DecisionSafety.fullRequestText(payload: payload, fallbackAsk: rec.message)
-        let dangerous = DecisionSafety.isDangerous(tool: rec.tool, text: fullText)
+        let assessed = DecisionSafety.assess(payload: payload, fallbackAsk: rec.message)
         let req = DecisionRequest(
             agent: agent,
             session: rec.session,
@@ -204,9 +202,9 @@ package enum PulseHookReceiver {
             hookPID: getpid(),
             tool: rec.tool,
             ask: rec.message,
-            fullText: fullText,
-            dangerous: dangerous,
-            canBannerAllow: DecisionSafety.canApproveFromBanner(fullText: fullText, dangerous: dangerous),
+            fullText: assessed.fullText,
+            dangerous: assessed.dangerous,
+            canBannerAllow: assessed.canBannerAllow,
             createdAtMs: nowMs,
             timeoutSeconds: contract.timeoutSeconds
         )

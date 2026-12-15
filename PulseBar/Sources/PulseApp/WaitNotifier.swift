@@ -68,16 +68,16 @@ final class WaitNotifier {
         _ id: String,
         _ banner: WaitingBanner,
         _ waiting: AgentRow,
-        _ canBannerAllow: Bool,
+        _ allowDecisionID: String?,
         _ completion: @escaping (Bool) -> Void
-    ) -> Void = { id, banner, waiting, canBannerAllow, completion in
+    ) -> Void = { id, banner, waiting, allowDecisionID, completion in
         PulseNotify.postWaiting(
             id: id,
             banner: banner,
             agent: waiting.agent.rawValue,
             session: waiting.session,
             rowKey: waiting.key.description,
-            canBannerAllow: canBannerAllow,
+            allowDecisionID: allowDecisionID,
             completion: completion
         )
     }
@@ -123,12 +123,14 @@ final class WaitNotifier {
             inFlight.insert(waiting.key)
             let id = WaitLedger.bannerID(waiting.key)
             let decision = model.pendingDecisions[waiting.key]
-            let canBannerAllow = decision?.canBannerAllow == true
+            // The banner's Allow/Deny names this one request: a later request
+            // on the same session must never be answered by an older banner.
+            let allowDecisionID = decision?.canBannerAllow == true ? decision?.id : nil
             deliverWaitingBanner(
                 id,
                 WaitingBanner.make(waiting, decision: decision, lang: model.lang),
                 waiting,
-                canBannerAllow
+                allowDecisionID
             ) { [weak self] success in
                 self?.finishDelivery(key: waiting.key, bannerID: id, success: success)
             }
@@ -211,9 +213,19 @@ final class WaitNotifier {
         }
     }
 
-    func handleBannerDecision(rowKey: String, verdict: DecisionVerdict) {
+    /// A banner's Allow/Deny answers only the request it showed, and only
+    /// while that request still qualifies; otherwise the tray opens on the
+    /// session so the person sees what is pending now.
+    func handleBannerDecision(rowKey: String, decisionID: String, verdict: DecisionVerdict) {
         guard let model else { return }
-        guard let key = model.pendingDecisions.keys.first(where: { $0.description == rowKey }) else { return }
+        guard let entry = model.pendingDecisions.first(where: { $0.key.description == rowKey }) else { return }
+        let key = entry.key
+        let pending = entry.value
+        guard !decisionID.isEmpty, pending.id == decisionID, pending.canBannerAllow else {
+            DebugLog.write("banner decision stale; tray opened")
+            model.requestTrayReveal(key: key)
+            return
+        }
         model.resolveDecision(for: key, verdict: verdict)
     }
 

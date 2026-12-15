@@ -24,7 +24,9 @@ package struct Connection: Equatable, Sendable {
         /// or cannot run (the launcher, or the app it starts, is gone).
         case staleLauncher
         /// An owned hook module (`pi.js`, `opencode.js`, `copilot/hooks/pulse.json`)
-        /// differs from the newer version shipped by this Pulse.
+        /// differs from the newer version shipped by this Pulse, or a nested
+        /// config still installs a decision event `async`
+        /// (`HooksInstaller.interactiveHooksAreSync`).
         case outdatedModule
         /// The last install or removal could not be done.
         case failed(HooksInstaller.Failure)

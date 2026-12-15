@@ -83,9 +83,11 @@ switches on an agent or spells a vendor word (`catalog_check`).
   (`ScanQuietTests`). Side effects live in `ScanEngine`, `WaitNotifier`,
   `StatusStore`.
 - **Observe-only hooks, reversibly.** Never a gating event
-  (`gatingEvents`); decision-capable events are installed async. One owner
-  exception: Copilot's synchronous `agentStop` / `postToolUse` print
-  nothing. Owned plugins read the event stream only and never throw or
+  (`gatingEvents`); decision-capable events are installed async. Two owner
+  exceptions: Copilot's synchronous `agentStop` / `postToolUse` print
+  nothing; Claude's `PermissionRequest` is synchronous (a contract's
+  `interactive` event) and is the only hook the launcher lets print — its
+  explicit verdict, or nothing. Owned plugins read the event stream only and never throw or
   block. Every install reverts byte-for-byte; Codex's `config.toml` is never
   read. No environment variable is followed for a vendor's config folder —
   Settings says so when the default is missing.

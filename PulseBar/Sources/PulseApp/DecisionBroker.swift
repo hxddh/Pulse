@@ -40,6 +40,12 @@ final class DecisionBroker {
                 self?.handleIncoming(request)
             }
         }
+        // `pulse-hook` links no AppKit: it asks here whether its prompt is
+        // in front (the log's `front` column). NSWorkspace answers off the
+        // main thread.
+        server.onFrontQuery = { pid in
+            pid > 1 ? PromptVisibility.promptIsFrontmost(selfPID: pid) : nil
+        }
         server.onDecisionCancelled = { [weak self] id in
             Task { @MainActor [weak self] in
                 self?.handleCancelled(id: id)

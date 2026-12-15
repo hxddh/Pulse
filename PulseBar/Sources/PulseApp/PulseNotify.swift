@@ -23,6 +23,7 @@ final class PulseNotifyDelegate: NSObject, UNUserNotificationCenterDelegate {
         let agent = info["agent"] as? String ?? ""
         let session = info["session"] as? String ?? ""
         let rowKey = info["rowKey"] as? String ?? ""
+        let decisionID = info["decisionID"] as? String ?? ""
         let intent = BannerIntent.decide(
             actionID: response.actionIdentifier,
             dismissActionID: UNNotificationDismissActionIdentifier
@@ -31,9 +32,9 @@ final class PulseNotifyDelegate: NSObject, UNUserNotificationCenterDelegate {
             let notifier = AppServices.store.notifier
             switch intent {
             case .allow:
-                notifier.handleBannerDecision(rowKey: rowKey, verdict: .allow)
+                notifier.handleBannerDecision(rowKey: rowKey, decisionID: decisionID, verdict: .allow)
             case .deny:
-                notifier.handleBannerDecision(rowKey: rowKey, verdict: .deny)
+                notifier.handleBannerDecision(rowKey: rowKey, decisionID: decisionID, verdict: .deny)
             case .go:
                 notifier.handleBannerClick(agent: agent, session: session, rowKey: rowKey)
             case .ignore:
@@ -63,7 +64,8 @@ enum PulseNotify {
         let allow = UNNotificationAction(
             identifier: BannerIntent.allowActionID,
             title: L10n.t(.decisionAllow, lang),
-            options: []
+            // Never from a locked screen.
+            options: [.authenticationRequired]
         )
         let deny = UNNotificationAction(
             identifier: BannerIntent.denyActionID,
@@ -163,7 +165,7 @@ enum PulseNotify {
         agent: String,
         session: String = "",
         rowKey: String = "",
-        canBannerAllow: Bool = false,
+        allowDecisionID: String? = nil,
         completion: @escaping (Bool) -> Void = { _ in }
     ) {
         guard let center else {
@@ -182,12 +184,13 @@ enum PulseNotify {
             content.interruptionLevel = .timeSensitive
         }
         if !rowKey.isEmpty || !agent.isEmpty {
-            content.categoryIdentifier = canBannerAllow ? decisionCategoryID : waitingCategoryID
+            content.categoryIdentifier = allowDecisionID != nil ? decisionCategoryID : waitingCategoryID
         }
         var info: [String: Any] = [:]
         if !agent.isEmpty { info["agent"] = agent }
         if !session.isEmpty { info["session"] = session }
         if !rowKey.isEmpty { info["rowKey"] = rowKey }
+        if let allowDecisionID { info["decisionID"] = allowDecisionID }
         content.userInfo = info
         let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         let deliver = Unchecked(completion)
