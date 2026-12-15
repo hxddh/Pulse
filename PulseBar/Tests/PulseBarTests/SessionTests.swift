@@ -226,6 +226,38 @@ struct SessionBookTests {
         #expect(!AgentID.droid.silenceCanStall)
     }
 
+    /// A Droid Task subagent runs in a session of its own, and only its
+    /// start and its stop name the caller. Everything it says is the
+    /// caller's conversation, spoken by the subagent: one row, its ask is
+    /// raised there, and its stop is not the person's turn.
+    @Test func droidSubagentIsTheCallersConversation() {
+        var book = SessionBook()
+        func feed(_ event: String, _ payload: [String: Any], _ session: String, _ at: Int64) {
+            for line in HookFeed.write(.droid, event, payload, at: t0 + at, session: session).lines {
+                book.apply(line, nowMs: t0 + at)
+            }
+        }
+        func caller() -> String { HookFeed.word(book.sessions[SessionKey(.droid, "s1")]?.state) }
+        feed("SessionStart", [:], "s1", 0)
+        feed("UserPromptSubmit", ["prompt": "Add a health check"], "s1", 1 * second)
+        feed("SessionStart", ["calling_session_id": "s1"], "s1-sub", 2 * second)
+        feed("PostToolUse", ["tool_name": "Read"], "s1-sub", 3 * second)
+        feed("Notification", ["notification_type": "permission_prompt", "message": "Droid needs your permission to run Execute"], "s1-sub", 4 * second)
+        #expect(book.sessions.count == 1, "one conversation, one row")
+        guard case .blocked(let block) = book.sessions[SessionKey(.droid, "s1")]?.state else {
+            Issue.record("the caller's row waits")
+            return
+        }
+        #expect(block.sub == "s1-sub")
+        feed("PostToolUse", ["tool_name": "Execute"], "s1-sub", 5 * second)
+        #expect(caller() == "working")
+        feed("SubagentStop", ["calling_session_id": "s1"], "s1-sub", 6 * second)
+        #expect(caller() == "working", "a subagent finishing is not the person's turn")
+        feed("Stop", [:], "s1", 7 * second)
+        #expect(caller() == "turn")
+        #expect(book.sessions[SessionKey(.droid, "s1-sub")] == nil)
+    }
+
     /// Antigravity never says it waits (it has no notification, permission
     /// or waiting event, and PreToolUse is a gate Pulse never installs). It
     /// sends no prompt event: a model call (`PreInvocation`) after the turn
@@ -1915,7 +1947,7 @@ struct TrayStateTests {
         ])
         let hit = AgentProcesses.Hit(agent: .claude, pid: 30)
         let listed = rows(b, processes: [hit]).map { $0.key.description }.sorted()
-        #expect(listed == ["claude|pid:30", "claude|s1"])
+        #expect(listed == ["claude|pid:30"], "the ended session is not listed, and claims nothing")
     }
 
     @Test func aKnownPidStaysRunningWhileTheProcessLives() throws {
@@ -1941,13 +1973,57 @@ struct TrayStateTests {
         #expect(row.status == .recent(.atPrompt))
     }
 
-    @Test func aRecentSessionLeavesTheListAfterTheWindow() {
-        let b = book([
+    /// An ended conversation leaves the tray the moment it ends — nothing
+    /// is owed to it. A quiet one with no known process leaves after the
+    /// recent window.
+    @Test func anEndedSessionLeavesTheListAtOnce() {
+        let ended = book([
             AttentionRecord(agent: .claude, kind: .working, ms: t0, session: "s1"),
             AttentionRecord(agent: .claude, kind: .end, ms: t0 + minute, session: "s1"),
         ])
-        #expect(rows(b, at: t0 + 30 * minute).count == 1)
-        #expect(rows(b, at: t0 + 60 * minute).isEmpty)
+        #expect(rows(ended, at: t0 + minute).isEmpty)
+        let quiet = book([
+            AttentionRecord(agent: .claude, kind: .start, ms: t0, session: "s1"),
+        ])
+        #expect(rows(quiet, at: t0 + TrayState.recentWindowMs).count == 1)
+        #expect(rows(quiet, at: t0 + TrayState.recentWindowMs + minute).isEmpty)
+    }
+
+    /// One terminal, one row. `/clear` ends the old conversation and starts
+    /// a new one in the same process: only the new one is listed. An older
+    /// conversation still on that pid is listed only while it waits on the
+    /// person. A conversation at its prompt stays while its process lives.
+    @Test func oneRowPerConversationInOneProcess() throws {
+        let cleared = book([
+            AttentionRecord(agent: .claude, kind: .working, ms: t0, session: "old", pid: 70),
+            AttentionRecord(agent: .claude, kind: .turn, ms: t0 + minute, session: "old", pid: 70),
+            AttentionRecord(agent: .claude, kind: .end, ms: t0 + 2 * minute, session: "old", pid: 70),
+            AttentionRecord(agent: .claude, kind: .start, ms: t0 + 2 * minute, session: "new", pid: 70),
+        ])
+        #expect(rows(cleared, at: t0 + 3 * minute).map(\.key) == [SessionKey(.claude, "new")])
+        let later = try #require(rows(cleared, at: t0 + 8 * 60 * minute).first)
+        #expect(later.key == SessionKey(.claude, "new"), "at its prompt, kept by its live process")
+
+        let left = book([
+            AttentionRecord(agent: .claude, kind: .permission, ms: t0, message: "Bash: ls", session: "a", pid: 71),
+            AttentionRecord(agent: .claude, kind: .turn, ms: t0, session: "b", pid: 72),
+            AttentionRecord(agent: .claude, kind: .working, ms: t0 + minute, session: "c", pid: 71),
+            AttentionRecord(agent: .claude, kind: .working, ms: t0 + minute, session: "d", pid: 72),
+        ])
+        let keys = rows(left, at: t0 + 2 * minute).map(\.key.description).sorted()
+        #expect(keys == ["claude|a", "claude|c", "claude|d"], "an older wait stays; an older turn on the same pid does not")
+    }
+
+    /// A session with no process claims a process only while it is listed:
+    /// a stale one never hides a new agent on a reused terminal.
+    @Test func aStaleSessionClaimsNoProcess() {
+        let b = book([
+            AttentionRecord(agent: .claude, kind: .start, ms: t0, session: "s1", cwd: "/w/app"),
+        ])
+        let hit = AgentProcesses.Hit(agent: .claude, pid: 90, cwd: "/w/app")
+        #expect(rows(b, processes: [hit], at: t0 + minute).count == 1, "listed: it claims its folder's process")
+        let later = rows(b, processes: [hit], at: t0 + 2 * 60 * minute)
+        #expect(later.map(\.key) == [SessionKey.process(.claude, pid: 90)])
     }
 
     /// One Cursor IDE or OpenCode server process runs many
@@ -1961,7 +2037,7 @@ struct TrayStateTests {
             AttentionRecord(agent: .opencode, kind: .working, ms: t0, session: "o3", pid: 60),
             AttentionRecord(agent: .opencode, kind: .permission, ms: t0, message: "bash: ls", session: "o4", pid: 60),
         ])
-        let early = rows(b, at: t0 + 40 * minute)
+        let early = rows(b, at: t0 + 10 * minute)
         #expect(early.count == 4, "inside the recent window every one is listed")
         let later = rows(b, at: t0 + 100 * minute)
         let keys = later.map(\.key.description).sorted()
@@ -2280,7 +2356,7 @@ struct SessionKeyTests {
             book.apply(AttentionRecord(agent: .claude, kind: kind, ms: t0 + Int64(index) * 60_000, session: "abc", cwd: "/w/\(index)"), nowMs: t0 + 600_000)
         }
         #expect(Array(book.sessions.keys) == [SessionKey(.claude, "abc")])
-        #expect(book.sessions[SessionKey(.claude, "abc")]?.cwd == "/w/3", "facts move; the key does not")
+        #expect(book.sessions[SessionKey(.claude, "abc")]?.cwd == "/w/1", "the folder moves with the person's prompt, not a block or a turn; the key does not")
     }
 
     /// A process-only row simply is not built once a hook names the

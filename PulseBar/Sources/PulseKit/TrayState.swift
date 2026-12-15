@@ -24,13 +24,18 @@ import Foundation
 ///   reports each tool's start and end can be stalled
 ///   (`AgentID.silenceCanStall`) — any other states facts only;
 /// - a turn is owed for `idleBoundMs`, then it is recent;
-/// - a recent session (idle, ended, or past a bound) stays listed for
-///   `recentWindowMs` after its last event, then it leaves the list. A live
-///   process does not keep it listed:
-///   one Cursor or OpenCode process runs many sessions all day.
+/// - an ended session is not listed: it leaves the moment it ends;
+/// - one row per conversation: of an agent that runs one session per
+///   process, only the newest session on a live pid is listed (unless an
+///   older one still waits), and one at its prompt stays while its process
+///   lives;
+/// - any other recent session (at its prompt in a process that runs many,
+///   with no known process, or past a bound) stays listed for
+///   `recentWindowMs` after its last event, then it leaves the list: one
+///   Cursor or OpenCode process runs many sessions all day.
 package struct TrayState: Equatable {
     package static let idleBoundMs: Int64 = 30 * 60 * 1000
-    package static let recentWindowMs: Int64 = 45 * 60 * 1000
+    package static let recentWindowMs: Int64 = 15 * 60 * 1000
     /// A working session with no event for this long is recent, whatever
     /// its process: past the stall, Pulse has no word from it at all.
     package static let silentBoundMs: Int64 = 2 * 60 * 60 * 1000
@@ -108,23 +113,38 @@ package struct TrayState: Equatable {
         var out: [AgentRow] = []
         var claimed: [AgentID: [SessionBook.Session]] = [:]
         let byPid = Dictionary(processes.flatMap { hit in hit.family.map { ($0, hit) } }, uniquingKeysWith: { first, _ in first })
+        let current = currentOnProcess(book)
 
         for session in book.sessions.values.sorted(by: { $0.key < $1.key }) {
-            let live = session.pid > 0 && !session.isEnded
-            if !session.isEnded { claimed[session.agent, default: []].append(session) }
+            // An ended session leaves the tray at once: its process exited,
+            // or the agent closed it (`/clear`, `/new`, a resume). Nothing is
+            // owed to a conversation that is over.
+            guard !session.isEnded else { continue }
+            let live = session.pid > 1
+            // A live process is claimed by its sessions whether or not they
+            // are shown; a session with no process claims only by being
+            // shown (a stale one must not hide a new process on a reused
+            // terminal or folder).
+            if live { claimed[session.agent, default: []].append(session) }
             let status = Self.status(of: session, nowMs: nowMs, stalledSeconds: context.stalledSeconds)
 
-            // Only a session still working or blocked is kept by its
-            // process; a recent one leaves after the window, live or not. A
-            // silent one's window starts when it went silent — its last
-            // event is already past the window by then. A session replaced
-            // in-place on the same terminal PID (`/new`, `/resume`) leaves
-            // immediately so switching sessions never leaves stale duplicates.
+            // One conversation per process: for an agent that runs one
+            // session per process, only the newest session on a live pid is
+            // shown — an older one there is a conversation the person left
+            // (unless it still waits on them).
+            if live, let newest = current[ProcessSlot(session)], newest != session.key, !status.isWaiting { continue }
+
+            // A session at its prompt whose own process is known and alive
+            // stays as long as that process does: one quiet row per open
+            // agent. Every other recent row leaves after the window; a
+            // silent one's window starts when it went silent.
             if case .recent(let reason) = status {
-                if case .ended = reason, session.endReason == SessionBook.switchedEndReason { continue }
-                let from = reason == .silent ? session.lastEventMs + silentBoundMs : session.lastEventMs
-                guard nowMs - from <= recentWindowMs else { continue }
+                let open = reason == .atPrompt && live && session.agent.spec.singleSessionPerProcess
+                if !open {
+                    guard nowMs - recentSince(session, reason) <= recentWindowMs else { continue }
+                }
             }
+            if !live { claimed[session.agent, default: []].append(session) }
 
             var row = AgentRow(key: session.key, status: status)
             row.session = session.session
@@ -181,6 +201,46 @@ package struct TrayState: Equatable {
             out.append(row)
         }
         return out
+    }
+
+    /// When a session became recent: the window runs from there — a
+    /// quiet, silent or aged-out session is already past its last event by
+    /// a bound when it turns recent.
+    private static func recentSince(_ session: SessionBook.Session, _ reason: AgentRow.RecentReason) -> Int64 {
+        switch reason {
+        case .silent: return session.lastEventMs + silentBoundMs
+        case .quiet: return session.lastEventMs + idleBoundMs
+        case .atPrompt:
+            if case .yourTurn(let since) = session.state { return since + idleBoundMs }
+            return session.lastEventMs
+        case .ended, .dismissedWait: return session.lastEventMs
+        }
+    }
+
+    /// An agent and the live process it runs in.
+    private struct ProcessSlot: Hashable {
+        let agent: AgentID
+        let pid: Int32
+        init(_ session: SessionBook.Session) {
+            agent = session.agent
+            pid = session.pid
+        }
+    }
+
+    /// For each live process of an agent that runs one session per process,
+    /// its newest session (the latest event; the key breaks a tie).
+    private static func currentOnProcess(_ book: SessionBook) -> [ProcessSlot: SessionKey] {
+        var newest: [ProcessSlot: SessionBook.Session] = [:]
+        for session in book.sessions.values
+        where session.pid > 1 && !session.isEnded && session.agent.spec.singleSessionPerProcess {
+            let slot = ProcessSlot(session)
+            if let other = newest[slot],
+               other.lastEventMs > session.lastEventMs || (other.lastEventMs == session.lastEventMs && other.key > session.key) {
+                continue
+            }
+            newest[slot] = session
+        }
+        return newest.mapValues(\.key)
     }
 
     /// A session's status at `nowMs`: the book's state, moved by the time

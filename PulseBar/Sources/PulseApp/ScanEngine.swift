@@ -303,11 +303,16 @@ final class ScanEngine {
                 }
             }
         case .processes:
+            // Which live sessions' processes are gone is asked here, off the
+            // main thread, with the scan: one `proc_pidinfo` and argv read
+            // per live pid.
+            let live = book.sessions.values.filter { $0.pid > 0 && !$0.isEnded }
             ioQueue.async { [weak self] in
                 let hits = AgentProcesses.scan()
+                let gone = Self.goneSessions(live)
                 DispatchQueue.main.async { [weak self] in
                     self?.finishRead(.processes)
-                    self?.apply(processes: hits, nowMs: Self.nowMs())
+                    self?.apply(processes: hits, nowMs: Self.nowMs(), gone: gone)
                 }
             }
         }
@@ -471,7 +476,7 @@ final class ScanEngine {
     /// A process scan. `nil` — the table could not be read — keeps the last
     /// good list. A scan that found the same processes as the last one
     /// backs the timer off; one that found a change brings it back to 30 s.
-    func apply(processes hits: [AgentProcesses.Hit]?, nowMs: Int64) {
+    func apply(processes hits: [AgentProcesses.Hit]?, nowMs: Int64, gone: [SessionKey: Int32]? = nil) {
         vitals.processScans += 1
         if hits == nil { vitals.processScanFailures += 1 }
         if let hits {
@@ -483,8 +488,13 @@ final class ScanEngine {
         } else {
             DebugLog.write("process scan failed; keeping \(processes.count)")
         }
-        // Dead, or its pid reused by another process since.
-        endGoneSessions()
+        // Dead, or its pid reused by another process since — as the scan
+        // found it, or asked here when the caller did not.
+        if let gone {
+            book.endSessions(whoseProcessIsGone: { gone[$0.key] == $0.pid })
+        } else {
+            endGoneSessions()
+        }
         project(nowMs: nowMs)
         rescheduleProcessScan()
     }
@@ -559,15 +569,24 @@ final class ScanEngine {
     /// reused pid — `AgentProcesses.stillRuns`). IO: `kill(0)` per session,
     /// and one `proc_pidinfo` + argv read (one shared buffer) per live pid.
     private func endGoneSessions() {
+        let gone = Self.goneSessions(book.sessions.values.filter { $0.pid > 0 && !$0.isEnded })
+        book.endSessions(whoseProcessIsGone: { gone[$0.key] == $0.pid })
+    }
+
+    /// Of these live sessions, the ones whose process is gone, with the pid
+    /// each named. Pure but for the process table; any thread.
+    nonisolated private static func goneSessions(_ live: [SessionBook.Session]) -> [SessionKey: Int32] {
         var buffer: [UInt8] = []
-        book.endSessions(whoseProcessIsGone: { session in
-            guard AgentProcesses.isAlive(session.pid) else { return true }
-            return !AgentProcesses.stillRuns(
+        var gone: [SessionKey: Int32] = [:]
+        for session in live {
+            let alive = AgentProcesses.isAlive(session.pid) && AgentProcesses.stillRuns(
                 agent: session.agent,
                 since: session.pidSinceMs,
                 identity: AgentProcesses.identity(of: session.pid, buffer: &buffer)
             )
-        })
+            if !alive { gone[session.key] = session.pid }
+        }
+        return gone
     }
 
     /// Immediate wake from the local Unix domain socket when a live hook fires.
@@ -605,7 +624,9 @@ final class ScanEngine {
                 quietRemaining: model.settings.quietRemaining(at: nowMs, lang: model.lang)
             )
         )
-        exitWatch.follow(book.livePids)
+        // Process-only rows too: a closed terminal leaves the tray at once,
+        // not at the next scan.
+        exitWatch.follow(book.livePids.union(processes.map(\.pid)))
         lastWaits = state.waitingSince
         model.land(state, nowMs: nowMs, baseline: !logRead)
         let snap = state.snapshot

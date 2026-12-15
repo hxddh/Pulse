@@ -28,8 +28,10 @@ extension AgentSpec {
         ),
         // A Task subagent runs in a session of its own (its own
         // `session_id`): its SessionStart names the `calling_session_id`, and
-        // its turn ends with SubagentStop in place of Stop. Its row is its
-        // own; nothing it says moves the person's session.
+        // its turn ends with SubagentStop in place of Stop. Such a line is
+        // the caller's, spoken by the subagent (`sub` = its session): the
+        // book then reads the subagent's other lines as the caller's too
+        // (`subagentSessions`) — one row per conversation.
         hooks: HookContract(
             format: .nested(NestedFlavor(async: false)),
             path: ".factory/settings.json",
@@ -50,6 +52,8 @@ extension AgentSpec {
                 HookSwitch(path: ".factory/settings.json", key: "hooks.hooksDisabled", caveat: .turnedOff),
             ]
         ),
+        subagentSessions: true,
+        sessionKeys: ["calling_session_id"] + HookContext.sessionKeys,
         toolCategories: Droid.toolCategories,
         mcpToolPrefixes: ["mcp__"],
         read: { Droid.read($0, $1) }
@@ -70,7 +74,20 @@ package enum Droid {
         "todowrite": .plan,
     ]
 
+    /// Every event, read; a line from a subagent that names its caller is
+    /// the caller's, spoken by the subagent's session.
     package static func read(_ event: String, _ payload: [String: Any]) -> HookReading? {
+        let caller = PulseHookReceiver.string(payload, keys: ["calling_session_id"])
+        let own = PulseHookReceiver.string(payload, keys: ["session_id"])
+        guard !caller.isEmpty, !own.isEmpty, caller != own else { return reading(event, payload) }
+        guard var reading = reading(event, payload)
+            ?? AgentSpec.droid.hooks.event(named: event).map({ HookReading(action: $0.action) })
+        else { return nil }
+        reading.sub = own
+        return reading
+    }
+
+    private static func reading(_ event: String, _ payload: [String: Any]) -> HookReading? {
         switch event {
         case "PostToolUse":
             // An MCP tool is `<server>___<tool>` in the payload.

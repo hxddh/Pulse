@@ -184,17 +184,18 @@ package enum DecisionSafety {
         #"(?:^|[\s"'/])(~?/?\.ssh/|/etc/|/System/|\.env(\.|$))"#,
     ]
 
+    /// The patterns, compiled once (a row's card asks on every redraw).
+    /// NSRegularExpression is immutable and safe to share across threads.
+    private static let dangerousRegexes: [NSRegularExpression] =
+        dangerousPatterns.compactMap { try? NSRegularExpression(pattern: $0) }
+
     /// True when `text` (or `tool`) contains a destructive or privileged
     /// operation that deserves an explicit visual warning. Pure.
     package static func isDangerous(tool: String = "", text: String) -> Bool {
         let combined = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !combined.isEmpty else { return false }
-        for pattern in dangerousPatterns {
-            if combined.range(of: pattern, options: .regularExpression) != nil {
-                return true
-            }
-        }
-        return false
+        let range = NSRange(combined.startIndex..., in: combined)
+        return dangerousRegexes.contains { $0.firstMatch(in: combined, range: range) != nil }
     }
 
     /// True ONLY when the full request fits untruncated on one line inside a

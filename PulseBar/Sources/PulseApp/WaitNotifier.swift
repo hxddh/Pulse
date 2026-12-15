@@ -218,7 +218,14 @@ final class WaitNotifier {
     /// session so the person sees what is pending now.
     func handleBannerDecision(rowKey: String, decisionID: String, verdict: DecisionVerdict) {
         guard let model else { return }
-        guard let entry = model.pendingDecisions.first(where: { $0.key.description == rowKey }) else { return }
+        guard let entry = model.pendingDecisions.first(where: { $0.key.description == rowKey }) else {
+            // The request was handed back to the terminal (a timeout, the
+            // terminal came to the front): the answer belongs there now —
+            // show the person where, never a button that does nothing.
+            DebugLog.write("banner decision with nothing pending; tray opened")
+            model.requestTrayReveal(key: model.rows.first(where: { $0.key.description == rowKey })?.key)
+            return
+        }
         let key = entry.key
         let pending = entry.value
         guard !decisionID.isEmpty, pending.id == decisionID, pending.canBannerAllow else {

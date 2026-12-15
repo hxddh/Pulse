@@ -167,9 +167,17 @@ Node's `process.title = "pi"` overwrites argv in place on macOS, leaving
 wrapper and its child are one family; a service that serves many
 sessions (`AgentProcesses.isService`) is not a session and gets no row. It
 never runs `ps` or `lsof`. A
-`DispatchSource` exit source per session pid (`ProcessExitWatch`) ends a
-session the moment its process exits; `AgentProcesses.stillRuns` catches a
-reused pid. The hook finds its agent's pid by walking its own parent chain
+`DispatchSource` exit source per session pid and per process-only row's
+pid (`ProcessExitWatch`) ends a session — and drops the row — the moment its
+process exits; `AgentProcesses.stillRuns` catches a reused pid, asked off
+the main thread with each scan (`ScanEngine.goneSessions`).
+
+The projection lists one row per live conversation (`TrayState
+.sessionRows`): an ended session is not listed; of an agent that runs one
+session per process only the newest session on a live pid is (an older one
+only while it waits); one at its prompt stays while its process lives; any
+other recent row leaves `recentWindowMs` after it turned recent. A session
+with no process claims a process only while it is listed. The hook finds its agent's pid by walking its own parent chain
 with the same rules — or, for a module that spawns it directly and says
 its pid (Pi), takes that pid when it is the hook's own parent.
 

@@ -822,7 +822,7 @@ struct CalibrateTrayTests {
             processes: [headlessPi, sameTtyPi, otherInteractivePi],
             context: TrayState.Context(nowMs: now, quietRemaining: "25m")
         )
-        #expect(state.rows.map(\.key) == [SessionKey(.pi, "pi-live"), SessionKey.process(.pi, pid: 5003), SessionKey(.claude, "old-claude")])
+        #expect(state.rows.map(\.key) == [SessionKey(.pi, "pi-live"), SessionKey.process(.pi, pid: 5003)], "an ended session is not listed")
         #expect(state.rows.first(where: { $0.isProcessOnly })?.branch == "feat/ui")
         #expect(state.snapshot.tooltip.contains("Quiet · 25m"))
     }

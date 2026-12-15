@@ -105,10 +105,12 @@ package enum PulseHookReceiver {
         }
         let located = locate(agent, environment)
         let pid = claimed > 1 ? claimed : located.pid
-        // A block raised in a run nobody sits at (`AgentProcessRule
-        // .cannotPrompt`, read from the agent process's own argv): the
-        // vendor denies it itself, and no lamp turns red for it.
-        if written.kind.isBlocking, pid > 1, !agent.spec.process.promptlessFlags.isEmpty,
+        // A run nobody sits at (`AgentProcessRule.cannotPrompt`, read from
+        // the agent process's own argv: `claude -p`, `codex exec`, a script
+        // or another agent's tool call): every line is heard and none is a
+        // row — the vendor denies its blocks itself, and a scripted run is
+        // not a conversation of the person's.
+        if written.kind != .ignored, pid > 1, !agent.spec.process.promptlessFlags.isEmpty,
            let argv = argumentsOf(agent, pid), agent.spec.process.cannotPrompt(argv: argv) {
             written = AttentionRecord(
                 agent: agent, kind: .ignored, ms: nowMs, message: Ignored.noPrompt.rawValue,
@@ -480,11 +482,34 @@ package enum PulseHookReceiver {
     /// it writes nothing.
     package static func parsePayload(stdin: String, trailingArg: String?) -> [String: Any]? {
         let trimmed = stdin.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return object(trimmed) }
+        if !trimmed.isEmpty { return object(trimmed) ?? salvaged(trimmed) }
         if let trailingArg, trailingArg.trimmingCharacters(in: .whitespaces).hasPrefix("{") {
             return object(trailingArg)
         }
         return [:]
+    }
+
+    /// The fields that place a line, read from the head of a payload cut at
+    /// `stdinLimit` (a tool's whole result can be megabytes): its session,
+    /// folder, event, tool and subagent — the vendors write them first.
+    /// Nothing else is read: no ask, no target, no words. Nil when the text
+    /// was not cut, or names no session.
+    package static func salvaged(_ text: String) -> [String: Any]? {
+        guard text.hasPrefix("{"), text.utf8.count >= stdinLimit - 16 else { return nil }
+        let head = String(text.prefix(64 * 1024))
+        var out: [String: Any] = [:]
+        let keys = HookContext.sessionKeys + ["rootConversationId", "calling_session_id", "cwd",
+                    "hook_event_name", "hookEventName", "tool_name", "toolName", "agent_id", "agentId"]
+        for key in keys {
+            let pattern = "\"" + NSRegularExpression.escapedPattern(for: key) + #""\s*:\s*"((?:[^"\\]|\\.){0,512})""#
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: head, range: NSRange(head.startIndex..., in: head)),
+                  let range = Range(match.range(at: 1), in: head)
+            else { continue }
+            out[key] = String(head[range])
+        }
+        guard (HookContext.sessionKeys + ["rootConversationId"]).contains(where: { (out[$0] as? String)?.isEmpty == false }) else { return nil }
+        return out
     }
 
     private static func object(_ text: String) -> [String: Any]? {

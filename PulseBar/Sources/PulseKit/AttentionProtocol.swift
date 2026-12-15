@@ -157,6 +157,14 @@ package struct AttentionRecord: Equatable, Sendable {
     /// The `event` of the app's own "your turn, seen" (the person went to a
     /// finished session).
     package static let seenEvent = "pulse.seen"
+    /// The `event` of an answer the person gave in Pulse (Allow / Deny,
+    /// delivered to the agent's hook): the vendor's prompt is closed, so it
+    /// clears the block as the vendor's own `done` would — never "ignored".
+    package static let answeredEvent = "pulse.answered"
+
+    /// A `dismiss` line that sets a wait aside without answering it — the
+    /// vendor's prompt may still be open (⌘D, a banner's "Ignore").
+    package var isSetAside: Bool { kind == .dismiss && event != Self.answeredEvent }
 
     /// The app's own `dismiss`: under exactly the session the row carried —
     /// an empty one, with its folder, clears only that agent's session-less

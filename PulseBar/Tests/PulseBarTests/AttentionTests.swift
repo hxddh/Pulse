@@ -884,7 +884,8 @@ final class PulseHookReceiverTests: XCTestCase {
     /// Droid waits through Notification only: a tool-call approval is a
     /// permission, an elicitation dialog a question, a minute at rest idle.
     /// An MCP tool is `<server>___<tool>` in its payload. A Task subagent's
-    /// session is its own. PreToolUse is a gate, never installed.
+    /// line that names its caller is the caller's, by the subagent.
+    /// PreToolUse is a gate, never installed.
     func testDroidReadsItsNotificationsAndSteps() throws {
         let base = #""session_id":"d1","cwd":"/Users/me/app","permission_mode":"auto-low""#
         deliver("droid", "Notification", "{\(base),\"hook_event_name\":\"Notification\",\"notification_type\":\"permission_prompt\",\"message\":\"Droid needs your permission to run Execute\"}")
@@ -902,7 +903,8 @@ final class PulseHookReceiverTests: XCTestCase {
         XCTAssertEqual(lines[2].tool, "linear · create_issue")
         XCTAssertEqual(lines[2].category, .mcp)
         XCTAssertEqual(lines[3].message, "Pick a port")
-        XCTAssertEqual(lines[5].session, "d1-sub", "a Task subagent's session is its own")
+        XCTAssertEqual(lines[5].session, "d1", "a Task subagent's line is its caller's conversation")
+        XCTAssertEqual(lines[5].sub, "d1-sub", "spoken by the subagent's own session")
         XCTAssertEqual(ignored(), [PulseHookReceiver.Ignored.notInstalled.rawValue], "PreToolUse is a gate, never installed")
         XCTAssertFalse(try String(contentsOf: log, encoding: .utf8).contains("SECRET-OUTPUT"))
     }
