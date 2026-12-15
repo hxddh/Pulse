@@ -1947,7 +1947,7 @@ struct TrayStateTests {
         ])
         let hit = AgentProcesses.Hit(agent: .claude, pid: 30)
         let listed = rows(b, processes: [hit]).map { $0.key.description }.sorted()
-        #expect(listed == ["claude|pid:30", "claude|s1"])
+        #expect(listed == ["claude|pid:30"], "the ended session is not listed, and claims nothing")
     }
 
     @Test func aKnownPidStaysRunningWhileTheProcessLives() throws {
@@ -2356,7 +2356,7 @@ struct SessionKeyTests {
             book.apply(AttentionRecord(agent: .claude, kind: kind, ms: t0 + Int64(index) * 60_000, session: "abc", cwd: "/w/\(index)"), nowMs: t0 + 600_000)
         }
         #expect(Array(book.sessions.keys) == [SessionKey(.claude, "abc")])
-        #expect(book.sessions[SessionKey(.claude, "abc")]?.cwd == "/w/3", "facts move; the key does not")
+        #expect(book.sessions[SessionKey(.claude, "abc")]?.cwd == "/w/1", "the folder moves with the person's prompt, not a block or a turn; the key does not")
     }
 
     /// A process-only row simply is not built once a hook names the

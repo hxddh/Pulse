@@ -141,8 +141,7 @@ package struct TrayState: Equatable {
             if case .recent(let reason) = status {
                 let open = reason == .atPrompt && live && session.agent.spec.singleSessionPerProcess
                 if !open {
-                    let from = reason == .silent ? session.lastEventMs + silentBoundMs : session.lastEventMs
-                    guard nowMs - from <= recentWindowMs else { continue }
+                    guard nowMs - recentSince(session, reason) <= recentWindowMs else { continue }
                 }
             }
             if !live { claimed[session.agent, default: []].append(session) }
@@ -202,6 +201,20 @@ package struct TrayState: Equatable {
             out.append(row)
         }
         return out
+    }
+
+    /// When a session became recent: the window runs from there — a
+    /// quiet, silent or aged-out session is already past its last event by
+    /// a bound when it turns recent.
+    private static func recentSince(_ session: SessionBook.Session, _ reason: AgentRow.RecentReason) -> Int64 {
+        switch reason {
+        case .silent: return session.lastEventMs + silentBoundMs
+        case .quiet: return session.lastEventMs + idleBoundMs
+        case .atPrompt:
+            if case .yourTurn(let since) = session.state { return since + idleBoundMs }
+            return session.lastEventMs
+        case .ended, .dismissedWait: return session.lastEventMs
+        }
     }
 
     /// An agent and the live process it runs in.
