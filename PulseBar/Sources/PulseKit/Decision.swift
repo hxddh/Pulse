@@ -186,7 +186,7 @@ package enum DecisionSafety {
 
     /// The patterns, compiled once (a row's card asks on every redraw).
     /// NSRegularExpression is immutable and safe to share across threads.
-    nonisolated(unsafe) private static let dangerousRegexes: [NSRegularExpression] =
+    private static let dangerousRegexes: [NSRegularExpression] =
         dangerousPatterns.compactMap { try? NSRegularExpression(pattern: $0) }
 
     /// True when `text` (or `tool`) contains a destructive or privileged
