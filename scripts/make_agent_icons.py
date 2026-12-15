@@ -102,9 +102,17 @@ def bar(x0, y0, x1, y1, weight):
 # Each is chosen to be unmistakable at 16pt and unlike every other silhouette
 # in the roster — that is the whole job of a row icon.
 
-# Every supported agent ships its vendor mark, so no glyph is generated
-# today. Add one here (and it is checked) when an agent without a mark joins.
-ICONS: dict = {}
+# Agents with a bundled vendor mark draw none here. Antigravity ships no
+# mark in Pulse: its glyph is an arch with a ball floating under it — Pulse's
+# own drawing, not Google's logo.
+ICONS: dict = {
+    "antigravity": union(
+        without(ring(12, 12.25, 9.5, 5.5), rect(0, 12.25, 24, 24)),
+        rect(2.5, 12.25, 6.5, 21.5),
+        rect(17.5, 12.25, 21.5, 21.5),
+        circle(12, 16.75, 2.8),
+    ),
+}
 
 
 # --- rasteriser and PNG writer ----------------------------------------------

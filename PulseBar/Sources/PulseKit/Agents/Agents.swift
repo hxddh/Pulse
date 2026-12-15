@@ -1,13 +1,13 @@
 import Foundation
 
-// The agent roster: six agents, one adapter file each in this folder
+// The agent roster: seven agents, one adapter file each in this folder
 // (`Claude.swift`, `Codex.swift`, `Cursor.swift`, `Pi.swift`,
-// `Copilot.swift`, `OpenCode.swift`). An adapter is data where it can be —
+// `Copilot.swift`, `OpenCode.swift`, `Antigravity.swift`). An adapter is data where it can be —
 // identity, process rule, where its hook is installed and in which format,
 // each event with the action it means, whether it can report a wait — and
 // a `read` for the few events whose meaning is in the payload. Nothing else
 // in Pulse switches on an agent: the receiver reads through the adapter,
-// the installer writes one of four formats, the process scan matches the
+// the installer writes one of five formats, the process scan matches the
 // rules in roster order.
 //
 // Adding an agent is a product decision (the roster is the owner's); then
@@ -19,7 +19,7 @@ import Foundation
 // also process-rule precedence (the first matching rule wins).
 
 package enum AgentID: String, CaseIterable, Identifiable, Hashable, Sendable, Codable {
-    case claude, codex, cursor, pi, copilot, opencode
+    case claude, codex, cursor, pi, copilot, opencode, antigravity
 
     package var id: String { rawValue }
 
@@ -48,7 +48,7 @@ package enum AgentID: String, CaseIterable, Identifiable, Hashable, Sendable, Co
     /// The order the person sees the agents in (Settings, the setup card,
     /// a report).
     package static let priority: [AgentID] = [
-        .claude, .codex, .cursor, .copilot, .opencode, .pi,
+        .claude, .codex, .cursor, .antigravity, .copilot, .opencode, .pi,
     ]
 
     /// Agents whose hook never reports a blocked session — they show running
@@ -284,11 +284,19 @@ package enum HookFormat: Sendable {
     /// A JavaScript module Pulse owns whole (a plugin, an extension),
     /// rendered from the launcher path and the event names.
     case module(render: @Sendable (_ launcher: String, _ events: [String]) -> String)
+    /// A hook file shared by every hook, keyed by hook name (Antigravity's
+    /// `hooks.json`): `{<name>: {Event: [<entry>]}}`. Pulse owns the one
+    /// root member `name`; an event with a `matcher` (a tool event) takes
+    /// `[{"matcher", "hooks": [{"type": "command", "command", "timeout"}]}]`,
+    /// any other the flat `[{"type": "command", "command", "timeout"}]`.
+    /// Only that member is rewritten (`JSONSplice`); it goes on removal,
+    /// and a file Pulse created goes with it.
+    case namedEntry(name: String)
 
     /// Pulse owns the whole file: it writes it, and removal deletes it.
     package var ownsFile: Bool {
         switch self {
-        case .nested, .versioned: return false
+        case .nested, .versioned, .namedEntry: return false
         case .ownedJSON, .module: return true
         }
     }
@@ -313,7 +321,9 @@ package enum OwnedCommand: Sendable, Equatable {
 /// prints nothing and exits 0; Claude and Codex entries also run `async`,
 /// and an async entry's decision output is never read — so an event whose
 /// only control is a decision, Claude's `PermissionDenied` `retry`, is
-/// observe-only there); and every install is reversible byte for byte.
+/// observe-only there; Copilot's and Antigravity's synchronous events are
+/// owner exceptions, silent because the launcher discards their stdout);
+/// and every install is reversible byte for byte.
 package struct HookContract: Sendable {
     package let format: HookFormat
     /// Home-relative file Pulse edits (or, for an owned format, owns whole).
@@ -684,7 +694,7 @@ package enum EndReason: String, CaseIterable, Sendable {
 package enum Agents {
     /// One adapter per `AgentID`, in declaration order.
     package static let all: [AgentSpec] = [
-        .claude, .codex, .cursor, .pi, .copilot, .opencode,
+        .claude, .codex, .cursor, .pi, .copilot, .opencode, .antigravity,
     ]
 
     private static let byID: [AgentID: AgentSpec] = Dictionary(

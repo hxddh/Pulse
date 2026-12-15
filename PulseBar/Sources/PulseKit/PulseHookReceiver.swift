@@ -81,7 +81,7 @@ package enum PulseHookReceiver {
             return HookPing.answer(nowMs: nowMs, at: logURL.map { $0.deletingLastPathComponent() }) ? 0 : 1
         }
         let agentRaw = (args.first ?? "claude").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        // Not one of the six — or another tool running this agent's hooks
+        // Not one of the roster — or another tool running this agent's hooks
         // as its own: there is no agent to write a line for.
         guard let agent = attributedAgent(agentRaw, environment: environment) else {
             DebugLog.write("attention reject agent=\(agentRaw)")
@@ -461,7 +461,7 @@ package enum PulseHookReceiver {
     // MARK: - Attribution
 
     /// The agent an invocation speaks for, or nil when it is none of the
-    /// supported six — or another tool running this agent's hooks as its
+    /// supported roster — or another tool running this agent's hooks as its
     /// own (`AgentSpec.foreignCallers`: Grok Build marks its calls to
     /// Claude's hooks), whose events must never land on this agent's row.
     package static func attributedAgent(_ raw: String, environment: [String: String]) -> AgentID? {
@@ -617,15 +617,22 @@ package struct HookContext: Equatable {
         "conversation_id", "conversationId",
     ]
 
+    /// The keys that list a session's workspace roots, read when the
+    /// payload gives no working directory.
+    package static let workspaceRootKeys = ["workspace_roots", "workspacePaths"]
+
     package init(payload: [String: Any], sessionKeys: [String] = HookContext.sessionKeys) {
         session = String(PulseHookReceiver.string(payload, keys: sessionKeys).prefix(80))
         transcript = PulseHookReceiver.string(payload, keys: [
             "transcript_path", "transcriptPath", "session_file", "sessionFile", "rollout_path",
         ])
         var dir = PulseHookReceiver.string(payload, keys: ["cwd", "directory", "workdir", "working_directory", "workspace_root"])
-        if dir.isEmpty, let roots = payload["workspace_roots"] as? [Any],
-           let first = roots.compactMap({ $0 as? String }).first {
-            dir = first
+        // No working directory (or an empty one): the first workspace root
+        // the payload lists.
+        for key in HookContext.workspaceRootKeys where dir.isEmpty {
+            if let roots = payload[key] as? [Any], let first = roots.compactMap({ $0 as? String }).first {
+                dir = first
+            }
         }
         cwd = dir.hasPrefix("/") ? String(dir.prefix(240)) : ""
         // A session named only by its transcript file (a vendor that sends

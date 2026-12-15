@@ -22,7 +22,7 @@ The checks are the ones that guard a real fact; prose checks went.
    `DebugLog.key` / `error` / `file`.
 4. Vendor sources — every agent has an entry in
    docs/vendor-formats.json with a `hooks` block: the roster is exactly the
-   six supported agents; each has a `HookContract` whose events are never
+   seven supported agents; each has a `HookContract` whose events are never
    a gating event, and its manifest entry names the source it was read from
    (repo + full commit, or docs URLs), the date, the same event list and a
    test file that mentions the agent; fields no primary source confirms are
@@ -53,7 +53,7 @@ MANIFEST = ROOT / "docs" / "vendor-formats.json"
 TESTS = ROOT / "PulseBar" / "Tests" / "PulseBarTests"
 FIXTURES = ROOT / "PulseBar" / "Tests" / "Fixtures" / "hooks"
 # The owner's roster. Adding an agent is a product decision.
-ROSTER = ["claude", "codex", "cursor", "pi", "copilot", "opencode"]
+ROSTER = ["claude", "codex", "cursor", "pi", "copilot", "opencode", "antigravity"]
 
 
 @dataclass
@@ -337,7 +337,7 @@ def check_hooks(text: str, roster: list[Agent], problems: list[str]) -> None:
                             f"(one of {sorted(answer_events)})")
     for raw, needed in (("copilot", "postToolUse"), ("codex", "PostToolUse"), ("claude", "PostToolUse"), ("pi", "tool_execution_end"),
                         ("opencode", "message.part.updated"), ("opencode", "session.tool.success"),
-                        ("cursor", "afterShellExecution")):
+                        ("cursor", "afterShellExecution"), ("antigravity", "PostToolUse")):
         agent = next((a for a in roster if a.raw == raw), None)
         if agent and needed not in agent.hook_events:
             problems.append(f"hooks — {raw}: {needed} is its per-tool activity (the answer to a block, the stall rule)")

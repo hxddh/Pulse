@@ -1,0 +1,23 @@
+{
+  "toolCall": {
+    "id": "toolu_01",
+    "name": "run_command",
+    "args": {
+      "CommandLine": "printenv API_TOKEN",
+      "WaitMsBeforeAsync": 5000
+    }
+  },
+  "stepIdx": 5,
+  "result": "Command exited with code 0.\n\nCommand output:\nexample-token-123\n",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "cwd": "/workspace/project",
+  "conversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+  "rootConversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+  "workspacePaths": [
+    "/workspace/project"
+  ],
+  "transcriptPath": "~/.gemini/antigravity/brain/ec33ebf9-0cba-4100-8142-c61503f6c587/.system_generated/logs/transcript.jsonl",
+  "artifactDirectoryPath": "~/.gemini/antigravity/brain/ec33ebf9-0cba-4100-8142-c61503f6c587",
+  "modelName": "gemini-3.6-flash-medium"
+}

@@ -339,7 +339,7 @@ final class StatusStore {
         }
     }
 
-    /// Which agents are on this Mac: six directory checks — and, for an
+    /// Which agents are on this Mac: one directory check per agent — and, for an
     /// agent whose config folder can be moved, whether the default one
     /// Pulse installs into is there.
     func refreshPresentAgents() {

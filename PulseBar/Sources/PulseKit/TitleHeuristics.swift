@@ -9,7 +9,7 @@ package enum TitleHeuristics {
     /// A last message or an error is at most this many characters.
     package static let lineLimit = 160
 
-    /// Placeholders the six agents (and their UIs) use for an untitled
+    /// Placeholders the agents (and their UIs) use for an untitled
     /// session — never a goal.
     package static let chromeTitles: Set<String> = [
         "-", "—", "none", "running", "active",

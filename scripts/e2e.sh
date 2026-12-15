@@ -62,7 +62,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/pulse-e2e.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 TEST_HOME="$WORK/home"
 SUPPORT="$TEST_HOME/Library/Application Support/Pulse"
-mkdir -p "$TEST_HOME"/{.claude,.codex,.cursor,.pi/agent,.copilot,.config/opencode}
+mkdir -p "$TEST_HOME"/{.claude,.codex,.cursor,.pi/agent,.copilot,.config/opencode,.gemini}
 export HOME="$TEST_HOME" CFFIXED_USER_HOME="$TEST_HOME" PULSE_HOME="$SUPPORT"
 
 # Run with a deadline: macOS has no `timeout`. A hook must never hang.
@@ -87,7 +87,7 @@ LAUNCHER="$SUPPORT/pulse-hook"
 [[ "$(cat "$SUPPORT/hook-runner.path")" == "$RUNNER" ]] || fail "hook-runner.path does not name the packaged app"
 [[ -s "$SUPPORT/hook-installs.json" ]] || fail "no install ledger in the throwaway home"
 for config in .claude/settings.json .codex/hooks.json .cursor/hooks.json .pi/agent/extensions/pulse.js \
-              .copilot/hooks/pulse.json .config/opencode/plugins/pulse.js; do
+              .copilot/hooks/pulse.json .config/opencode/plugins/pulse.js .gemini/config/hooks.json; do
   if ! grep -q "pulse-hook" "$TEST_HOME/$config" 2>/dev/null; then
     fail "$config does not run pulse-hook"
   fi

@@ -39,10 +39,10 @@ final class AgentCatalogTests: XCTestCase {
     }
 
     /// The owner's roster, and nothing else.
-    func testRosterIsTheSixSupportedAgents() {
+    func testRosterIsTheSevenSupportedAgents() {
         XCTAssertEqual(
             AgentID.allCases.map(\.rawValue),
-            ["claude", "codex", "cursor", "pi", "copilot", "opencode"]
+            ["claude", "codex", "cursor", "pi", "copilot", "opencode", "antigravity"]
         )
         XCTAssertNil(Agents.agent(named: "gemini"), "Gemini CLI is not supported")
         XCTAssertEqual(Set(AgentID.priority), Set(AgentID.allCases))
@@ -57,10 +57,12 @@ final class AgentCatalogTests: XCTestCase {
             XCTAssertEqual(id.waitingSource == .hooks, reportsBlocks.contains(id), id.rawValue)
         }
         // Codex's PermissionRequest fires before its own auto-review;
-        // Cursor has no observe-only block event.
+        // Cursor has no observe-only block event; Antigravity has no
+        // notification, permission or waiting event at all.
         XCTAssertEqual(AgentID.codex.waitingSource, .none)
         XCTAssertEqual(AgentID.cursor.waitingSource, .none)
-        XCTAssertEqual(AgentID.waitingNoneAgents, [.codex, .cursor])
+        XCTAssertEqual(AgentID.antigravity.waitingSource, .none)
+        XCTAssertEqual(AgentID.waitingNoneAgents, [.codex, .cursor, .antigravity])
     }
 
     /// Every agent's hook is the vendor's documented, non-blocking one.
@@ -78,6 +80,9 @@ final class AgentCatalogTests: XCTestCase {
         XCTAssertFalse(AgentID.codex.spec.hooks.events.contains { $0.name == "PermissionRequest" })
         XCTAssertFalse(AgentID.claude.spec.hooks.events.contains { $0.name == "PreToolUse" })
         XCTAssertFalse(AgentID.cursor.spec.hooks.events.contains { $0.name.hasPrefix("before") })
+        let antigravity = Set(AgentID.antigravity.spec.hooks.events.map(\.name))
+        XCTAssertFalse(antigravity.contains("PreToolUse"), "a tool gate")
+        XCTAssertFalse(antigravity.contains("PostInvocation"), "it can force a turn on or off")
     }
 }
 
@@ -249,12 +254,24 @@ final class AgentProcessesTests: XCTestCase {
             (.pi, "/opt/homebrew/bin/node /opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"),
             (.copilot, "/opt/homebrew/bin/copilot"),
             (.opencode, "opencode"),
+            (.antigravity, "/opt/homebrew/bin/agy"),
         ]
 
         XCTAssertEqual(Set(samples.map(\.0)), Set(AgentID.allCases))
         for (agent, argv) in samples {
             XCTAssertEqual(AgentProcesses.match(args: argv), agent, "\(agent.displayName): \(argv)")
         }
+    }
+
+    /// Antigravity's CLI is `agy`; its App and IDE are terminal hosts,
+    /// never agent processes (every window would be a ghost row), and
+    /// `agy acp` serves an IDE's sessions rather than being one.
+    func testAntigravityIsItsCLIOnly() {
+        XCTAssertEqual(AgentProcesses.match(args: "agy"), .antigravity)
+        XCTAssertNil(AgentProcesses.match(args: "/Applications/Antigravity.app/Contents/MacOS/Electron"))
+        XCTAssertNil(AgentProcesses.match(args: "/Applications/Antigravity IDE.app/Contents/MacOS/Electron"))
+        XCTAssertTrue(AgentProcesses.isService(args: "/opt/homebrew/bin/agy acp", arguments: AgentID.antigravity.spec.process.serviceArguments))
+        XCTAssertTrue(AgentID.antigravity.spec.process.requireTTYForProcessOnly)
     }
 
     /// The IDE and the `cursor-agent` CLI are one agent. The CLI's newer

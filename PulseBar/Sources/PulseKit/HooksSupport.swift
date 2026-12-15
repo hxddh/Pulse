@@ -72,7 +72,7 @@ package enum HooksSupport {
     /// (not every event of its contract, or one it no longer has), through
     /// a launcher that is not this Pulse's or cannot run, an outdated module
     /// version, or not at all.
-    /// Six small reads; Settings opening, an install and the launch call it
+    /// One small read per agent; Settings opening, an install and the launch call it
     /// — never the scan path.
     package static func inspect(_ agent: AgentID) -> Connection.Install {
         guard let text = try? String(contentsOf: HooksInstaller.configURL(for: agent), encoding: .utf8) else {

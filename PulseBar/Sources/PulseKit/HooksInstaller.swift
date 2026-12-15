@@ -166,6 +166,8 @@ package enum HooksInstaller {
             }
         case .versioned(let key):
             try edit(url) { try renderVersioned(agent, contract, existing: $0, key: key) }
+        case .namedEntry(let name):
+            try edit(url) { try renderNamedEntry(agent, contract, name: name, existing: $0) }
         case .ownedJSON, .module:
             try edit(url) { existing in
                 if let existing, !containsPulseMarker(existing) {
@@ -186,6 +188,8 @@ package enum HooksInstaller {
             changed = try revert(url) { try stripNested($0, path: url.path) }
         case .versioned:
             changed = try revert(url) { try stripVersioned($0, path: url.path) }
+        case .namedEntry(let name):
+            changed = try revert(url) { try stripNamedEntry($0, name: name, path: url.path) }
         case .ownedJSON, .module:
             changed = try revert(url) { _ in nil }
         }
@@ -205,7 +209,10 @@ package enum HooksInstaller {
         guard let root = try? JSONSerialization.jsonObject(with: Data(JSONSplice.splitBOM(text).body.utf8)) as? [String: Any] else {
             return nil
         }
-        let hooks = root["hooks"] as? [String: Any] ?? [:]
+        // A shared hook file keyed by hook name: Pulse's member only.
+        let member: String
+        if case .namedEntry(let name) = contract.format { member = name } else { member = "hooks" }
+        let hooks = root[member] as? [String: Any] ?? [:]
         var found: Set<String> = []
         for (event, value) in hooks {
             guard let entries = value as? [[String: Any]] else { continue }
@@ -303,6 +310,45 @@ package enum HooksInstaller {
         return try splice(existing, agent: agent, pulse: entries, version: true, dropEmptyHooks: false)
     }
 
+    /// `{<name>: {Event: [<entry>]}}` (Antigravity's `hooks.json`): Pulse's
+    /// one named member, every other byte as the person wrote it. A tool
+    /// event (one with a matcher) nests its handlers under the matcher; the
+    /// others list them flat. The timeout is in seconds.
+    package static func renderNamedEntry(_ agent: AgentID, _ contract: HookContract, name: String, existing: String?) throws -> String {
+        let path = configURL(for: agent).path
+        let root = try jsonObject(existing, path: path)
+        // A member of that name Pulse did not write is the person's.
+        if let member = root[name] {
+            guard let object = member as? [String: Any], containsPulseMarker(blob(object)) else {
+                throw InstallError.notOurs(path)
+            }
+        }
+        let entries = contract.events.map { event -> (String, [String]) in
+            let handler = JSONSplice.inlineObject([
+                ("type", literal("command")),
+                ("command", literal(hookCommand(agent: agent, event: event.name))),
+                ("timeout", String(hookTimeoutSeconds)),
+            ])
+            guard let matcher = event.matcher else { return (event.name, [handler]) }
+            return (event.name, [JSONSplice.inlineObject([("matcher", literal(matcher)), ("hooks", "[" + handler + "]")])])
+        }
+        return try namedSplice(existing ?? "", name: name, events: entries, path: path)
+    }
+
+    /// A shared hook file without Pulse's named member.
+    package static func stripNamedEntry(_ text: String, name: String, path: String) throws -> String? {
+        _ = try jsonObject(text, path: path)
+        return try namedSplice(text, name: name, events: [], path: path)
+    }
+
+    private static func namedSplice(_ text: String, name: String, events: [(String, [String])], path: String) throws -> String {
+        do {
+            return try JSONSplice.replacingMember(in: text, name: name, events: events, isPulse: containsPulseMarker)
+        } catch {
+            throw InstallError.invalidJSON(path, "not valid JSON")
+        }
+    }
+
     /// A file Pulse owns whole: a JSON hook file (Copilot's) or a module
     /// (the OpenCode plugin, the Pi extension).
     package static func ownedFile(_ agent: AgentID, _ contract: HookContract) -> String {
@@ -329,7 +375,7 @@ package enum HooksInstaller {
             return (try? serialize(root)) ?? "{}\n"
         case .module(let render):
             return render(launcherURL.path, contract.events.map(\.name))
-        case .nested, .versioned:
+        case .nested, .versioned, .namedEntry:
             return ""
         }
     }
@@ -338,12 +384,13 @@ package enum HooksInstaller {
     package static func isOwnedFormat(_ format: HookFormat) -> Bool {
         switch format {
         case .module, .ownedJSON: return true
-        case .nested, .versioned: return false
+        case .nested, .versioned, .namedEntry: return false
         }
     }
 
     /// The exact bytes Pulse expects on disk for an owned module/JSON file,
-    /// or `nil` for shared vendor configs (`.nested`, `.versioned`).
+    /// or `nil` for shared vendor configs (`.nested`, `.versioned`,
+    /// `.namedEntry`).
     package static func expectedOwnedContent(for agent: AgentID) -> String? {
         let contract = agent.spec.hooks
         guard isOwnedFormat(contract.format) else { return nil }

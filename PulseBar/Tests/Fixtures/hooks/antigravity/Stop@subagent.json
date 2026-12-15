@@ -1,0 +1,17 @@
+{
+  "executionNum": 0,
+  "terminationReason": "NO_TOOL_CALL",
+  "error": "",
+  "fullyIdle": true,
+  "continuationActive": false,
+  "hookEventName": "Stop",
+  "cwd": "/workspace/project",
+  "conversationId": "5b1d7e20-3c4a-4f61-9a2e-0d8c7b6a5f43",
+  "rootConversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+  "workspacePaths": [
+    "/workspace/project"
+  ],
+  "transcriptPath": "~/.gemini/antigravity/brain/5b1d7e20-3c4a-4f61-9a2e-0d8c7b6a5f43/.system_generated/logs/transcript.jsonl",
+  "artifactDirectoryPath": "~/.gemini/antigravity/brain/5b1d7e20-3c4a-4f61-9a2e-0d8c7b6a5f43",
+  "modelName": "gemini-3.6-flash-medium"
+}

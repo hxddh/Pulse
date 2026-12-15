@@ -95,7 +95,7 @@ record.
 | --- | --- |
 | `seq` | Positive integer, assigned by the appender under the lock: one past the last line's |
 | `ms` | Integer milliseconds since epoch, stamped by the writer |
-| `agent` | One of the six `AgentID` raw values: `claude`, `codex`, `cursor`, `pi`, `copilot`, `opencode` (`cursor-agent` / `cursor_agent` read as `cursor`) |
+| `agent` | One of the seven `AgentID` raw values: `claude`, `codex`, `cursor`, `pi`, `copilot`, `opencode`, `antigravity` (`cursor-agent` / `cursor_agent` read as `cursor`) |
 | `kind` | One of the kinds below, spelled exactly as listed |
 | `event` | The vendor's own name of the hook event that wrote the line (`PermissionRequest`, `tool_execution_end`, `session.status`); `pulse.dismiss` / `pulse.seen` for the app's own `dismiss`. ≤64 chars. Read by nobody's state — it says where a line came from: the why, the detail page's timeline, Settings' "heard" and the report cite it (only when it is a name: letters, digits, `_ . : -`) |
 | `session` | The vendor's session id; empty allowed (not for `tool`, `status`, `working`, `title`) |
@@ -177,8 +177,8 @@ differ (a parallel tool is not the answer). A `status` line never answers;
 for an agent whose own module sends every ask's reply
 (`AgentSpec.stepsAnswerBlocks` false: OpenCode) no step answers.
 
-The receiver writes one line for every event of one of the six agents it
-hears (exit 0 every time; an agent that is not one of the six, or another
+The receiver writes one line for every event of one of the seven agents it
+hears (exit 0 every time; an agent that is not one of the seven, or another
 tool running an agent's hooks as its own, writes nothing). State comes only
 from what an agent's own adapter read from one of its vendor events
 (`vendor-formats.md` has each agent's mapping): the kind words above are not

@@ -2,6 +2,39 @@
 
 All notable changes to Pulse are documented here.
 
+## 41.2.0 — Gravity（引力）
+
+第七个 Agent：**Google Antigravity**（App、`agy` CLI、IDE 共用一份 hook 配置），并把 41.1.0 写明的两条已知限制修掉。**事件日志仍是 v10，设置文件不变**，安装器多了一种「只占共享文件里一个具名成员」的写法，所以是 minor。
+
+### 新增 Antigravity（owner 决定，推翻 30.0.0「不引入 Antigravity」）
+
+- 安装到 `~/.gemini/config/hooks.json` 里一个名为 `pulse` 的成员：文件里别的内容一个字节都不动，移除时逐字节还原（文件是 Pulse 新建的就连文件一起删）；同名成员不是 Pulse 写的就拒绝安装、也绝不删除。
+- 听 4 个事件：`SessionStart`（会话开始）、`PreInvocation`（每次调用模型前：在跑）、`PostToolUse`（每个工具之后：步骤，命令 / 文件 / MCP 一眼可见，出错的步骤标红字）、`Stop`（回合结束：好了；你取消的是「已停止」，系统错误是失败的回合）。不装能拦截工具的 `PreToolUse`，也不装 `PostInvocation`。
+- **Antigravity 的 hook 不报告「在等你」**：它没有通知或权限事件，所以 Antigravity 的行只会是绿灯和「好了」，**永远不会变红**——和 Codex、Cursor 一样，设置里如实写「这个 Agent 不报告等待」。
+- 子 Agent 不是你：同一会话里子 Agent 的事件按 `rootConversationId` 归到主会话下，子 Agent 的结束不会把你的回合标成「好了」。
+- **owner 认可的例外**：Antigravity 的每个 hook 都是同步的，且都能返回决定。Pulse 的启动器把这些 hook 的标准输出全部丢弃、一律退出 0，所以不可能替你做任何决定；代价是每次调用模型前多一次毫秒级的 hook。
+- 格式来自 Antigravity 官方文档（2026-12-15 核对），没有在真机上录过真实负载；CLI 的可执行文件名 `agy`、旧版本是否带 `rootConversationId` 等写在 `docs/vendor-formats.json` 的 `unverified` 里。
+
+### 打磨原地审批
+
+- **切到终端，Claude 的原生提示立即出现**：请求到达后你才切到那个终端（或者它跑在 tmux 里、到达时判断不了），以前要等你点「终端」或等约 2 分钟超时；现在只要终端一到前台，Pulse 就立刻让路。
+- **不发数据的连接再也卡不住界面**：每个连接的第一帧改在独立队列上读，点「允许」时不会再被一个半开的连接拖住最多 1 秒。
+- 取消先于请求到达时不再留下点不动的卡片；socket 文件从创建那一刻就是 0600。
+- 托盘里的按钮换回系统标准控件：macOS 26 上它们自己就是 Liquid Glass 的样子，内容层不再自己画玻璃（不叠玻璃）。
+
+### 其他主流 Agent 的评估（这次没有加）
+
+按 Pulse 的硬约束评估——只装官方文档写明的、不拦截的 hook；红灯只来自厂商自己的「等你」事件：
+
+- **能变红、建议下一批加入**：**Qwen Code**（`~/.qwen/settings.json`，有 `Notification` 的 `permission_prompt` 与 `PermissionRequest`）、**Gemini CLI**（`Notification` 的 `ToolPermission`，只观察不拦截；30.0.0 因用户迁往 Antigravity 被删）、**Factory Droid**（与 Claude 同形的 `~/.factory/settings.json`，`Notification` 的 `permission_prompt`）。
+- **只能绿灯 / 好了**：Windsurf（Cascade hooks）、Kiro CLI（2.x / 3.x 配置格式正在迁移）、Cline（hook 是按事件命名的可执行文件，需要在它的面板里手动启用）。
+- **暂不支持**：Amp（只有插件，没有官方 hook 文档）；Kimi Code CLI（事件表与等待事件未核实）。
+
+### 已知限制
+
+- Antigravity 不会变红：它的 hook 里没有「等你」的事件，Pulse 不猜。
+- **由 owner 决定直接正式发布**：没有在真机上跑过 `scripts/smoke.sh`，Antigravity 也没有在真机上验证；分发包仍是 ad-hoc 签名、未公证的 `preview` 构建。
+
 ## 41.1.0 — Glass（琉璃）
 
 对 41.0.0 的深度复查：原地放行/拒绝的方向是对的，但它把「只看不动」变成了「能替你按下允许」，安全边界就必须一处不漏——这次修掉了复查找到的会让人「批准了没看到的东西」的几处问题，并把界面整体换成 macOS 26 的 Liquid Glass。**事件日志仍是 v10，设置文件不变**；本机 socket 只多一种可选请求，所以是 minor。
