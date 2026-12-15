@@ -92,6 +92,13 @@ import Foundation
 ///   ends every live session that pid ran. Nothing here guesses "running".
 package struct SessionBook: Equatable, Codable {
     package private(set) var sessions: [SessionKey: Session] = [:]
+    /// A subagent that runs as a session of its own (`AgentSpec
+    /// .subagentSessions`): its session's key → the session that called it.
+    /// Learned from the first line that names both (the subagent's start,
+    /// read as the caller's line by `sub`); every later line of the
+    /// subagent's own session is the caller's, spoken by that subagent —
+    /// one row per conversation, never one per subagent.
+    package private(set) var callers: [SessionKey: String] = [:]
 
     /// The one window for "the same ask, said twice": a re-raise inside it
     /// is the same block, a turn ending inside it is held, a dismissed
@@ -127,7 +134,8 @@ package struct SessionBook: Equatable, Codable {
     /// timeline changed — an `ignored` line, or one that moves nothing, is
     /// heard and changes nothing.
     @discardableResult
-    package mutating func apply(_ record: AttentionRecord, nowMs: Int64) -> Bool {
+    package mutating func apply(_ incoming: AttentionRecord, nowMs: Int64) -> Bool {
+        let record = routed(incoming)
         let kind = record.kind
         guard record.ms > 0, record.ms <= nowMs + Self.clockFutureToleranceMs else { return false }
         if kind == .ignored {
@@ -181,6 +189,29 @@ package struct SessionBook: Equatable, Codable {
             atMs: ms
         )
         return land(session, before: before) || superseded
+    }
+
+    /// The line as the conversation it belongs to: a subagent's own session
+    /// speaks in its caller's (`callers`). Learns a caller from a line by a
+    /// subagent whose agent runs its subagents as sessions.
+    private mutating func routed(_ record: AttentionRecord) -> AttentionRecord {
+        guard record.agent.spec.subagentSessions else { return record }
+        let spelled = record.session.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sub = record.sub.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !sub.isEmpty, !spelled.isEmpty, sub != spelled {
+            let child = SessionKey(record.agent, sub)
+            if callers[child] == nil {
+                callers[child] = spelled
+                // A row it made before its caller was known goes.
+                sessions.removeValue(forKey: child)
+            }
+            return record
+        }
+        guard sub.isEmpty, !spelled.isEmpty, let caller = callers[SessionKey(record.agent, spelled)] else { return record }
+        var copy = record
+        copy.session = caller
+        copy.sub = spelled
+        return copy
     }
 
     /// For a single-session CLI agent, a new session id on the same live PID
@@ -390,7 +421,7 @@ package struct SessionBook: Equatable, Codable {
                 if kind == .done { answerOwned(owned, record: record, in: &session) }
                 return
             }
-            _ = clear(&session, at: ms, dismissal: kind == .dismiss, event: event)
+            _ = clear(&session, at: ms, dismissal: record.isSetAside, event: event)
 
         case .ended:
             if case .sub = speaker {
@@ -527,9 +558,15 @@ package struct SessionBook: Equatable, Codable {
     }
 
     private func note(_ record: AttentionRecord, ms: Int64, into session: inout Session) {
+        // The row's folder is where the conversation is: set by its first
+        // line, moved only by the person's own start or prompt — a tool that
+        // `cd`s elsewhere mid-turn does not move the project.
         let cwd = ContentSanitizer.redact(record.cwd)
-        if !cwd.isEmpty { session.cwd = cwd }
-        if !record.meta.branch.isEmpty {
+        let main = record.sub.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !cwd.isEmpty, session.cwd.isEmpty || (main && (record.kind == .start || record.kind == .working)) {
+            session.cwd = cwd
+        }
+        if !record.meta.branch.isEmpty, cwd.isEmpty || cwd == session.cwd {
             session.branch = LineMeta.clean(ContentSanitizer.redact(record.meta.branch), limit: LineMeta.branchLimit)
         }
         if record.pid > 1, record.pid != session.pid {
@@ -837,7 +874,8 @@ package struct SessionBook: Equatable, Codable {
             // `Notification` after the `PermissionRequest` the person
             // dismissed). After the vendor's own "resolved" the same ask
             // again is a new ask, and is raised.
-            session.clearedBlock = dismissal
+            // An answer given in Pulse is echoed the same way.
+            session.clearedBlock = dismissal || event == AttentionRecord.answeredEvent
                 ? ClearedBlock(kind: block.kind, ask: block.ask, sinceMs: block.sinceMs, clearedMs: ms)
                 : nil
             if let held = session.heldTurn {
@@ -865,11 +903,11 @@ package struct SessionBook: Equatable, Codable {
     private mutating func resolve(_ key: SessionKey, record: AttentionRecord) -> Bool {
         let ms = record.ms
         guard var session = sessions[key],
-              Self.clear(&session, at: ms, dismissal: record.kind == .dismiss, event: record.event)
+              Self.clear(&session, at: ms, dismissal: record.isSetAside, event: record.event)
         else { return false }
         if ms >= session.lastEventMs { session.lastEvent = record.event }
         session.lastEventMs = max(session.lastEventMs, ms)
-        let effect: Effect = record.kind == .done ? .resolved
+        let effect: Effect = record.kind == .done || record.event == AttentionRecord.answeredEvent ? .resolved
             : record.event == AttentionRecord.seenEvent ? .seen : .dismissed
         Self.hear(&session, Heard(ms: ms, event: record.event, effect: effect))
         sessions[key] = session
@@ -945,12 +983,19 @@ package struct SessionBook: Equatable, Codable {
 
     // MARK: - Bounds
 
-    /// Drops sessions quiet for longer than `retentionMs`, and keeps at most
+    /// Drops sessions quiet for longer than `retentionMs` (unless their
+    /// process lives), and keeps at most
     /// `maxSessions` (ended ones go first, then the quietest).
     @discardableResult
     package mutating func prune(nowMs: Int64) -> Bool {
         let before = sessions
-        sessions = sessions.filter { nowMs - $0.value.lastEventMs <= Self.retentionMs }
+        let beforeCallers = callers
+        // A session whose process is known and lives is kept however quiet
+        // it is: its exit ends it. Dropping it would leave its process
+        // unclaimed — the same terminal back as a process-only row.
+        sessions = sessions.filter { _, session in
+            nowMs - session.lastEventMs <= Self.retentionMs || (session.pid > 1 && !session.isEnded)
+        }
         if sessions.count > Self.maxSessions {
             let keep = sessions.values
                 .sorted { a, b in
@@ -963,6 +1008,8 @@ package struct SessionBook: Equatable, Codable {
             let kept = Set(keep)
             sessions = sessions.filter { kept.contains($0.key) }
         }
-        return sessions != before
+        // A subagent whose caller is gone goes with it.
+        callers = callers.filter { sessions[SessionKey($0.key.agent, $0.value)] != nil }
+        return sessions != before || callers != beforeCallers
     }
 }

@@ -85,8 +85,12 @@ final class DecisionBroker {
         heldHookPIDs.removeValue(forKey: pending.id)
         updateActivationObserver()
         let delivered = server.resolve(id: pending.id, verdict: verdict)
-        if verdict == .allow || verdict == .deny {
+        // Only an answer the agent received closes the wait: one that did
+        // not arrive leaves the row red and its banner up — the prompt is
+        // open in the terminal.
+        if delivered, verdict == .allow || verdict == .deny {
             model.notifier.dismissed(key)
+            model.markAnswered(key)
         }
         DebugLog.write("decision resolved verdict=\(verdict.rawValue) delivered=\(delivered)")
         return delivered

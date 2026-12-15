@@ -611,6 +611,13 @@ final class StatusStore {
         writeDismissal(row, event: AttentionRecord.seenEvent)
     }
 
+    /// The person answered the wait in Pulse and the agent got it: the
+    /// block is over now, not when the tool it allowed finishes.
+    func markAnswered(_ key: SessionKey) {
+        guard let row = rows.first(where: { $0.key == key }), row.isBlocked else { return }
+        writeDismissal(row, event: AttentionRecord.answeredEvent)
+    }
+
     func dismissWaiting(_ row: AgentRow) {
         guard row.isBlocked else { return }
         broker.passIfPending(key: row.key)

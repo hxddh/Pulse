@@ -138,7 +138,16 @@ package struct TrayRowModel: Equatable {
         } else if row.isProcessOnly {
             subtitle = L10n.t(.processOnlyN, lang)
         } else if case .recent(let reason) = row.status {
-            subtitle = reason == .dismissedWait ? L10n.t(.recentDismissed, lang) : L10n.t(.recentN, lang)
+            // What it last said, when it said something; else why it is
+            // quiet.
+            switch reason {
+            case .dismissedWait:
+                subtitle = row.usefulTask == nil ? nil : L10n.t(.recentDismissed, lang)
+            case .silent, .quiet:
+                subtitle = stepSubtitle(facts: facts, lang: lang)
+            case .atPrompt, .ended:
+                subtitle = facts.lastWords.isEmpty ? nil : truncate(facts.lastWords, 110)
+            }
         }
 
         let ageText = rowAge(row: row, facts: facts, nowMs: nowMs, lang: lang)
@@ -180,6 +189,13 @@ package struct TrayRowModel: Equatable {
         if row.isYourTurn {
             return L10n.t(.yourTurn, lang)
         }
+        if case .recent(let reason) = row.status {
+            switch reason {
+            case .dismissedWait: return L10n.t(.recentDismissed, lang)
+            case .silent, .quiet: return L10n.t(.stalledQuiet, lang)
+            case .atPrompt, .ended: return L10n.t(.timelineAtPrompt, lang)
+            }
+        }
         return L10n.t(row.isProcessOnly ? .processOnly : .running, lang)
     }
 
@@ -204,6 +220,10 @@ package struct TrayRowModel: Equatable {
         }
         if facts.turnStartMs > 0, row.isRunning {
             return L10n.duration(max(0, Double(nowMs - facts.turnStartMs) / 1000.0), lang)
+        }
+        // A quiet row says when it was last heard from.
+        if row.isRecent, facts.lastEventMs > 0 {
+            return L10n.ago(min(facts.lastEventMs, nowMs), nowMs: nowMs, lang)
         }
         return ""
     }

@@ -60,7 +60,17 @@ package enum HooksInstaller {
 
     package static func hookCommand(agent: AgentID, event: String) -> String {
         let launcher = launcherURL.path
-        let quoted = launcher.contains(" ") ? "\"\(launcher)\"" : launcher
+        // Bare when every character is plain; in double quotes for a space;
+        // in single quotes when the shell would read anything in it.
+        let plain = launcher.allSatisfy { $0.isLetter || $0.isNumber || "/._-+@:,".contains($0) }
+        let quoted: String
+        if plain {
+            quoted = launcher
+        } else if !launcher.contains(where: { "\"$`\\!".contains($0) }) {
+            quoted = "\"\(launcher)\""
+        } else {
+            quoted = "'" + launcher.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
         return "\(quoted) \(agent.rawValue) \(event)"
     }
 
@@ -563,8 +573,12 @@ package enum HooksInstaller {
         let text = try render(current)
         var ledger = loadLedger()
         var entry: LedgerEntry
-        if let prior = ledger[target.path], prior.written == current {
-            // Pulse wrote what is there: the first install's record stands.
+        if let prior = ledger[target.path], prior.written == current || current.map(containsPulseMarker) == true {
+            // Pulse wrote what is there — or the vendor has edited the file
+            // since, around Pulse's entries: the first install's record
+            // stands (what the file was, the folders Pulse made). A revert
+            // restores the original only while the file is exactly what
+            // Pulse last wrote; otherwise it strips Pulse's entries.
             entry = prior
         } else {
             let pristine = current.map { !containsPulseMarker($0) } ?? true

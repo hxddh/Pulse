@@ -217,6 +217,12 @@ package struct AgentRow: Identifiable, Hashable {
         /// before Pulse was running. Ephemeral: once a hook event names its
         /// session, the process belongs to that row.
         case processOnly
+
+        /// Red: blocked on the person.
+        package var isWaiting: Bool {
+            if case .needsYou = self { return true }
+            return false
+        }
     }
 
     /// Why a session is shown as recent rather than live.
@@ -263,7 +269,12 @@ package struct AgentRow: Identifiable, Hashable {
     // MARK: What it is
 
     /// The session's title: its first prompt that says something.
-    package var task: String = ""
+    package var task: String = "" {
+        didSet { usefulTask = TitleHeuristics.usefulTitle(task, agentName: agent.displayName) }
+    }
+    /// The task, when it is a real goal — read once when the task is set
+    /// (the sort and every redraw ask).
+    package private(set) var usefulTask: String?
     package var status: Status
 
     package init(key: SessionKey, status: Status = .recent(.atPrompt)) {
@@ -341,8 +352,6 @@ package struct AgentRow: Identifiable, Hashable {
     /// The project a row shows beside the agent: its folder's short name.
     package var project: String { TitleHeuristics.shortProject(cwd) }
 
-    /// The task, when it is a real goal.
-    package var usefulTask: String? { TitleHeuristics.usefulTitle(task, agentName: agent.displayName) }
 
     /// Where this session lives, written the way a person would write it.
     package var displayPath: String {

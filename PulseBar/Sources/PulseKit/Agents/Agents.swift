@@ -560,6 +560,11 @@ package struct AgentSpec: Sendable {
     /// Starting a new session id on the same live PID cleanly supersedes the
     /// prior session on that PID.
     package let singleSessionPerProcess: Bool
+    /// Its subagents run as sessions of their own, each line keyed by the
+    /// subagent's session; a subagent's line read as its caller's (`sub` set
+    /// to the subagent's session) is how the book learns which conversation
+    /// it belongs to (`SessionBook.callers`).
+    package let subagentSessions: Bool
     /// Events without a session id (e.g. Pi `--no-session`) are ignored
     /// instead of creating a folder-keyed row.
     package let requiresSessionID: Bool
@@ -594,6 +599,7 @@ package struct AgentSpec: Sendable {
         subagentKeys: [String] = [],
         reportsOwnPID: Bool = false,
         singleSessionPerProcess: Bool = false,
+        subagentSessions: Bool = false,
         requiresSessionID: Bool = false,
         sessionKeys: [String] = HookContext.sessionKeys,
         toolCategories: [String: StepCategory] = [:],
@@ -612,6 +618,7 @@ package struct AgentSpec: Sendable {
         self.subagentKeys = subagentKeys
         self.reportsOwnPID = reportsOwnPID
         self.singleSessionPerProcess = singleSessionPerProcess
+        self.subagentSessions = subagentSessions
         self.requiresSessionID = requiresSessionID
         self.sessionKeys = sessionKeys
         self.toolCategories = toolCategories

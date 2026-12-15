@@ -98,6 +98,7 @@ extension SessionBook {
         case .done:
             return .resolved
         case .dismiss:
+            if record.event == AttentionRecord.answeredEvent { return .resolved }
             return record.event == AttentionRecord.seenEvent ? .seen : .dismissed
         case .stopped:
             return .stopped
