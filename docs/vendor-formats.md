@@ -181,8 +181,11 @@ session `subagent_id` (`AgentSpec.subagentKeys`): the line's `sub`
 column; Antigravity's subagent conversation is its own `conversationId`
 when it differs from `rootConversationId` (the session); Qwen Code's
 subagent events carry `agent_id`. A Droid Task subagent runs in a session
-of its own (`calling_session_id` names its caller): its own row, never the
-person's. A subagent's line never answers the main agent's block (or another
+of its own; its `SessionStart` and `SubagentStop` name the caller
+(`calling_session_id`): the adapter writes such a line under the caller with
+`sub` = the subagent's session, and the book reads every later line of that
+session as the caller's, by the subagent (`AgentSpec.subagentSessions`,
+`SessionBook.callers`) — one row per conversation. A subagent's line never answers the main agent's block (or another
 subagent's), never revives an ended turn, and its prompt is not the person's
 (`attention-protocol.md`, reader rules). OpenCode's plugin folds a child
 session's asks (and their answers) into the root session, sends its steps
@@ -287,7 +290,7 @@ events carry: its status line is marked with the name.
 | | `UserPromptSubmit` | `working` (message = `prompt`) |
 | | `PostToolUse` (*payload*) | `tool` (tool = `tool_name`, message = its target; an MCP tool `<server>___<tool>` → `server · tool`, `cat` = `mcp`; `tool_response` is never read) |
 | | `Notification` (*payload*) | `permission_prompt` → `permission`, `elicitation_dialog` → `question` (ask = `message`); `idle_prompt` → `idle` |
-| | `Stop` / `SubagentStop` | `turn` (a subagent's on its own session) |
+| | `Stop` / `SubagentStop` | `turn` (a subagent's: the caller's line, `sub` = the subagent's session) |
 | | `PreToolUse` / `PostInvocation` | never installed (a tool gate; a turn's continue / terminate) |
 
 **What Claude says without a prompt.** Claude runs `PermissionRequest`
@@ -297,7 +300,10 @@ a wait: the line is `ignored`, "no prompt can be shown" — `permission_mode`
 `dontAsk`, or a Claude process running `-p` / `--print` without
 `--permission-prompt-tool` (its argv, `AgentProcessRule.promptlessFlags`).
 With that flag (the Agent SDK's host — Claude Desktop, the VS Code
-extension) it does show its prompt and stays a wait.
+extension) it does show its prompt and stays a wait. A run nobody sits at
+is no conversation of the person's either: every line of such a process
+(any agent with `promptlessFlags`: `claude -p`, `qwen -p`, `pi -p`,
+`droid exec`) is `ignored`, "no prompt can be shown" — heard, never a row.
 
 **Silenced installs.** Settings → Hooks reads, never writes, what keeps an
 installed hook from running (`HookContract.offSwitches`,
