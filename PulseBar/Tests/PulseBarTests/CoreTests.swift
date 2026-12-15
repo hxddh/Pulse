@@ -52,7 +52,7 @@ final class AgentCatalogTests: XCTestCase {
 
     /// Waiting by evidence — only a vendor hook that reports a block.
     func testWaitingComesOnlyFromAVendorBlockEvent() {
-        let reportsBlocks: Set<AgentID> = [.claude, .copilot, .opencode, .pi]
+        let reportsBlocks: Set<AgentID> = [.claude, .copilot, .opencode, .pi, .qwen, .droid]
         for id in AgentID.allCases {
             XCTAssertEqual(id.waitingSource == .hooks, reportsBlocks.contains(id), id.rawValue)
         }
