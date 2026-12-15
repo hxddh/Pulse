@@ -1,5 +1,5 @@
 {
-  "about": "What each hook payload in this folder becomes when the receiver reads it: the line's kind, or ignored:<why>. A file is <agent>/<event>[@variant].json — the payload as the installed hook hands it to pulse-hook (stdin for Claude, Codex, Cursor and Copilot; the last argument for the Pi extension and the OpenCode plugin, in the shape those modules send). Reconstructed from each contract's pinned source (docs/vendor-formats.json), not captured from a live run; fields no primary source confirms are listed there as unverified. Every installed event has its <event>.json (scripts/catalog_check.py). Read by VendorFormatTests (in process) and scripts/e2e.sh (through the packaged app).",
+  "about": "What each hook payload in this folder becomes when the receiver reads it: the line's kind, or ignored:<why>. A file is <agent>/<event>[@variant].json — the payload as the installed hook hands it to pulse-hook (stdin for every hook but the two modules; the last argument for the Pi extension and the OpenCode plugin, in the shape those modules send). Reconstructed from each contract's pinned source (docs/vendor-formats.json), not captured from a live run; fields no primary source confirms are listed there as unverified. Every installed event has its <event>.json (scripts/catalog_check.py). Read by VendorFormatTests (in process) and scripts/e2e.sh (through the packaged app).",
   "expected": {
     "claude/Notification": "permission",
     "claude/Notification@agent_needs_input": "ignored:may be about another session",
@@ -125,7 +125,37 @@
     "antigravity/Stop": "turn",
     "antigravity/Stop@canceled": "stopped",
     "antigravity/Stop@error": "failed",
-    "antigravity/Stop@subagent": "turn"
+    "antigravity/Stop@subagent": "turn",
+    "qwen/Notification": "permission",
+    "qwen/Notification@auth_success": "ignored:says nothing Pulse shows",
+    "qwen/Notification@idle_prompt": "idle",
+    "qwen/PermissionDenied": "status",
+    "qwen/PermissionRequest": "permission",
+    "qwen/PostCompact": "status",
+    "qwen/PostCompact@manual": "ignored:says nothing Pulse shows",
+    "qwen/PostToolUse": "tool",
+    "qwen/PostToolUse@mcp": "tool",
+    "qwen/PostToolUseFailure": "tool",
+    "qwen/PostToolUseFailure@interrupt": "stopped",
+    "qwen/SessionEnd": "end",
+    "qwen/SessionStart": "start",
+    "qwen/Stop": "turn",
+    "qwen/StopFailure": "failed",
+    "qwen/SubagentStart": "start",
+    "qwen/SubagentStop": "turn",
+    "qwen/UserPromptSubmit": "working",
+    "droid/Notification": "permission",
+    "droid/Notification@elicitation_dialog": "question",
+    "droid/Notification@idle_prompt": "idle",
+    "droid/PostToolUse": "tool",
+    "droid/PostToolUse@Create": "tool",
+    "droid/PostToolUse@mcp": "tool",
+    "droid/SessionEnd": "end",
+    "droid/SessionStart": "start",
+    "droid/SessionStart@subagent": "start",
+    "droid/Stop": "turn",
+    "droid/SubagentStop": "turn",
+    "droid/UserPromptSubmit": "working"
   },
   "fields": {
     "claude/PostToolUse": {
@@ -321,6 +351,53 @@
     },
     "antigravity/Stop@subagent": {
       "sub": "5b1d7e20-3c4a-4f61-9a2e-0d8c7b6a5f43"
+    },
+    "qwen/PostToolUse": {
+      "tool": "run_shell_command",
+      "cat": "shell",
+      "took": "3120",
+      "message": "npm test -- login"
+    },
+    "qwen/PostToolUse@mcp": {
+      "tool": "linear · create_issue",
+      "cat": "mcp"
+    },
+    "qwen/PostToolUseFailure": {
+      "tool": "run_shell_command",
+      "cat": "shell",
+      "err": "1",
+      "took": "2210",
+      "meta": "err=Command exited with code 1"
+    },
+    "qwen/PostCompact": {
+      "message": "compacted"
+    },
+    "qwen/SessionEnd": {
+      "meta": "why=exitAtPrompt"
+    },
+    "qwen/SubagentStart": {
+      "sub": "sub-7f3a",
+      "meta": "type=Explorer"
+    },
+    "qwen/StopFailure": {
+      "message": "Rate limit exceeded"
+    },
+    "droid/PostToolUse": {
+      "tool": "Execute",
+      "cat": "shell",
+      "message": "npm test"
+    },
+    "droid/PostToolUse@Create": {
+      "tool": "Create",
+      "cat": "edit"
+    },
+    "droid/PostToolUse@mcp": {
+      "tool": "linear · create_issue",
+      "cat": "mcp",
+      "message": ""
+    },
+    "droid/SessionEnd": {
+      "meta": "why=exitAtPrompt"
     }
   }
 }

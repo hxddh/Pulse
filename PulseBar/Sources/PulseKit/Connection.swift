@@ -209,8 +209,9 @@ package struct Connection: Equatable, Sendable {
 
     /// The vendor setting that silences hooks, first of `switches` that is
     /// set: each names a file (or a folder of `*.json`), read by `read`
-    /// (nil: absent or unreadable) and listed by `list`; a top-level `key`
-    /// that is JSON `true`. A file that is not a JSON object says nothing.
+    /// (nil: absent or unreadable) and listed by `list`; a `key` (dotted for
+    /// a nested one: `hooks.hooksDisabled`) that is JSON `true`. A file that
+    /// is not a JSON object says nothing.
     /// Pure.
     package static func offBy(
         _ switches: [HookSwitch], read: (String) -> String?, list: (String) -> [String]
@@ -222,12 +223,21 @@ package struct Connection: Equatable, Sendable {
             for file in files {
                 guard let text = read(file), let data = text.data(using: .utf8),
                       let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                      let value = object[flip.key] as? Bool, value
+                      let value = value(at: flip.key, in: object) as? Bool, value
                 else { continue }
                 return flip.caveat
             }
         }
         return nil
+    }
+
+    /// The value at a dotted key path; nil where any step is missing.
+    private static func value(at path: String, in object: [String: Any]) -> Any? {
+        var current: Any? = object
+        for step in path.split(separator: ".") {
+            current = (current as? [String: Any])?[String(step)]
+        }
+        return current
     }
 
     /// Whether the agent's movable config folder is missing while the agent

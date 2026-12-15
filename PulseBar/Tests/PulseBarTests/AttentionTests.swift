@@ -847,6 +847,66 @@ final class PulseHookReceiverTests: XCTestCase {
         XCTAssertFalse(try String(contentsOf: log, encoding: .utf8).contains("SECRET-OUTPUT"), "a tool's output is never read")
     }
 
+    // MARK: - Qwen Code and Droid (Claude's shape)
+
+    /// Qwen Code reads like Claude: the dialog's PermissionRequest names the
+    /// tool call, its Notification says the same wait in words, a step
+    /// names its tool and command, a failed one its error's first line, an
+    /// MCP tool its server and tool. A `-p` run can ask nobody. A tool's
+    /// output and a compaction's summary are never read.
+    func testQwenReadsLikeClaude() throws {
+        let base = #""session_id":"q1","cwd":"/Users/me/app","timestamp":"2026-12-15T03:10:00Z""#
+        deliver("qwen", "PermissionRequest", "{\(base),\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"run_shell_command\",\"tool_input\":{\"command\":\"rm -rf dist\"}}")
+        deliver("qwen", "Notification", "{\(base),\"hook_event_name\":\"Notification\",\"notification_type\":\"permission_prompt\",\"message\":\"Qwen Code needs your permission\"}")
+        deliver("qwen", "PostToolUse", "{\(base),\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"run_shell_command\",\"tool_input\":{\"command\":\"rm -rf dist\"},\"tool_response\":{\"llmContent\":\"SECRET-OUTPUT\"},\"duration_ms\":812}")
+        deliver("qwen", "PostToolUseFailure", "{\(base),\"hook_event_name\":\"PostToolUseFailure\",\"tool_name\":\"run_shell_command\",\"tool_input\":{\"command\":\"npm test\"},\"error\":\"exit 1\\nmore\"}")
+        deliver("qwen", "PostToolUse", "{\(base),\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"mcp__linear__create_issue\",\"tool_input\":{}}")
+        deliver("qwen", "PostCompact", "{\(base),\"hook_event_name\":\"PostCompact\",\"trigger\":\"auto\",\"compact_summary\":\"SECRET-SUMMARY\"}")
+        deliver("qwen", "PermissionRequest", "{\(base),\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"run_shell_command\",\"tool_input\":{\"command\":\"ls\"}}", argv: ["qwen", "-p", "list files"])
+        deliver("qwen", "PreToolUse", "{\(base),\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"run_shell_command\"}")
+        let lines = records()
+        XCTAssertEqual(lines.map(\.kind), [.permission, .permission, .tool, .tool, .tool, .status])
+        XCTAssertEqual(lines[0].message, "run_shell_command: rm -rf dist")
+        XCTAssertEqual(lines[2].tool, "run_shell_command")
+        XCTAssertEqual(lines[2].category, .shell)
+        XCTAssertEqual(lines[2].tookMs, 812)
+        XCTAssertTrue(lines[3].failed)
+        XCTAssertEqual(lines[3].meta.err, "exit 1")
+        XCTAssertEqual(lines[4].tool, "linear · create_issue")
+        XCTAssertEqual(lines[4].category, .mcp)
+        XCTAssertEqual(lines[5].message, "compacted")
+        XCTAssertEqual(ignored(), [PulseHookReceiver.Ignored.noPrompt.rawValue, PulseHookReceiver.Ignored.notInstalled.rawValue])
+        let text = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertFalse(text.contains("SECRET-OUTPUT"), "a tool's output is never read")
+        XCTAssertFalse(text.contains("SECRET-SUMMARY"), "a compaction's summary is never read")
+    }
+
+    /// Droid waits through Notification only: a tool-call approval is a
+    /// permission, an elicitation dialog a question, a minute at rest idle.
+    /// An MCP tool is `<server>___<tool>` in its payload. A Task subagent's
+    /// session is its own. PreToolUse is a gate, never installed.
+    func testDroidReadsItsNotificationsAndSteps() throws {
+        let base = #""session_id":"d1","cwd":"/Users/me/app","permission_mode":"auto-low""#
+        deliver("droid", "Notification", "{\(base),\"hook_event_name\":\"Notification\",\"notification_type\":\"permission_prompt\",\"message\":\"Droid needs your permission to run Execute\"}")
+        deliver("droid", "PostToolUse", "{\(base),\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Execute\",\"tool_input\":{\"command\":\"npm test\"},\"tool_response\":{\"stdout\":\"SECRET-OUTPUT\"}}")
+        deliver("droid", "PostToolUse", "{\(base),\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"linear___create_issue\",\"tool_input\":{\"title\":\"x\"}}")
+        deliver("droid", "Notification", "{\(base),\"hook_event_name\":\"Notification\",\"notification_type\":\"elicitation_dialog\",\"message\":\"Pick a port\"}")
+        deliver("droid", "Notification", "{\(base),\"hook_event_name\":\"Notification\",\"notification_type\":\"idle_prompt\",\"message\":\"Factory CLI is waiting for your input\"}")
+        deliver("droid", "SubagentStop", #"{"session_id":"d1-sub","cwd":"/Users/me/app","hook_event_name":"SubagentStop","calling_session_id":"d1"}"#)
+        deliver("droid", "PreToolUse", "{\(base),\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Execute\"}")
+        let lines = records()
+        XCTAssertEqual(lines.map(\.kind), [.permission, .tool, .tool, .question, .idle, .turn])
+        XCTAssertEqual(lines[0].message, "Droid needs your permission to run Execute")
+        XCTAssertEqual(lines[1].tool, "Execute")
+        XCTAssertEqual(lines[1].category, .shell)
+        XCTAssertEqual(lines[2].tool, "linear · create_issue")
+        XCTAssertEqual(lines[2].category, .mcp)
+        XCTAssertEqual(lines[3].message, "Pick a port")
+        XCTAssertEqual(lines[5].session, "d1-sub", "a Task subagent's session is its own")
+        XCTAssertEqual(ignored(), [PulseHookReceiver.Ignored.notInstalled.rawValue], "PreToolUse is a gate, never installed")
+        XCTAssertFalse(try String(contentsOf: log, encoding: .utf8).contains("SECRET-OUTPUT"))
+    }
+
     // MARK: - Pi (extension events)
 
     /// A Pi prompt with no title never says its event's
@@ -1876,6 +1936,50 @@ final class HooksInstallerTests: XCTestCase {
         XCTAssertEqual(read(path), theirs)
     }
 
+    /// Qwen Code's entries run in the background, like Claude's; Droid has
+    /// no background hooks, so its entries carry no `async` and its own
+    /// `hooksDisabled` inside `hooks` is kept — and read, never written.
+    func testQwenAndDroidUseTheNestedShape() throws {
+        try FileManager.default.createDirectory(at: tempHome.appendingPathComponent(".qwen"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: tempHome.appendingPathComponent(".factory"), withIntermediateDirectories: true)
+        let qwenOriginal = "{\n  \"model\": {\"name\": \"qwen3-coder-plus\"}\n}\n"
+        try write(".qwen/settings.json", qwenOriginal)
+        let droidOriginal = "{\n  \"model\": \"glm-4.6\",\n  \"hooks\": {\"hooksDisabled\": false}\n}\n"
+        try write(".factory/settings.json", droidOriginal)
+        XCTAssertEqual(try HooksInstaller.install(agents: [.qwen, .droid]).map(\.failure), [nil, nil])
+
+        let qwen = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(XCTUnwrap(read(".qwen/settings.json")).utf8)) as? [String: Any])
+        let qwenHooks = try XCTUnwrap(qwen["hooks"] as? [String: Any])
+        XCTAssertEqual(Set(qwenHooks.keys), Set(AgentID.qwen.spec.hooks.events.map(\.name)))
+        let permission = try XCTUnwrap(((qwenHooks["PermissionRequest"] as? [[String: Any]])?.first?["hooks"] as? [[String: Any]])?.first)
+        XCTAssertEqual(permission["async"] as? Bool, true, "Qwen never reads a decision from Pulse")
+        XCTAssertEqual((qwenHooks["Notification"] as? [[String: Any]])?.first?["matcher"] as? String, "permission_prompt|idle_prompt")
+
+        let droidText = try XCTUnwrap(read(".factory/settings.json"))
+        let droid = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(droidText.utf8)) as? [String: Any])
+        let droidHooks = try XCTUnwrap(droid["hooks"] as? [String: Any])
+        XCTAssertEqual(droidHooks["hooksDisabled"] as? Bool, false, "the person's switch stays")
+        XCTAssertEqual(Set(droidHooks.keys), Set(AgentID.droid.spec.hooks.events.map(\.name)).union(["hooksDisabled"]))
+        for event in AgentID.droid.spec.hooks.events {
+            let entry = try XCTUnwrap(((droidHooks[event.name] as? [[String: Any]])?.first?["hooks"] as? [[String: Any]])?.first)
+            XCTAssertNil(entry["async"], "\(event.name): Droid has no background hooks")
+            XCTAssertEqual(entry["timeout"] as? Int, HooksInstaller.hookTimeoutSeconds)
+        }
+        XCTAssertEqual(HooksSupport.inspect(.qwen), .complete)
+        XCTAssertEqual(HooksSupport.inspect(.droid), .complete)
+
+        HooksInstaller.uninstall(agents: [.qwen, .droid])
+        XCTAssertEqual(read(".qwen/settings.json"), qwenOriginal)
+        XCTAssertEqual(read(".factory/settings.json"), droidOriginal)
+
+        let switches = AgentID.droid.spec.hooks.offSwitches
+        let nested = Connection.offBy(switches, read: { $0 == ".factory/settings.json" ? #"{"hooks": {"hooksDisabled": true}}"# : nil }, list: { _ in [] })
+        XCTAssertEqual(nested, .turnedOff, "inside settings.json's hooks")
+        let top = Connection.offBy(switches, read: { $0 == ".factory/hooks.json" ? #"{"hooksDisabled": true}"# : nil }, list: { _ in [] })
+        XCTAssertEqual(top, .turnedOff, "at the top of hooks.json")
+        XCTAssertNil(Connection.offBy(switches, read: { _ in #"{"hooks": {"hooksDisabled": false}}"# }, list: { _ in [] }))
+    }
+
     /// A `hooks` member left empty by an uninstall goes, with its comma;
     /// a file without one gets it after its last member.
     func testTheHooksMemberIsAddedAndRemovedCleanly() throws {
@@ -2030,7 +2134,7 @@ final class HooksInstallerTests: XCTestCase {
         )
         XCTAssertTrue(model.hooksNeedUpdate, "a partial install is said once, under Install all")
         let absent = SettingsModel.absentAgents(connections: connections, present: present)
-        XCTAssertEqual(absent, [.antigravity, .opencode, .pi], "in roster order")
+        XCTAssertEqual(absent, [.antigravity, .opencode, .pi, .qwen, .droid], "in roster order")
         let line = SettingsModel.absentLine(absent, lang: .en)
         XCTAssertNotNil(line)
         for agent in absent { XCTAssertTrue(line?.contains(agent.displayName) == true, agent.rawValue) }

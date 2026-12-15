@@ -1,0 +1,9 @@
+{
+  "session_id": "fx-qwen-1",
+  "transcript_path": "/Users/me/.qwen/projects/-Users-me-code-app/chats/fx-qwen-1.jsonl",
+  "cwd": "/Users/me/code/app",
+  "hook_event_name": "SessionEnd",
+  "timestamp": "2026-12-15T03:10:00.000Z",
+  "permission_mode": "default",
+  "reason": "prompt_input_exit"
+}

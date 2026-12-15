@@ -14,14 +14,14 @@ Pulse 是**菜单栏状态灯与原地审批中心**：扫一眼知道编码 Age
 
 **明确不做**：额度 / 费用 / 重置倒计时，token、上下文、模型、套餐；桌面宠物、统计大盘、独立诊断窗、悬浮灯塔、详情二级页、搜索/分组开关；规则引擎、always-allow、自动批准、对着截断摘要的盲批；派活、受管会话、worktree、替你跑检查或往终端里打字；自己的历史记录；任何网络连接。
 
-### 七个 Agent
+### 九个 Agent
 
-Claude Code、Codex、Copilot CLI、OpenCode、Cursor（编辑器与 `cursor-agent` 算同一个）、Pi、Antigravity（App、`agy` CLI 与 IDE 共用一个 `hooks.json`，算同一个）。
+Claude Code、Codex、Copilot CLI、OpenCode、Cursor（编辑器与 `cursor-agent` 算同一个）、Pi、Antigravity（App、`agy` CLI 与 IDE 共用一个 `hooks.json`，算同一个）、Qwen Code、Droid（Factory）。
 每个只走厂商文档里的 hook / 插件 / 扩展，只装不能改变 Agent 决定的观察型事件，移除时逐字节还原。
 
 | 会变红（厂商报告阻塞） | 只会「运行中 / 好了」 |
 | --- | --- |
-| Claude（PermissionRequest、权限 / 提问通知）· Copilot（`permission_prompt` / `elicitation_dialog`）· OpenCode（1.x `permission.asked` / `question.asked`，2.x `permission.asked` / `form.created`）· Pi（`ui_prompt_start`） | Codex（它的 PermissionRequest 在自动审查之前触发，装了就是假等待）· Cursor（没有不拦截的等待事件）· Antigravity（没有通知、权限或等待事件） |
+| Claude（PermissionRequest、权限 / 提问通知）· Copilot（`permission_prompt` / `elicitation_dialog`）· OpenCode（1.x `permission.asked` / `question.asked`，2.x `permission.asked` / `form.created`）· Pi（`ui_prompt_start`）· Qwen Code（PermissionRequest、`permission_prompt` 通知）· Droid（`permission_prompt` / `elicitation_dialog` 通知） | Codex（它的 PermissionRequest 在自动审查之前触发，装了就是假等待）· Cursor（没有不拦截的等待事件）· Antigravity（没有通知、权限或等待事件） |
 
 这三个在设置 → Hooks 的那一行和详情页都安静地说「这个 Agent 不报告等待」；不伪造红灯，
 也没有任何让它们报告等待的设置。

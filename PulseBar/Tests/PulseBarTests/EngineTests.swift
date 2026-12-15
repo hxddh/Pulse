@@ -632,6 +632,25 @@ struct HookToBannerTests {
             ],
             answer: ("stop", #"{"conversation_id":"cu1","workspace_roots":["/w/app"],"hook_event_name":"stop","status":"completed"}"#)
         ),
+        Case(
+            agent: .qwen, session: "q1",
+            before: [
+                ("SessionStart", #"{"session_id":"q1","cwd":"/w/app","hook_event_name":"SessionStart","timestamp":"2026-12-15T03:10:00Z","source":"startup"}"#),
+                ("UserPromptSubmit", #"{"session_id":"q1","cwd":"/w/app","hook_event_name":"UserPromptSubmit","timestamp":"2026-12-15T03:10:01Z","prompt":"Run the tests"}"#),
+            ],
+            ask: [("PermissionRequest", #"{"session_id":"q1","cwd":"/w/app","hook_event_name":"PermissionRequest","timestamp":"2026-12-15T03:10:02Z","tool_name":"run_shell_command","tool_input":{"command":"npm test"}}"#)],
+            noise: [("Notification", #"{"session_id":"q1","cwd":"/w/app","hook_event_name":"Notification","timestamp":"2026-12-15T03:10:02Z","notification_type":"permission_prompt","message":"Qwen Code needs your permission to use run_shell_command"}"#)],
+            answer: ("PostToolUse", #"{"session_id":"q1","cwd":"/w/app","hook_event_name":"PostToolUse","timestamp":"2026-12-15T03:10:09Z","tool_name":"run_shell_command","tool_input":{"command":"npm test"}}"#)
+        ),
+        Case(
+            agent: .droid, session: "d1",
+            before: [
+                ("SessionStart", #"{"session_id":"d1","cwd":"/w/app","permission_mode":"auto-low","hook_event_name":"SessionStart","source":"startup"}"#),
+                ("UserPromptSubmit", #"{"session_id":"d1","cwd":"/w/app","permission_mode":"auto-low","hook_event_name":"UserPromptSubmit","prompt":"Run the tests"}"#),
+            ],
+            ask: [("Notification", #"{"session_id":"d1","cwd":"/w/app","permission_mode":"auto-low","hook_event_name":"Notification","notification_type":"permission_prompt","message":"Droid needs your permission to run Execute"}"#)],
+            answer: ("PostToolUse", #"{"session_id":"d1","cwd":"/w/app","permission_mode":"auto-low","hook_event_name":"PostToolUse","tool_name":"Execute","tool_input":{"command":"npm test"}}"#)
+        ),
         // No cwd: the folder is the first workspace path.
         Case(
             agent: .antigravity, session: "ag1",

@@ -2,7 +2,7 @@
 
 macOS 菜单栏编码 Agent 状态灯与原地审批中心：**一眼知道谁在跑、谁在等你；安全短命令原地一键放行或拒绝，长命令与高危操作完整可见。**
 
-**版本：`41.2.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v41.2.0) · macOS 26+（Apple Silicon + Intel 通用）
+**版本：`41.3.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v41.3.0) · macOS 26+（Apple Silicon + Intel 通用）
 
 开着 Claude Code 或 OpenCode 写代码，切去开会或读文档，回来发现它早停在一个权限确认上。Pulse 把这件事收进菜单栏的一枚状态灯和一个 408pt 极简弹出框：
 
@@ -53,7 +53,7 @@ macOS 拦下而丢失。把 Pulse 换到别的位置时，打开一次新位置�
 
 ## 支持的 Agent
 
-只支持七个。全部通过厂商官方文档的 hook / 插件 / 扩展接入，卸载时逐字节还原；仅 Claude Code 与 OpenCode 支持你亲自点击触发的原地 Allow/Deny，其余五个保持纯观察模式，绝不内置自动审批规则。
+只支持九个。全部通过厂商官方文档的 hook / 插件 / 扩展接入，卸载时逐字节还原；仅 Claude Code 与 OpenCode 支持你亲自点击触发的原地 Allow/Deny，其余七个保持纯观察模式，绝不内置自动审批规则。
 
 | Agent | 上一步 | 最后一句话 | 原地审批 | 会不会报告「需要你」 |
 | --- | --- | --- | --- | --- |
@@ -61,6 +61,8 @@ macOS 拦下而丢失。把 Pulse 换到别的位置时，打开一次新位置�
 | OpenCode（1.x 与 2.x） | 插件工具完成事件 | — | 支持（1.x `client.permission.reply` / 2.x `ctx.permission.reply`） | 会（1.x `permission.asked` / `question.asked`，2.x `permission.asked` / `form.created`） |
 | Copilot CLI | `postToolUse` | — | 跳转终端 | 会（`permission_prompt` / `elicitation_dialog`） |
 | Pi | `tool_execution_end` | 有 | 跳转终端 | 会（扩展：`ui_prompt_start`） |
+| Qwen Code | `PostToolUse` / `PostToolUseFailure` | 有 | 跳转终端 | 会（`PermissionRequest`、`permission_prompt` 通知） |
+| Droid（Factory） | `PostToolUse` | 有 | 跳转终端 | 会（`permission_prompt` / `elicitation_dialog` 通知） |
 | Codex | `PostToolUse` | 有 | — | **不会** —— 它的 PermissionRequest 在自动审查之前触发，装了就是假等待 |
 | Cursor（编辑器与 `cursor-agent`） | `afterShellExecution` / `afterFileEdit` / `afterMCPExecution` | 有 | — | **不会** —— 没有不拦截的等待事件 |
 | Antigravity（App、`agy` CLI 与 IDE） | `PostToolUse` | — | — | **不会** —— 它没有通知、权限或等待事件 |
@@ -87,6 +89,15 @@ Antigravity 的 App、`agy` CLI 与 IDE 共用一个全局 `~/.gemini/config/hoo
 移除时只删这一条（文件是 Pulse 建的就连文件一起删）。`~/.gemini` 也是 Gemini CLI 的文件夹 —— Pulse 不支持
 Gemini CLI，也不读写它的设置。Antigravity 的 hook 全是同步的、本可以返回决定：启动器把它的输出丢进 `/dev/null`
 并以 0 退出，所以从不做决定（同样是经过确认的例外）；能拦工具的 `PreToolUse` 与 `PostInvocation` 不装。
+
+Qwen Code 的 hook 写进 `~/.qwen/settings.json` 的 `hooks`，和 Claude 一样每条都在后台运行（`async`），所以它的
+`PermissionRequest` 只用来听、从不替你回答 —— 回答永远在 Qwen 自己的对话框里。`disableAllHooks` 打开时设置 → Hooks 会写明。
+
+Droid 的 hook 写进 `~/.factory/settings.json` 的 `hooks`。Droid 没有后台 hook，全部同步、本可以返回决定：启动器把输出丢进
+`/dev/null` 并以 0 退出，所以从不做决定（第三个经过确认的例外）；能拦工具的 `PreToolUse` 与 `PreCompact` 不装。注意：
+`~/.factory/hooks.json`（Droid 的 `/hooks` 菜单保存到这里）里定义的事件会**替换** `settings.json` 里同名的事件 ——
+那时 Pulse 的那一条不会运行，设置 → Hooks 会显示「已安装——还没有听到事件」。Task 子 Agent 在 Droid 里是一个独立会话，
+在 Pulse 里也是单独的一行，永远不会改动你那一行的状态。
 
 ## 隐私
 

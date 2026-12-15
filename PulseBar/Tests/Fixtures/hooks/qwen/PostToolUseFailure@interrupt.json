@@ -1,0 +1,15 @@
+{
+  "session_id": "fx-qwen-1",
+  "transcript_path": "/Users/me/.qwen/projects/-Users-me-code-app/chats/fx-qwen-1.jsonl",
+  "cwd": "/Users/me/code/app",
+  "hook_event_name": "PostToolUseFailure",
+  "timestamp": "2026-12-15T03:10:00.000Z",
+  "permission_mode": "default",
+  "tool_name": "run_shell_command",
+  "tool_input": {
+    "command": "npm run e2e"
+  },
+  "tool_use_id": "call_04",
+  "error": "Interrupted",
+  "is_interrupt": true
+}

@@ -102,15 +102,32 @@ def bar(x0, y0, x1, y1, weight):
 # Each is chosen to be unmistakable at 16pt and unlike every other silhouette
 # in the roster — that is the whole job of a row icon.
 
-# Agents with a bundled vendor mark draw none here. Antigravity ships no
-# mark in Pulse: its glyph is an arch with a ball floating under it — Pulse's
-# own drawing, not Google's logo.
+# Agents with a bundled vendor mark draw none here. Antigravity, Qwen Code
+# and Droid ship no mark in Pulse: each glyph below is Pulse's own drawing,
+# not the vendor's logo.
 ICONS: dict = {
     "antigravity": union(
         without(ring(12, 12.25, 9.5, 5.5), rect(0, 12.25, 24, 24)),
         rect(2.5, 12.25, 6.5, 21.5),
         rect(17.5, 12.25, 21.5, 21.5),
         circle(12, 16.75, 2.8),
+    ),
+    # Qwen Code: a heavy "Q" — a ring with a tail out of its lower right.
+    "qwen": union(
+        ring(12, 11.4, 8.9, 5.9),
+        bar(14.5, 14.5, 19.5, 19.5, 3.4),
+    ),
+    # Factory Droid: a robot's head — two eyes and a mouth cut out, one
+    # antenna on top.
+    "droid": union(
+        without(
+            rounded(3.5, 7, 20.5, 21.5, 3.5),
+            circle(8.5, 13.2, 2.1),
+            circle(15.5, 13.2, 2.1),
+            rect(8, 17, 16, 18.6),
+        ),
+        bar(12, 7.5, 12, 4.2, 1.8),
+        circle(12, 3.4, 1.3),
     ),
 }
 
