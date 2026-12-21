@@ -97,7 +97,7 @@ record.
 | `ms` | Integer milliseconds since epoch, stamped by the writer |
 | `agent` | One of the nine `AgentID` raw values: `claude`, `codex`, `cursor`, `pi`, `copilot`, `opencode`, `antigravity`, `qwen`, `droid` (`cursor-agent` / `cursor_agent` read as `cursor`; `qwen-code` as `qwen`; `factory` / `factory-droid` as `droid`) |
 | `kind` | One of the kinds below, spelled exactly as listed |
-| `event` | The vendor's own name of the hook event that wrote the line (`PermissionRequest`, `tool_execution_end`, `session.status`); `pulse.dismiss` / `pulse.seen` / `pulse.answered` for the app's own `dismiss`. ≤64 chars. Read by nobody's state — it says where a line came from: the why, the detail page's timeline, Settings' "heard" and the report cite it (only when it is a name: letters, digits, `_ . : -`) |
+| `event` | The vendor's own name of the hook event that wrote the line (`PermissionRequest`, `tool_execution_end`, `session.status`); `pulse.dismiss` / `pulse.seen` / `pulse.answered` for the app's own `dismiss`. ≤64 chars. Read by nobody's state — it says where a line came from: Settings' "heard" and the report cite it (only when it is a name: letters, digits, `_ . : -`) |
 | `session` | The vendor's session id; empty allowed (not for `tool`, `status`, `working`, `title`) |
 | `sub` | The vendor's id of the subagent (child agent) the event came from — Claude's and Codex's `agent_id`, Copilot's `agentId`, the OpenCode plugin's `subagent_id` (a child session's id; each adapter's `subagentKeys`); empty for the main agent. A subagent's line belongs to its session, but it is not the person: see the reader rules |
 | `cwd` | Absolute project path; empty allowed |
@@ -143,6 +143,9 @@ Examples:
 No fact moves a state: the reader keeps them (the main agent's latest plan,
 why the session started and ended, each subagent's type, the latest batch of
 files, a step's category and error) and the timeline keeps each heard line's.
+The tray shows a step's tool and target and a failed turn's error; the plan,
+the files and the subagent types are kept, written by the hooks, and shown
+nowhere today.
 
 ## Kinds
 

@@ -3,7 +3,7 @@
 
 A view that reaches into StatusStore can only be seen by running the whole
 app against real sessions. The rendering views listed here take a value
-(`TrayRowModel`, `DetailModel`, `SettingsModel`…) and send intents; the
+(`TrayRowModel`, `TrayHeaderModel`, `SettingsModel`…) and send intents; the
 models they render are pure. This gate fails if either grows a store
 reference back, if a surface fixture is missing from the capture list, if
 a QA file (fixtures, captures, the preview window) moves back into the app

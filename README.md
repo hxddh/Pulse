@@ -2,7 +2,7 @@
 
 macOS 菜单栏编码 Agent 状态灯与原地审批中心：**一眼知道谁在跑、谁在等你；安全短命令原地一键放行或拒绝，长命令与高危操作完整可见。**
 
-**版本：`42.0.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v42.0.0) · macOS 26+（Apple Silicon + Intel 通用）
+**版本：`43.0.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v43.0.0) · macOS 26+（Apple Silicon + Intel 通用）
 
 开着 Claude Code 或 OpenCode 写代码，切去开会或读文档，回来发现它早停在一个权限确认上。Pulse 把这件事收进菜单栏的一枚状态灯和一个 408pt 极简弹出框：
 
@@ -13,7 +13,7 @@ macOS 菜单栏编码 Agent 状态灯与原地审批中心：**一眼知道谁�
 | 🟠 橙环 | 没动静 —— 会报告工具开始的 Agent（Pi、OpenCode）没有工具在跑，却久无新事件 |
 | ⚪️ 灰 | 好了（灰环小勾）、最近、空闲（空心灰环），或已发现但还没收到事件（虚线圈） |
 
-- **原地审批，零盲批、零卡死**：通过本机 `0600` 权限的 Unix Domain Socket（`pulse.sock`）与 `pulse-hook` 通信，无任何网络请求。高危命令强制标红警示且禁用 `↩` 与横幅直接放行；仅非高危、单行且 ≤ 96 字符的完整短命令才在系统通知横幅里提供「允许 / 拒绝」。当你正在终端前台、未点按钮、超时或退出 Pulse 时，自动静默回退到 Agent 原生终端提示。
+- **原地审批，零盲批、零卡死**：通过本机 `0600` 权限的 Unix Domain Socket（`pulse.sock`）与 `pulse-hook` 通信，无任何网络请求。高危命令强制标红警示；`↩` 与横幅上的「允许」只用于一条完整可见的普通命令（没有 `;`、`|`、`&&`、`$( )`、重定向、引号，也不是 `sh -c`、`env`、`python -c` 这类会再去跑别的东西的命令），横幅还要求单行且 ≤ 96 字符；其余请求看过之后在托盘里点「允许」。每次答复都认准对应的请求。当你正在终端前台、未点按钮、超时或退出 Pulse 时，自动静默回退到 Agent 原生终端提示。
 - **极简到底**：单一平铺托盘 + 4 项核心设置（开机启动、全局快捷键 **⌃⌥⌘P**、通知与勿扰静音、Agent 连接与诊断）。没有详情二级页、没有悬浮窗、没有搜索/分组开关、没有自动审批规则引擎，也不显示 token、费用或模型。
 - **直达终端与状态输出**：支持 tmux、Zellij、WezTerm、kitty、iTerm2、Terminal、Ghostty 1.4+、Warp 直达窗格以及 VS Code / Cursor 等编辑器窗口；多 Git worktree 并行时自动显示分支名；`pulse-hook --status [--json | --tmux]` 供状态栏与脚本只读嵌入。
 
@@ -67,7 +67,7 @@ macOS 拦下而丢失。把 Pulse 换到别的位置时，打开一次新位置�
 | Cursor（编辑器与 `cursor-agent`） | `afterShellExecution` / `afterFileEdit` / `afterMCPExecution` | 有 | — | **不会** —— 没有不拦截的等待事件 |
 | Antigravity（App、`agy` CLI 与 IDE） | `PostToolUse` | — | — | **不会** —— 它没有通知、权限或等待事件 |
 
-不会报告等待的三个只显示「运行中」与「好了」，Pulse 在设置 → Hooks 和详情页如实这样写（「这个 Agent 不报告等待」），不伪造红灯。每个事件装在哪、变成什么、出处在哪，
+不会报告等待的三个只显示「运行中」与「好了」，Pulse 在设置 → Hooks 和诊断报告里如实这样写（「这个 Agent 不报告等待」），不伪造红灯。每个事件装在哪、变成什么、出处在哪，
 见 [`docs/vendor-formats.md`](docs/vendor-formats.md)。
 
 Pi 的扩展装在 `~/.pi/agent/extensions/`。如果你用 `PI_CODING_AGENT_DIR` 或 `--agent-dir` 让 Pi 读别的文件夹，Pulse 看不到这个

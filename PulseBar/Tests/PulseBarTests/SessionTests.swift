@@ -535,7 +535,7 @@ struct SessionBookTests {
         #expect(session.turnSteps == 3 && session.turnFailedSteps == 1, "its steps count in the turn")
         let marked = session.timeline.contains { $0.sub == "sub-1" }
         #expect(marked, "the subagent's steps are marked as its own")
-        #expect(session.timeline.contains { $0.sub == "explore" && $0.effect == .status }, "a subagent began, on the timeline")
+        #expect(session.timeline.contains { $0.sub == "" && $0.effect == .status && $0.meta.agentType == "explore" }, "the main agent began a subagent, on the timeline")
     }
 
     /// Cursor: the reply's words are the turn's last words — its `stop`
@@ -2175,7 +2175,8 @@ struct TrayStateTests {
     /// An interrupted turn sends no Stop. From an agent that reports
     /// each tool's start and end, silence is a stall for a while — then,
     /// past `silentBoundMs`, the session is recent and says why: never an
-    /// endless orange.
+    /// endless orange. It stays while its process lives; with no known
+    /// process it leaves after the recent window.
     @Test func anInterruptedTurnStallsThenGoesQuiet() throws {
         let b = book([
             AttentionRecord(agent: .pi, kind: .working, ms: t0, session: "s1", pid: 41),
@@ -2188,7 +2189,12 @@ struct TrayStateTests {
         #expect(row.status == .recent(.silent))
         let face = TrayRowModel.make(TrayRowModel.Input(row: row, facts: b.facts(for: row.key), lang: .en, nowMs: silent))
         #expect(face.lamp == .idle)
-        #expect(rows(b, at: silent + TrayState.recentWindowMs).isEmpty, "and it leaves the list, process or not")
+        #expect(rows(b, at: silent + TrayState.recentWindowMs).count == 1, "the open conversation of a live process stays")
+        let unknown = book([
+            AttentionRecord(agent: .pi, kind: .working, ms: t0, session: "s2"),
+            AttentionRecord(agent: .pi, kind: .tool, ms: t0 + minute, session: "s2", tool: "bash"),
+        ])
+        #expect(rows(unknown, at: silent + TrayState.recentWindowMs).isEmpty, "one with no known process leaves the list")
     }
 
     /// Everything a row says about its session comes from the events: the
