@@ -281,8 +281,9 @@ package enum DecisionSafety {
         // an MCP call shows its target here, never its content, so it is
         // allowed by a click after reading it in the tray.
         let isCommand = !raw.isEmpty && !commands.isEmpty
-        let quick = !dangerous && shownWhole && isCommand && commands.allSatisfy(isPlainCommand)
-        let banner = quick && commands.count == 1
+        let quick = !dangerous && shownWhole && isCommand && commands.count == 1
+            && commands.allSatisfy(isPlainCommand)
+        let banner = quick
             && canApproveFromBanner(fullText: commands[0], dangerous: dangerous)
             && fullText == commands[0].trimmingCharacters(in: .whitespacesAndNewlines)
         return (fullText, dangerous, quick, banner)
