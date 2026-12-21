@@ -277,10 +277,12 @@ package enum DecisionSafety {
         let cut = (payload["truncated"] as? Bool) == true
         let dangerous = isDangerous(text: candidate) || commands.contains { isDangerous(text: $0) }
         let shownWhole = !cut && fullText == candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-        let plain = commands.allSatisfy(isPlainCommand)
-        let quick = !dangerous && shownWhole && plain
+        // Only a shell command is all there is to see: a Write, an Edit or
+        // an MCP call shows its target here, never its content, so it is
+        // allowed by a click after reading it in the tray.
         let isCommand = !raw.isEmpty && !commands.isEmpty
-        let banner = quick && isCommand && commands.count == 1
+        let quick = !dangerous && shownWhole && isCommand && commands.allSatisfy(isPlainCommand)
+        let banner = quick && commands.count == 1
             && canApproveFromBanner(fullText: commands[0], dangerous: dangerous)
             && fullText == commands[0].trimmingCharacters(in: .whitespacesAndNewlines)
         return (fullText, dangerous, quick, banner)

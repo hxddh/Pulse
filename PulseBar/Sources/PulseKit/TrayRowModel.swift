@@ -153,6 +153,8 @@ package struct TrayRowModel: Equatable {
             }
         }
 
+        // One fact once: a second line that says what the first does goes.
+        if subtitle == headline { subtitle = nil }
         let ageText = rowAge(row: row, facts: facts, nowMs: nowMs, lang: lang)
         let a11y = [row.agent.displayName, project, headline, subtitle ?? decisionCard?.fullText ?? "", ageText]
             .filter { !$0.isEmpty }

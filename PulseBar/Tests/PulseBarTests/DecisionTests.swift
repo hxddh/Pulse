@@ -322,7 +322,7 @@ struct DecisionTests {
         let plain = DecisionSafety.assess(payload: ["tool_input": ["command": "make test"]], fallbackAsk: "Bash")
         #expect(plain.quickAllow && plain.canBannerAllow)
         let write = DecisionSafety.assess(payload: ["tool_name": "Write", "tool_input": ["file_path": "/w/a.txt"]], fallbackAsk: "Write")
-        #expect(write.quickAllow && !write.canBannerAllow, "a safe file edit is allowed by Return in the tray, never from a banner")
+        #expect(!write.quickAllow && !write.canBannerAllow, "a file edit shows its path, never its content: a click in the tray")
     }
 
     /// OpenCode's bash patterns are commands; a list the plugin cut is never

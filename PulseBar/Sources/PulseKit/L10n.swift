@@ -108,7 +108,6 @@ package enum L10n {
         case notifyDenied
         case openNotificationSettings
         case uninstallHooks
-        case emptyHint
         case a11yIdle
         case moreActions
         case agoFormat
@@ -149,7 +148,6 @@ package enum L10n {
         case lampRuleTurn
         case lampRuleRecent
         case lampRuleIdle
-        case explainStalled
         case processOnly
         case processOnlyN
         case waiting1
@@ -271,7 +269,6 @@ extension L10n.Key {
         case .notifyDenied: return ("Notifications are turned off for Pulse — an agent that needs you cannot reach you.", "系统已关闭 Pulse 的通知权限——需要你的 Agent 没法提醒你。")
         case .openNotificationSettings: return ("Open System Settings", "打开系统设置")
         case .uninstallHooks: return ("Remove all", "全部移除")
-        case .emptyHint: return ("When a connected agent starts working, its session appears here.", "已连接的 Agent 开始工作时，会话会出现在这里。")
         case .a11yIdle: return ("Idle", "空闲")
         case .moreActions: return ("More actions", "更多操作")
         case .agoFormat: return ("%@ ago", "%@前")
@@ -312,7 +309,6 @@ extension L10n.Key {
         case .lampRuleTurn: return ("Gray: a turn is done — look when you are ready.", "灰：有回合好了，有空再看。")
         case .lampRuleRecent: return ("Gray: nothing running; recent sessions are listed.", "灰：没有在运行的；列出的是最近的会话。")
         case .lampRuleIdle: return ("Gray: no coding agent is running.", "灰：没有在运行的编码 Agent。")
-        case .explainStalled: return ("Nothing new for %@", "已经%@没有新动静")
         case .processOnly: return ("Detected", "已发现")
         case .processOnlyN: return ("detected", "已发现")
         case .waiting1: return ("needs you", "需要你")

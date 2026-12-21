@@ -522,7 +522,6 @@ final class L10nTests: XCTestCase {
             XCTAssertFalse(L10n.t(key, .zh).contains("%@ 没有"), "\(key)")
             XCTAssertFalse(L10n.t(key, .en).localizedCaseInsensitiveContains("activity feed"), "\(key)")
         }
-        XCTAssertEqual(String(format: L10n.t(.explainStalled, .zh), "23分钟"), "已经23分钟没有新动静")
         XCTAssertTrue(L10n.t(.lampRuleIdle, .en).hasPrefix("Gray:"))
     }
 }

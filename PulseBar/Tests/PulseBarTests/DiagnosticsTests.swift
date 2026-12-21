@@ -634,8 +634,6 @@ final class TrayNoticeTests: XCTestCase {
         XCTAssertFalse(store.trayNoticeInput.unconnected.isEmpty)
         XCTAssertEqual(store.trayNotice?.kind, .setup)
         XCTAssertEqual(store.trayNotice?.action, .connect)
-        XCTAssertFalse(store.tr(.emptyHint).localizedCaseInsensitiveContains("install hooks"))
-        XCTAssertFalse(store.tr(.emptyHint).contains("45"), "the empty state says what is true now")
     }
 
     /// An agent on this Mac with nothing running is offered too — the empty
