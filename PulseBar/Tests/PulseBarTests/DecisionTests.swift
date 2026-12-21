@@ -343,6 +343,12 @@ struct DecisionTests {
             fallbackAsk: "bash"
         )
         #expect(whole.quickAllow && !whole.canBannerAllow)
+        // Two safe commands are two things to read: Return never takes both.
+        let many = DecisionSafety.assess(
+            payload: ["permission": "bash", "patterns": ["git status", "npm test"], "title": "git status"],
+            fallbackAsk: "bash"
+        )
+        #expect(!many.dangerous && !many.quickAllow && !many.canBannerAllow)
     }
 
     @Test func redactionCoversPrefixedNamesAndCommandLinePasswords() {
