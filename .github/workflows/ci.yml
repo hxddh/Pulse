@@ -18,8 +18,8 @@ jobs:
     name: Source gates (version · catalog · icons · surfaces)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
       # The one gate list. release.yml, scripts/release.sh and package.sh
@@ -43,14 +43,16 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Show toolchain
         run: swift --version
       - name: Cache SwiftPM build
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: PulseBar/.build
-          key: spm-${{ runner.os }}-${{ hashFiles('PulseBar/Package.swift') }}-${{ github.sha }}
+          # A new cache only when the code it builds changed, not on every
+          # commit (a docs-only push reuses the last one).
+          key: spm-${{ runner.os }}-${{ hashFiles('PulseBar/Package.swift') }}-${{ hashFiles('PulseBar/Sources/**', 'PulseBar/Tests/**') }}
           restore-keys: |
             spm-${{ runner.os }}-${{ hashFiles('PulseBar/Package.swift') }}-
       # Every target: the app (`PulseBar`) and the QA driver (`PulseQA`),
@@ -119,7 +121,7 @@ jobs:
         run: ./scripts/qa_captures.sh
 
       - name: Upload QA captures
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ always() && steps.captures.outcome != 'skipped' }}
         with:
           name: qa-captures

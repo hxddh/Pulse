@@ -102,9 +102,9 @@ struct TrayView: View {
                     ui.select(row.key)
                     switch action {
                     case .allow:
-                        store.resolveDecision(for: row.key, verdict: .allow)
+                        store.resolveDecision(for: row.key, id: model.decision?.decisionID, verdict: .allow)
                     case .deny:
-                        store.resolveDecision(for: row.key, verdict: .deny)
+                        store.resolveDecision(for: row.key, id: model.decision?.decisionID, verdict: .deny)
                     case .focusTerminal:
                         ui.close()
                         store.focusTerminal(row)
@@ -122,8 +122,8 @@ struct TrayView: View {
                 .contextMenu {
                     if model.isBlocked {
                         if model.decision?.canDecideInPlace == true {
-                            Button(t(.decisionAllow)) { store.resolveDecision(for: row.key, verdict: .allow) }
-                            Button(t(.decisionDeny)) { store.resolveDecision(for: row.key, verdict: .deny) }
+                            Button(t(.decisionAllow)) { store.resolveDecision(for: row.key, id: model.decision?.decisionID, verdict: .allow) }
+                            Button(t(.decisionDeny)) { store.resolveDecision(for: row.key, id: model.decision?.decisionID, verdict: .deny) }
                             Divider()
                         }
                         Button(t(.copyAsk)) { store.copyAsk(row) }
@@ -375,8 +375,9 @@ struct TrayRowFace: View {
     private func actionRow(_ decision: TrayRowModel.DecisionCard) -> some View {
         HStack(spacing: PulseTheme.Space.s) {
             if decision.canDecideInPlace {
-                if decision.dangerous {
-                    // No Return key and no prominence: a dangerous command is
+                if !decision.quickAllow {
+                    // No Return key and no prominence: a dangerous command,
+                    // or one that could run what it does not show, is
                     // allowed only by a deliberate click.
                     Button(t(.decisionAllow)) { onAction(.allow) }
                         .buttonStyle(.bordered)
@@ -435,70 +436,80 @@ struct TrayRowFace: View {
         }
     }
 
+    /// A row that can bring its terminal forward is a button; one that
+    /// cannot is plain text — VoiceOver never announces a button that does
+    /// nothing.
+    @ViewBuilder
     private var compactRow: some View {
-        Button {
-            if model.canFocus { onAction(.focusTerminal) }
-        } label: {
-            HStack(alignment: .firstTextBaseline, spacing: PulseTheme.Space.s) {
-                // Lamp and icon sit on the title's line; the lines under it
-                // align with the title itself.
-                HStack(spacing: PulseTheme.Space.s) {
-                    LampShapeView(lamp: model.lamp, size: TrayChrome.lampSize)
-                    AgentIconView(id: model.agent)
-                }
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(model.project)
-                            .font((model.lamp == .running || model.lamp == .stalled) ? PulseTheme.Font.bodyEmphasis : PulseTheme.Font.body)
-                            .foregroundStyle(model.isRecent || model.isProcessOnly ? .secondary : .primary)
-                            .lineLimit(1)
-                            .layoutPriority(1)
-                        if let branch = model.branch {
-                            Text(branch)
-                                .font(PulseTheme.Font.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        if model.headline != model.project, model.headline != model.agent.displayName {
-                            Text(model.headline)
-                                .font(PulseTheme.Font.body)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        Spacer(minLength: 4)
-                        if !model.ageText.isEmpty {
-                            Text(model.ageText)
-                                .font(PulseTheme.Font.caption.monospacedDigit())
-                                .foregroundStyle(.tertiary)
-                                .layoutPriority(1)
-                        }
-                    }
-                    if let subtitle = model.subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
+        if model.canFocus {
+            Button { onAction(.focusTerminal) } label: { rowContent }
+                .buttonStyle(.plain)
+                .accessibilityLabel(model.accessibilityLabel)
+        } else {
+            rowContent
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(model.accessibilityLabel)
+        }
+    }
+
+    private var rowContent: some View {
+        HStack(alignment: .firstTextBaseline, spacing: PulseTheme.Space.s) {
+            // Lamp and icon sit on the title's line; the lines under it
+            // align with the title itself.
+            HStack(spacing: PulseTheme.Space.s) {
+                LampShapeView(lamp: model.lamp, size: TrayChrome.lampSize)
+                AgentIconView(id: model.agent)
+            }
+            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(model.project)
+                        .font((model.lamp == .running || model.lamp == .stalled) ? PulseTheme.Font.bodyEmphasis : PulseTheme.Font.body)
+                        .foregroundStyle(model.isRecent || model.isProcessOnly ? .secondary : .primary)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    if let branch = model.branch {
+                        Text(branch)
                             .font(PulseTheme.Font.caption)
-                            .foregroundStyle(model.subtitleIsError ? PulseTheme.warning : .secondary)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    if model.headline != model.project, model.headline != model.agent.displayName {
+                        Text(model.headline)
+                            .font(PulseTheme.Font.body)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
-                    if let notice = model.actionNotice {
-                        Text(notice.text)
-                            .font(PulseTheme.Font.caption)
-                            .foregroundStyle(PulseTheme.warning)
+                    Spacer(minLength: 4)
+                    if !model.ageText.isEmpty {
+                        Text(model.ageText)
+                            .font(PulseTheme.Font.caption.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                            .layoutPriority(1)
                     }
                 }
+                if let subtitle = model.subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(PulseTheme.Font.caption)
+                        .foregroundStyle(model.subtitleIsError ? PulseTheme.warning : .secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                if let notice = model.actionNotice {
+                    Text(notice.text)
+                        .font(PulseTheme.Font.caption)
+                        .foregroundStyle(PulseTheme.warning)
+                }
             }
-            .padding(.horizontal, PulseTheme.Space.s)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                if selected { PulseTheme.cardShape.fill(PulseTheme.Fill.selected) }
-            }
-            .contentShape(PulseTheme.cardShape)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(model.accessibilityLabel)
+        .padding(.horizontal, PulseTheme.Space.s)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if selected { PulseTheme.cardShape.fill(PulseTheme.Fill.selected) }
+        }
+        .contentShape(PulseTheme.cardShape)
     }
 }
 
@@ -579,10 +590,10 @@ final class TrayUI {
         if keys != outcome.state { keys = outcome.state }
         guard let effect = outcome.effect else { return outcome.handled }
         switch effect {
-        case .allow(let target):
-            store.resolveDecision(for: target, verdict: .allow)
-        case .deny(let target):
-            store.resolveDecision(for: target, verdict: .deny)
+        case .allow(let target, let id):
+            store.resolveDecision(for: target, id: id, verdict: .allow)
+        case .deny(let target, let id):
+            store.resolveDecision(for: target, id: id, verdict: .deny)
         case .focus(let target):
             if let row = displayRows.first(where: { $0.key == target }) {
                 close()

@@ -109,9 +109,9 @@
       "hooks": {
         "source": "docs",
         "urls": [
-          "https://cursor.com/docs/hooks"
+          "https://docs.grok.com/build/agents-window/hooks"
         ],
-        "checked": "2026-12-01",
+        "checked": "2026-12-21",
         "unverified": [
           "conversation_id on every event (the session key; forum reports, not the docs)",
           "stop.status values completed / error / aborted",
@@ -123,7 +123,7 @@
           "sessionEnd reason and error_message",
           "the agent's tool names (shell, read_file, edit_file…) behind each category"
         ],
-        "note": "cursor.com was unreachable from the build environment (2026-09-29, 2026-10-17); event names and payload fields (conversation_id, workspace_roots, status, command, file_path, tool_name, text) were cross-checked against third-party typed bindings (pkg.go.dev/github.com/Checkmarx/ast-cx-hooks/cursor, github.com/speakeasy-api/gram server/design/hooks) and Cursor forum reports. Every before* event and beforeSubmitPrompt can deny or stop and is never installed. The session is conversation_id, read before session_id (forum reports: sessionStart carries both, the tool events only conversation_id). afterShellExecution (command; duration in ms when present), afterFileEdit (file_path, said relative to its workspace root) and afterMCPExecution (tool_name; the payload names no server) are the steps — they also fire in the cursor-agent CLI, where afterAgentResponse does not; output, edits, tool_input and result_json are never read. afterAgentResponse's text is the turn's last words so far. stop status completed is your turn, error a failed turn (no error text is sent), aborted a stopped turn. model, cursor_version and user_email are never read. Re-read the docs on a machine that can reach them: the duration field is not confirmed. postToolUseFailure (observational: no output is read — github.com/Checkmarx/ast-cx-hooks cursor/types.go ToolFailureEvent) is installed: a step marked failed with meta err = failure_type and took = duration; is_interrupt is a stopped line. sessionEnd's reason is meta why and its error_message first line meta err. The CLI's agent command is a link into ~/.local/share/cursor-agent/versions/…, matched by the cursor-agent path component; a bare agent outside it is never Cursor. Checked 2026-12-01: still no observe-only waiting event (permission is an output of the gating hooks; postToolUseFailure failure_type permission_denied is after the fact). `known` lists the events the page heads.",
+        "note": "cursor.com was unreachable from the build environment (2026-09-29, 2026-10-17); event names and payload fields (conversation_id, workspace_roots, status, command, file_path, tool_name, text) were cross-checked against third-party typed bindings (pkg.go.dev/github.com/Checkmarx/ast-cx-hooks/cursor, github.com/speakeasy-api/gram server/design/hooks) and Cursor forum reports. Every before* event and beforeSubmitPrompt can deny or stop and is never installed. The session is conversation_id, read before session_id (forum reports: sessionStart carries both, the tool events only conversation_id). afterShellExecution (command; duration in ms when present), afterFileEdit (file_path, said relative to its workspace root) and afterMCPExecution (tool_name; the payload names no server) are the steps — they also fire in the cursor-agent CLI, where afterAgentResponse does not; output, edits, tool_input and result_json are never read. afterAgentResponse's text is the turn's last words so far. stop status completed is your turn, error a failed turn (no error text is sent), aborted a stopped turn. model, cursor_version and user_email are never read. Re-read the docs on a machine that can reach them: the duration field is not confirmed. postToolUseFailure (observational: no output is read — github.com/Checkmarx/ast-cx-hooks cursor/types.go ToolFailureEvent) is installed: a step marked failed with meta err = failure_type and took = duration; is_interrupt is a stopped line. sessionEnd's reason is meta why and its error_message first line meta err. The CLI's agent command is a link into ~/.local/share/cursor-agent/versions/…, matched by the cursor-agent path component; a bare agent outside it is never Cursor. Checked 2026-12-01: still no observe-only waiting event (permission is an output of the gating hooks; postToolUseFailure failure_type permission_denied is after the fact). `known` lists the events the page heads. Checked 2026-12-21: cursor.com/docs/hooks now redirects to docs.grok.com (Grok's Agents Window), which reads the same ~/.cursor/hooks.json — its hooks are heard, and shown, as Cursor's.",
         "events": [
           "sessionStart",
           "sessionEnd",
@@ -408,9 +408,9 @@
       "hooks": {
         "source": "docs",
         "urls": [
-          "https://docs.factory.ai/reference/hooks-reference"
+          "https://docs.factory.com/harness/hooks"
         ],
-        "checked": "2026-12-15",
+        "checked": "2026-12-21",
         "note": "Claude's nested shape under the `hooks` key of ~/.factory/settings.json; timeout in whole seconds. Droid has no background hooks: every one runs synchronously, and PostToolUse, UserPromptSubmit, Stop and SubagentStop can return a decision on exit 0 — an owner-approved exception: the launcher discards this hook's stdout and exits 0, so nothing Pulse prints decides or reaches the model (plain stdout would be context on UserPromptSubmit / SessionStart). PreToolUse and PreCompact are never installed. An event defined in ~/.factory/hooks.json (where Droid's /hooks menu saves) replaces the same event of settings.json in that folder: Pulse's entry for it then never runs. Off switches (read only): hooksDisabled at the top of hooks.json or inside settings.json's hooks. Blocks: Notification permission_prompt (permission) and elicitation_dialog (question), each with its message; idle_prompt is idle. PostToolUse is the step (only a call that returned a result fires it; an MCP tool is <server>___<tool>). A Task subagent runs in a session of its own: SessionStart and SubagentStop name calling_session_id — written under the caller with sub = the subagent's session, and every later line of that session is read as the caller's, by the subagent (SessionBook.callers): one row per conversation. tool_response, the transcript and SessionEnd's counts are never read.",
         "events": [
           "SessionStart",

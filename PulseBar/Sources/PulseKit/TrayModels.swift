@@ -31,7 +31,9 @@ package struct TrayHeaderModel: Equatable {
         } else if all.recent > 0 {
             title = "\(all.recent) \(t(.recentN))"
         } else {
-            title = t(.noAgents)
+            // The empty state below says there are none: the header names
+            // the app, never the same words twice.
+            title = "Pulse"
         }
         return TrayHeaderModel(lang: lang, counts: counts, title: title)
     }
@@ -215,19 +217,28 @@ package enum TrayKeys {
         package var canFocus: Bool
         package var canDecideInPlace: Bool
         package var dangerous: Bool
+        /// Return may allow it (`PendingDecision.quickAllow`).
+        package var quickAllow: Bool
+        /// The live decision this row answers: an answer names it, so a
+        /// request that replaced it is never answered by a stale key.
+        package var decisionID: String
 
         package init(
             key: SessionKey,
             blocked: Bool = false,
             canFocus: Bool = false,
             canDecideInPlace: Bool = false,
-            dangerous: Bool = false
+            dangerous: Bool = false,
+            quickAllow: Bool? = nil,
+            decisionID: String = ""
         ) {
             self.key = key
             self.blocked = blocked
             self.canFocus = canFocus
             self.canDecideInPlace = canDecideInPlace
             self.dangerous = dangerous
+            self.quickAllow = (quickAllow ?? !dangerous) && !dangerous
+            self.decisionID = decisionID
         }
 
         package init(_ row: AgentRow, decision: PendingDecision? = nil) {
@@ -236,14 +247,16 @@ package enum TrayKeys {
                 blocked: row.isBlocked,
                 canFocus: row.canFocusTerminal,
                 canDecideInPlace: decision != nil,
-                dangerous: decision?.dangerous ?? false
+                dangerous: decision?.dangerous ?? false,
+                quickAllow: decision?.quickAllow ?? false,
+                decisionID: decision?.id ?? ""
             )
         }
     }
 
     package enum Effect: Equatable {
-        case allow(SessionKey)
-        case deny(SessionKey)
+        case allow(SessionKey, id: String)
+        case deny(SessionKey, id: String)
         case focus(SessionKey)
         case dismiss(SessionKey)
         case refresh
@@ -280,8 +293,8 @@ package enum TrayKeys {
             return done()
         case .enter:
             guard let selected else { return done() }
-            if selected.canDecideInPlace, !selected.dangerous {
-                return done(.allow(selected.key))
+            if selected.canDecideInPlace, selected.quickAllow {
+                return done(.allow(selected.key, id: selected.decisionID))
             }
             if selected.canFocus {
                 return done(.focus(selected.key))
@@ -292,7 +305,7 @@ package enum TrayKeys {
             return done(.focus(selected.key))
         case .deny:
             guard let selected, selected.canDecideInPlace else { return done() }
-            return done(.deny(selected.key))
+            return done(.deny(selected.key, id: selected.decisionID))
         case .dismiss:
             guard let selected, selected.blocked else { return done() }
             return done(.dismiss(selected.key))
@@ -395,9 +408,8 @@ package enum BannerRoute: Equatable {
         return own.first(where: \.isBlocked) ?? own.first
     }
 
-    package static func decide(target: SessionKey?, hasPendingDecision: Bool = false, focused: Bool) -> BannerRoute {
+    package static func decide(target: SessionKey?, focused: Bool) -> BannerRoute {
         guard target != nil else { return .tray }
-        if hasPendingDecision { return .tray }
         return focused ? .terminal : .tray
     }
 }

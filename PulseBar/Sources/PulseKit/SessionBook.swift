@@ -135,9 +135,11 @@ package struct SessionBook: Equatable, Codable {
     /// heard and changes nothing.
     @discardableResult
     package mutating func apply(_ incoming: AttentionRecord, nowMs: Int64) -> Bool {
-        let record = routed(incoming)
+        // A line from no time Pulse believes teaches nothing, a caller
+        // included; an `ignored` line changes no state, so it learns none.
+        guard incoming.ms > 0, incoming.ms <= nowMs + Self.clockFutureToleranceMs else { return false }
+        let record = routed(incoming, learn: incoming.kind != .ignored)
         let kind = record.kind
-        guard record.ms > 0, record.ms <= nowMs + Self.clockFutureToleranceMs else { return false }
         if kind == .ignored {
             hearIgnored(record)
             return false
@@ -194,24 +196,40 @@ package struct SessionBook: Equatable, Codable {
     /// The line as the conversation it belongs to: a subagent's own session
     /// speaks in its caller's (`callers`). Learns a caller from a line by a
     /// subagent whose agent runs its subagents as sessions.
-    private mutating func routed(_ record: AttentionRecord) -> AttentionRecord {
+    private mutating func routed(_ record: AttentionRecord, learn: Bool) -> AttentionRecord {
         guard record.agent.spec.subagentSessions else { return record }
         let spelled = record.session.trimmingCharacters(in: .whitespacesAndNewlines)
         let sub = record.sub.trimmingCharacters(in: .whitespacesAndNewlines)
         if !sub.isEmpty, !spelled.isEmpty, sub != spelled {
+            // A subagent's subagent speaks in the root conversation.
+            let root = root(of: spelled, agent: record.agent)
             let child = SessionKey(record.agent, sub)
-            if callers[child] == nil {
-                callers[child] = spelled
+            if learn, callers[child] == nil, root != sub {
+                callers[child] = root
                 // A row it made before its caller was known goes.
                 sessions.removeValue(forKey: child)
             }
-            return record
+            guard root != spelled else { return record }
+            var copy = record
+            copy.session = root
+            return copy
         }
-        guard sub.isEmpty, !spelled.isEmpty, let caller = callers[SessionKey(record.agent, spelled)] else { return record }
+        guard sub.isEmpty, !spelled.isEmpty, callers[SessionKey(record.agent, spelled)] != nil else { return record }
         var copy = record
-        copy.session = caller
+        copy.session = root(of: spelled, agent: record.agent)
         copy.sub = spelled
         return copy
+    }
+
+    /// The conversation a session speaks in: its caller's, followed to the
+    /// top (bounded, so a cycle cannot hang the reducer).
+    private func root(of session: String, agent: AgentID) -> String {
+        var current = session
+        for _ in 0..<8 {
+            guard let caller = callers[SessionKey(agent, current)], caller != current else { break }
+            current = caller
+        }
+        return current
     }
 
     /// For a single-session CLI agent, a new session id on the same live PID
@@ -569,7 +587,9 @@ package struct SessionBook: Equatable, Codable {
         if !record.meta.branch.isEmpty, cwd.isEmpty || cwd == session.cwd {
             session.branch = LineMeta.clean(ContentSanitizer.redact(record.meta.branch), limit: LineMeta.branchLimit)
         }
-        if record.pid > 1, record.pid != session.pid {
+        // Only the main agent's line moves the pid: a subagent may run in
+        // a process of its own.
+        if record.pid > 1, record.pid != session.pid, main || session.pid <= 1 {
             session.pid = record.pid
             session.pidSinceMs = ms
         } else if record.pid > 1, ms < session.pidSinceMs {
@@ -874,8 +894,9 @@ package struct SessionBook: Equatable, Codable {
             // `Notification` after the `PermissionRequest` the person
             // dismissed). After the vendor's own "resolved" the same ask
             // again is a new ask, and is raised.
-            // An answer given in Pulse is echoed the same way.
-            session.clearedBlock = dismissal || event == AttentionRecord.answeredEvent
+            // An answer given in Pulse shows no vendor prompt, so nothing
+            // echoes it: the same ask right after is a new ask.
+            session.clearedBlock = dismissal
                 ? ClearedBlock(kind: block.kind, ask: block.ask, sinceMs: block.sinceMs, clearedMs: ms)
                 : nil
             if let held = session.heldTurn {
@@ -990,11 +1011,13 @@ package struct SessionBook: Equatable, Codable {
     package mutating func prune(nowMs: Int64) -> Bool {
         let before = sessions
         let beforeCallers = callers
-        // A session whose process is known and lives is kept however quiet
-        // it is: its exit ends it. Dropping it would leave its process
+        // A session of a one-session agent whose process is known and lives
+        // is kept however quiet it is: its exit ends it. (A process that
+        // runs many sessions would keep every one of them forever.) Dropping it would leave its process
         // unclaimed — the same terminal back as a process-only row.
         sessions = sessions.filter { _, session in
-            nowMs - session.lastEventMs <= Self.retentionMs || (session.pid > 1 && !session.isEnded)
+            nowMs - session.lastEventMs <= Self.retentionMs
+                || (session.pid > 1 && !session.isEnded && session.agent.spec.singleSessionPerProcess)
         }
         if sessions.count > Self.maxSessions {
             let keep = sessions.values

@@ -26,6 +26,9 @@ package struct DecisionRequest: Codable, Equatable, Sendable {
     /// chars, secrets redacted) shown inline so the user never blind-approves.
     package var fullText: String
     package var dangerous: Bool
+    /// Return may allow it: not dangerous, and a shell command is one plain
+    /// command shown whole (`DecisionSafety.isPlainCommand`).
+    package var quickAllow: Bool
     package var canBannerAllow: Bool
     package var createdAtMs: Int64
     package var timeoutSeconds: Int
@@ -43,6 +46,7 @@ package struct DecisionRequest: Codable, Equatable, Sendable {
         ask: String,
         fullText: String,
         dangerous: Bool,
+        quickAllow: Bool? = nil,
         canBannerAllow: Bool,
         createdAtMs: Int64,
         timeoutSeconds: Int
@@ -57,7 +61,8 @@ package struct DecisionRequest: Codable, Equatable, Sendable {
         self.ask = ask
         self.fullText = fullText
         self.dangerous = dangerous
-        self.canBannerAllow = canBannerAllow
+        self.quickAllow = (quickAllow ?? !dangerous) && !dangerous
+        self.canBannerAllow = canBannerAllow && self.quickAllow
         self.createdAtMs = createdAtMs
         self.timeoutSeconds = timeoutSeconds
     }
@@ -121,6 +126,7 @@ package struct PendingDecision: Equatable, Sendable {
     package var tool: String
     package var fullText: String
     package var dangerous: Bool
+    package var quickAllow: Bool
     package var canBannerAllow: Bool
     package var createdAtMs: Int64
 
@@ -131,6 +137,7 @@ package struct PendingDecision: Equatable, Sendable {
         tool = request.tool
         fullText = request.fullText
         dangerous = request.dangerous
+        quickAllow = request.quickAllow
         canBannerAllow = request.canBannerAllow
         createdAtMs = request.createdAtMs
     }
@@ -142,6 +149,7 @@ package struct PendingDecision: Equatable, Sendable {
         tool: String,
         fullText: String,
         dangerous: Bool,
+        quickAllow: Bool? = nil,
         canBannerAllow: Bool,
         createdAtMs: Int64
     ) {
@@ -151,7 +159,8 @@ package struct PendingDecision: Equatable, Sendable {
         self.tool = tool
         self.fullText = fullText
         self.dangerous = dangerous
-        self.canBannerAllow = canBannerAllow
+        self.quickAllow = (quickAllow ?? !dangerous) && !dangerous
+        self.canBannerAllow = canBannerAllow && self.quickAllow
         self.createdAtMs = createdAtMs
     }
 }
@@ -165,24 +174,68 @@ package enum DecisionSafety {
 
     /// High-risk shell / file patterns that always show a red warning banner
     /// in the popover and are never eligible for one-tap notification approval.
+    /// The characters a pattern treats as the start of a word: whitespace,
+    /// shell separators, quotes and the backslash that defeats an alias.
+    private static let edge = #"(?:^|[\s;|&`(){}'"\\])"#
+
     private static let dangerousPatterns: [String] = [
-        // `rm`, `sudo` also by absolute path (`/bin/rm`, `/usr/bin/sudo`).
-        #"(?:^|[\s;|&`(])(?:/\S*/)?rm\s+-[a-zA-Z]*[rf][a-zA-Z]*\b"#,
-        #"(?:^|[\s;|&`(])(?:/\S*/)?(sudo|doas)\b"#,
-        #"\bgit\s+push\b[^\n]*(\s--force\b|\s-f\b|\s--force-with-lease\b|\s\+\S)"#,
-        #"\bfind\b[^\n]*\s-delete\b"#,
-        #"\b(ba|z|da|a)?sh\s+<\(\s*(curl|wget)\b"#,
+        // `rm`, `sudo` also by absolute path (`/bin/rm`, `/usr/bin/sudo`),
+        // quoted (`sh -c 'rm -rf ~'`) or escaped (`\rm`).
+        edge + #"(?:/\S*/)?rm\s+(?:\S+\s+)*-[a-zA-Z]*[rRf][a-zA-Z]*\b"#,
+        edge + #"(?:/\S*/)?rm\s+(?:\S+\s+)*--(?:recursive|force)\b"#,
+        edge + #"(?:/\S*/)?(?:sudo|doas|su)\b"#,
+        #"\bgit\s+push\b[^\n]*(\s--force\b|\s-f\b|\s--force-with-lease\b|\s--mirror\b|\s--delete\b|\s-d\b|\s\+\S|\s:\S)"#,
+        #"\bgit\s+(?:branch|tag)\s+(?:\S+\s+)*-D\b"#,
+        #"\bfind\b[^\n]*\s-(?:delete|exec(?:dir)?)\b"#,
+        #"\b(ba|z|da|a|k|c|tc|fi)?sh\s+<\(\s*(curl|wget)\b"#,
         #"\bgit\s+reset\s+--hard\b"#,
         #"\bgit\s+clean\s+-[a-zA-Z]*f"#,
+        #"\bgit\s+checkout\s+(?:--\s+)?\.(?:\s|$)"#,
         #"(?i)\bdrop\s+(table|database|schema)\b"#,
         #"(?i)\btruncate\s+table\b"#,
+        #"(?i)\bdelete\s+from\b"#,
         #"\bchmod\s+(-R\s+)?0?777\b"#,
-        #"(?:^|[\s;|&`(])(mkfs|fdisk|diskutil\s+erase|dd\s+if=)"#,
-        #">\s*/dev/"#,
-        #"\b(curl|wget)\b[^\n]*\|\s*(ba|z|da|a)?sh\b"#,
-        #"(?:^|[\s;|&`(])(kill\s+-9|killall|pkill|shutdown|reboot)\b"#,
-        #"(?:^|[\s"'/])(~?/?\.ssh/|/etc/|/System/|\.env(\.|$))"#,
+        #"\bch(?:mod|own)\s+(?:\S+\s+)*-R\b"#,
+        edge + #"(mkfs|fdisk|diskutil\s+erase|dd\s+if=|shred|wipefs)"#,
+        #">\s*/dev/(?!null\b)"#,
+        #"\b(curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(ba|z|da|a|k|c|tc|fi)?sh\b"#,
+        #"\b(curl|wget)\b[^\n]*\|\s*(?:python3?|perl|ruby|node)\b"#,
+        edge + #"(kill\s+-9|kill\s+-KILL|killall|pkill|shutdown|reboot|halt|launchctl\s+(?:unload|bootout|remove))\b"#,
+        #"(?:^|[\s"'/=])(~?/?\.ssh/|/etc/|/System/|/Library/|\.env(\.|$|\s|["']))"#,
+        #"\bshutil\.rmtree\b|\bos\.(?:remove|unlink|rmdir)\b|\bfs\.(?:rm|rmdir|unlink)Sync\b|\bFileUtils\.rm_r"#,
+        #"\b(?:npm|yarn|pnpm)\s+publish\b|\bcargo\s+publish\b|\bgh\s+release\s+delete\b|\bgh\s+repo\s+delete\b"#,
+        #"\b(?:docker|podman)\s+(?:system\s+prune|rm\s+-f|rmi\s+-f|volume\s+rm)\b"#,
+        #"\bkubectl\s+delete\b|\bterraform\s+destroy\b"#,
+        #"(?:^|\s)crontab\s+-r\b|\bsecurity\s+(?:delete|dump)-"#,
     ]
+
+    /// First words that run another command, or code, the line itself does
+    /// not show: never approved by Return or a banner.
+    private static let indirectCommands: Set<String> = [
+        "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh",
+        "eval", "exec", "source", ".", "env", "xargs", "command", "builtin",
+        "nohup", "time", "nice", "timeout", "watch", "caffeinate", "script",
+        "sudo", "doas", "su", "osascript", "open", "ssh", "scp", "rsync",
+        "python", "python3", "node", "ruby", "perl", "php", "lua", "deno", "bun",
+        "awk", "gawk", "sed", "npx", "pnpx", "bunx", "uvx", "dd", "tee",
+    ]
+
+    /// One simple command shown whole: no shell grammar that can chain,
+    /// substitute, redirect or quote another command; a first word that
+    /// neither runs code nor names a path. The quick paths (Return, a
+    /// banner's Allow) need it; the tray's Allow button never does. Pure.
+    package static func isPlainCommand(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return false }
+        let grammar: Set<Character> = [";", "|", "&", "`", "$", "(", ")", "{", "}", "<", ">", "\\", "'", "\"", "\n", "\r", "*", "?", "!", "#"]
+        guard !trimmed.contains(where: { grammar.contains($0) }) else { return false }
+        let words = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let first = words.first, !first.contains("/"), !first.contains("=") else { return false }
+        guard !indirectCommands.contains(first) else { return false }
+        return !words.dropFirst().contains { word in
+            ["-c", "-e", "--eval", "-exec", "-execdir", "-delete", "--exec"].contains(word)
+        }
+    }
 
     /// The patterns, compiled once (a row's card asks on every redraw).
     /// NSRegularExpression is immutable and safe to share across threads.
@@ -214,16 +267,35 @@ package enum DecisionSafety {
     /// an MCP call shows only its target here, never its content, so it is
     /// reviewed in the tray. Pure.
     package static func assess(payload: [String: Any], fallbackAsk: String)
-        -> (fullText: String, dangerous: Bool, canBannerAllow: Bool)
+        -> (fullText: String, dangerous: Bool, quickAllow: Bool, canBannerAllow: Bool)
     {
         let raw = extractRawText(from: payload)
-        let isCommand = !raw.isEmpty && commandText(in: payload) != nil
+        let commands = shellCommands(in: payload)
         let candidate = raw.isEmpty ? fallbackAsk : raw
         let fullText = fullRequestText(payload: payload, fallbackAsk: fallbackAsk)
-        let dangerous = isDangerous(text: candidate)
-        let shownWhole = fullText == candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-        let banner = isCommand && shownWhole && canApproveFromBanner(fullText: fullText, dangerous: dangerous)
-        return (fullText, dangerous, banner)
+        // A request the plugin cut (`truncated`) is never shown whole.
+        let cut = (payload["truncated"] as? Bool) == true
+        let dangerous = isDangerous(text: candidate) || commands.contains { isDangerous(text: $0) }
+        let shownWhole = !cut && fullText == candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Only a shell command is all there is to see: a Write, an Edit or
+        // an MCP call shows its target here, never its content, so it is
+        // allowed by a click after reading it in the tray.
+        let isCommand = !raw.isEmpty && !commands.isEmpty
+        let quick = !dangerous && shownWhole && isCommand && commands.allSatisfy(isPlainCommand)
+        let banner = quick && commands.count == 1
+            && canApproveFromBanner(fullText: commands[0], dangerous: dangerous)
+            && fullText == commands[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        return (fullText, dangerous, quick, banner)
+    }
+
+    /// The shell commands a request would run: Claude's `tool_input.command`,
+    /// or each pattern of an OpenCode `bash` permission.
+    private static func shellCommands(in payload: [String: Any]) -> [String] {
+        if let command = commandText(in: payload) { return [command] }
+        let permission = PulseHookReceiver.string(payload, keys: ["permission", "type"]).lowercased()
+        guard permission == "bash" || permission == "shell",
+              let patterns = payload["patterns"] as? [Any] else { return [] }
+        return patterns.compactMap { $0 as? String }.filter { !$0.isEmpty }
     }
 
     private static func commandText(in payload: [String: Any]) -> String? {

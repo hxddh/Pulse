@@ -236,8 +236,8 @@ package struct AttentionRecord: Equatable, Sendable {
     }
 }
 
-/// A vendor event name as Pulse says it — in a why, the detail page's
-/// timeline, Settings and the report: the `event` column when it is a name
+/// A vendor event name as Pulse says it — in a why, Settings and the
+/// report's timeline: the `event` column when it is a name
 /// (letters, digits and `_ . : -`, at most 64 characters), else "" — a
 /// hand-edited log or an argument that was a path says nothing rather than
 /// something that is not an event. Writers already clean the column; this

@@ -367,8 +367,8 @@ package enum JSONSplice {
                 placed.insert(event.key)
                 continue
             }
-            var kept = entries.filter { !isPulse($0) }
-            var changed = kept.count != entries.count
+            var kept = entries.compactMap { stripped($0, isPulse: isPulse) }
+            var changed = kept != entries
             if let mine = pulse.first(where: { $0.0 == event.key })?.1, !placed.contains(event.key) {
                 kept += mine
                 changed = changed || !mine.isEmpty
@@ -382,6 +382,32 @@ package enum JSONSplice {
             out.append(Event(key: key, raw: "", entries: entries, changed: true))
         }
         return out
+    }
+
+    /// One entry with Pulse's handlers taken out. A matcher group
+    /// (`{"matcher": …, "hooks": [ … ]}`) the person shares with Pulse keeps
+    /// their handlers — only Pulse's go; a group left with none goes whole.
+    /// An entry that is not a group goes whole when it is Pulse's.
+    package static func stripped(_ entry: String, isPulse: (String) -> Bool) -> String? {
+        guard isPulse(entry) else { return entry }
+        let bytes = Array(entry.utf8)
+        var reader = Reader(bytes)
+        reader.skipSpace()
+        guard reader.index < bytes.count, bytes[reader.index] == UInt8(ascii: "{"),
+              let members = try? reader.members(),
+              let hooks = members.first(where: { $0.key == "hooks" }),
+              bytes[hooks.valueStart] == UInt8(ascii: "[")
+        else { return nil }
+        var inner = Reader(bytes, at: hooks.valueStart)
+        guard let handlers = try? inner.elements() else { return nil }
+        func text(_ range: Range<Int>) -> String { String(decoding: bytes[range], as: UTF8.self) }
+        let kept = handlers.map(text).filter { !isPulse($0) }
+        // The marker is outside `hooks`, or every handler is Pulse's.
+        guard !kept.isEmpty, kept.count < handlers.count else { return nil }
+        let rest = members.filter { $0.key != "hooks" }.map { text($0.valueStart..<$0.valueEnd) }
+        guard !rest.contains(where: isPulse) else { return nil }
+        return text(0..<hooks.valueStart) + "[" + kept.joined(separator: ", ") + "]"
+            + text(hooks.valueEnd..<bytes.count)
     }
 
     /// The `hooks` object's text. An event nobody changed keeps its bytes.

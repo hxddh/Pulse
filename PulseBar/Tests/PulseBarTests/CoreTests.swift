@@ -296,6 +296,16 @@ final class AgentProcessesTests: XCTestCase {
         XCTAssertFalse(AgentID.qwen.spec.process.cannotPrompt(argv: ["qwen"]))
         XCTAssertTrue(AgentID.droid.spec.process.cannotPrompt(argv: ["droid", "exec", "fix it"]))
         XCTAssertFalse(AgentID.droid.spec.process.cannotPrompt(argv: ["droid"]))
+        // Flags as a whole argument or `--flag=value`; a subcommand only in
+        // its place; never the program or the script an interpreter runs.
+        XCTAssertTrue(AgentID.qwen.spec.process.cannotPrompt(argv: ["node", "/opt/qwen/cli.js", "--prompt=fix it"]))
+        XCTAssertTrue(AgentID.codex.spec.process.cannotPrompt(argv: ["codex", "exec", "fix it"]))
+        XCTAssertFalse(AgentID.codex.spec.process.cannotPrompt(argv: ["codex", "resume", "exec"]), "a word of the prompt is no subcommand")
+        XCTAssertFalse(AgentID.droid.spec.process.cannotPrompt(argv: ["droid", "fix the exec path", "exec"]))
+        XCTAssertTrue(AgentID.cursor.spec.process.cannotPrompt(argv: ["cursor-agent", "-p", "fix it"]))
+        XCTAssertTrue(AgentID.copilot.spec.process.cannotPrompt(argv: ["node", "/x/@github/copilot/index.js", "-p", "fix it"]))
+        XCTAssertFalse(AgentID.copilot.spec.process.cannotPrompt(argv: ["copilot"]))
+        XCTAssertFalse(AgentID.claude.spec.process.cannotPrompt(argv: ["/x/-p"]), "the program is not an argument")
         XCTAssertTrue(AgentProcesses.isService(args: "/opt/homebrew/bin/qwen serve", arguments: AgentID.qwen.spec.process.serviceArguments))
     }
 
@@ -408,6 +418,8 @@ final class AgentProcessesTests: XCTestCase {
         XCTAssertEqual(AgentProcesses.match(args: "/opt/homebrew/bin/node /opt/homebrew/lib/node_modules/@mariozechner/pi-coding-agent/dist/cli.js --file pypi.md"), .pi)
         XCTAssertNil(AgentProcesses.match(args: "/usr/bin/pip3 install pi"))
         XCTAssertNil(AgentProcesses.match(args: "/usr/local/bin/pihole -g"))
+        XCTAssertEqual(AgentProcesses.match(args: "/Users/pixel/.local/bin/pi"), .pi, "a folder on the way is not the program")
+        XCTAssertEqual(AgentProcesses.match(args: "/Users/pipa/.npm/bin/node /Users/pipa/.npm/lib/node_modules/@mariozechner/pi-coding-agent/dist/cli.js"), .pi)
         XCTAssertNil(AgentProcesses.match(args: "/Users/me/.local/bin/cursor-agent worker start --worker-dir /w"), "an argument-level denial still reads the line")
     }
 

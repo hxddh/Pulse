@@ -136,7 +136,7 @@ other byte kept, a file Pulse created deleted again).
 | Codex | `~/.codex/hooks.json` (never `config.toml`) | `nested` (`async`; `SessionEnd` synchronous, ≤ 3 s; `Interrupt` async, timeout written at its 3 s cap) | **no** — its `PermissionRequest` fires before its own auto-review: installing it would be a fake wait |
 | Copilot CLI | `~/.copilot/hooks/pulse.json` (Pulse's own file; `COPILOT_HOME` is not followed) | `ownedJSON`, each entry `exec` + `args` (no shell), `timeoutSec`; `notification` and `preCompact` with a `matcher` | yes — `notification` `permission_prompt` / `elicitation_dialog` |
 | OpenCode (1.x and 2.x) | `~/.config/opencode/plugins/pulse.js` (Pulse's own file; `OPENCODE_CONFIG_DIR` / `XDG_CONFIG_HOME` are not followed) | `module`: one plugin, `export default { id, server, setup }` — 1.x calls `server` (its `event` hook), 2.x calls `setup` (`ctx.event.subscribe`) | yes — 1.x `permission.asked` / `question.asked`, 2.x `permission.asked` / `form.created` |
-| Cursor | `~/.cursor/hooks.json` | `versioned` | **no** — it has no observe-only wait event |
+| Cursor (also Grok's Agents Window, which reads the same file; heard as Cursor) | `~/.cursor/hooks.json` | `versioned` | **no** — it has no observe-only wait event |
 | Pi | `~/.pi/agent/extensions/pulse.js` (Pulse's own file; `PI_CODING_AGENT_DIR` is not followed) | `module`: an extension | yes — `ui_prompt_start` / `ui_prompt_end` (not its `/login` wait or its missing-cwd confirm) |
 | Antigravity (App, `agy` CLI, IDE) | member `pulse` of `~/.gemini/config/hooks.json` (shared by every hook; the rest is never touched) | `namedEntry`: `SessionStart` / `PreInvocation` / `Stop` a flat handler list, `PostToolUse` under `matcher` `*`; `timeout` in seconds; every hook synchronous (the owner exception above) | **no** — it has no notification, permission or waiting event |
 | Qwen Code | `hooks` in `~/.qwen/settings.json` | `nested`, every entry `async: true`; `Notification` with `matcher` `permission_prompt\|idle_prompt` | yes — `PermissionRequest`, `Notification` `permission_prompt` (not from `qwen -p`) |
@@ -194,7 +194,8 @@ lifecycle, prompts, to-dos and diffs — the child is learned from the
 `parentID` on any session event that carries one; Pi's subagents are separate
 `pi --mode json` processes, which the extension silences. Copilot's
 `subagentStart` names the agent (`agentName`), not the `agentId` its own
-events carry: its status line is marked with the name.
+events carry: a speaker by that name would never speak again, so it is the
+main agent's status line, the name its `meta` `type`.
 
 | Agent | Vendor event | Pulse |
 | --- | --- | --- |
@@ -229,7 +230,7 @@ events carry: its status line is marked with the name.
 | | `notification` `permission_prompt` / `elicitation_dialog` (*payload*; installed with `matcher` `permission_prompt\|elicitation_dialog\|agent_idle`) | `permission` / `question` |
 | | `notification` `agent_idle` | ignored (a background subagent's idle, not the session's turn) |
 | | `errorOccurred` (*payload*) | `failed`, message = `error.message` when `recoverable: false`; else `status` (message = `recoverable error`; work going on: never starts a turn); either way `meta` `err` = `error.name` |
-| | `subagentStart` (*payload*; cannot block) | `status` with `sub` = `agentName`, message = `subagent started` — timeline only |
+| | `subagentStart` (*payload*; cannot block) | `status` by the main agent, `meta` `type` = `agentName`, message = `subagent started` |
 | | `preCompact` (*payload*; notification only, `matcher` `auto`) | `status` (message = `compacting`); `trigger: manual` ignored |
 | **OpenCode 1.x** (plugin `~/.config/opencode/plugins/pulse.js`, `event` hook; payload as the last argument, the plugin's own shape; one child at a time, in order; a subagent's child session dropped, its asks sent under the root session) | `session.created` | `start` (message = a non-default `info.title`) |
 | | `session.updated` (sent when a root's non-default title changes) | `title` (message = `info.title`); sent once with `archived` when `info.time.archived` is set (there is no `session.archived` event) → `end` (`meta` `why` = `archived`) |
@@ -237,7 +238,7 @@ events carry: its status line is marked with the name.
 | | `session.diff` (*payload*; a root's only, a non-empty diff only) | `status` (message = `N files changed`; `diff[].file` → `meta` `files`, at most 16) |
 | | `message.part.updated` (*payload*: `phase`) | a user message's first non-synthetic text (`message.updated` role user, observed) → `working` (message = the text: the title); a tool part's first `running` state → `status` (tool = `tool`, message = one input argument: what runs now); its `completed` / `error` state, once per `callID` → `tool` (`err` on error, `took` = `time.end − time.start`; a call an abort interrupted is not sent); a `skill` call's target is its `name`; a child session's steps carry `subagent_id` |
 | | `session.status` `busy` (sent when it changes) / `retry` (*payload*) | `status` (anything else: `ignored`) |
-| | `permission.asked` (*payload*: the ask) | `permission` (ask = `permission: patterns`; tool = the asking call's tool, by `tool.callID`, else the permission) |
+| | `permission.asked` (*payload*: the ask) | `permission` (ask = `permission: patterns`; tool = the asking call's tool, by `tool.callID`, else the permission). Its decision is asked only by the plugin's own `pulse-hook --decide` child; this line only pings (`DecisionContract.outOfBand`). More than four patterns, or one past 500 characters, add `truncated: true`: never a quick allow |
 | | `question.asked` (*payload*: the ask) | `question` (ask = first question) |
 | | `permission.replied` / `question.replied` / `question.rejected` (*payload*: `pending`) | `done` when no other ask of the root is open; else ignored (the lamp stays red) |
 | | `session.idle` | `turn` (not sent after an abort) |
@@ -276,7 +277,7 @@ events carry: its status line is marked with the name.
 | **Antigravity** (member `pulse` of `~/.gemini/config/hooks.json`; session = `rootConversationId`, else `conversationId`; `sub` = `conversationId` when it differs from the root; cwd = `cwd`, else `workspacePaths[0]`) — never blocked | `SessionStart` | `start` (a subagent's: timeline only) |
 | | `PreInvocation` (before each model call) | `tool` with no tool name: work going on — it makes a done conversation read running again (no prompt event exists; `lastUserInput` is never read) |
 | | `PostToolUse` (*payload*; `matcher` `*`) | `tool` (tool = `toolCall.name`; message = `CommandLine` for `run_command`, `Path` relative to its workspace for `read_file` / `write_file` / `edit_file`, `query` for `search_web`, `ServerName · ToolName` for `call_mcp_tool`; `err` = 1 and `meta` `err` = the first line of a non-empty `error`; `cat` from the tool's name, an `mcp_` tool `mcp`; `result` is never read) |
-| | `Stop` (*payload*: `terminationReason`) | `turn`; `USER_CANCELED` → `stopped`; `ERROR` or a non-empty `error` → `failed` (message = `error`) |
+| | `Stop` (*payload*: `terminationReason`, `fullyIdle`) | `turn`; `USER_CANCELED` → `stopped`; `ERROR` or a non-empty `error` → `failed` (message = `error`); `fullyIdle: false` (background tasks still run) → `status` "background tasks running" |
 | **Qwen Code** (`hooks` in `~/.qwen/settings.json`; session = `session_id`; `sub` = `agent_id`) | `SessionStart` / `SessionEnd` | `start` (`meta` `src` = `source`) / `end` (`meta` `why` = `reason`) |
 | | `UserPromptSubmit` | `working` (message = `prompt`) |
 | | `PostToolUse` / `PostToolUseFailure` (*payload*) | `tool` (tool = `tool_name`, message = its target, `took` = `duration_ms`; a failure: `err` = 1, `meta` `err` = the first line of `error`; `is_interrupt: true` → `stopped`; `tool_response` is never read) |
@@ -302,8 +303,12 @@ a wait: the line is `ignored`, "no prompt can be shown" — `permission_mode`
 With that flag (the Agent SDK's host — Claude Desktop, the VS Code
 extension) it does show its prompt and stays a wait. A run nobody sits at
 is no conversation of the person's either: every line of such a process
-(any agent with `promptlessFlags`: `claude -p`, `qwen -p`, `pi -p`,
-`droid exec`) is `ignored`, "no prompt can be shown" — heard, never a row.
+(any agent with `promptlessFlags`: `claude -p`, `qwen -p` / `--prompt=…`,
+`pi -p`, `cursor-agent -p`, `copilot -p`, `codex exec`, `droid exec`) is
+`ignored`, "no prompt can be shown" — heard, never a row. A flag is a whole
+argument or its `--flag=value` form; a subcommand (`exec`) counts only as
+the first argument that is not a flag; the program, and the script an
+interpreter runs, are never arguments.
 
 **Silenced installs.** Settings → Hooks reads, never writes, what keeps an
 installed hook from running (`HookContract.offSwitches`,

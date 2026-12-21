@@ -12,10 +12,12 @@ extension SessionBook {
     /// line's clock and event. A single step keeps its own words, target
     /// and duration.
     static func hear(_ session: inout Session, _ heard: Heard) {
-        // Optimistic `dismiss` / `seen` applied immediately by the store is
+        // Optimistic `dismiss` / `seen` / answer applied immediately by the store is
         // read back from the event log with the same stamp and event — even if
         // another hook line (such as an echo) arrived in between: keep one.
-        if (heard.effect == .dismissed || heard.effect == .seen),
+        let ownLine = heard.effect == .dismissed || heard.effect == .seen
+            || (heard.effect == .resolved && heard.event == AttentionRecord.answeredEvent)
+        if ownLine,
            session.timeline.contains(where: {
                $0.ms == heard.ms && $0.event == heard.event && $0.effect == heard.effect && $0.sub == heard.sub
            }) {

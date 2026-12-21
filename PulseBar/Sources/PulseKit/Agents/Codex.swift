@@ -21,6 +21,8 @@ extension AgentSpec {
             denyNeedles: ["Codex.app/Contents/MacOS/"],
             argvDenyNeedles: ["Codex Framework", "crashpad", "computer-use", "codex-code-mode-host"],
             // Codex.app and the IDE extension run one app-server for many threads.
+            // `codex exec` runs to its end with nobody at a prompt.
+            promptlessFlags: ["exec"],
             serviceArguments: ["app-server"]
         ),
         // The same nested shape as Claude's, `async` honoured — except

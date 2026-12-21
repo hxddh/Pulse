@@ -116,7 +116,7 @@ extension SessionBook {
         package var meta: LineMeta
         /// The steps behind a steps entry, oldest first: the step itself,
         /// or the newest `maxStepsPerEntry` of a run — each with its target,
-        /// duration and failure, what the detail page discloses under the
+        /// duration and failure, what the report discloses under the
         /// run's "Edit ×4". Empty for anything that is not steps. Kept
         /// beside the effect, never in it: what the entry *did* stays the
         /// effect's.

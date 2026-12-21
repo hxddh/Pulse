@@ -372,6 +372,13 @@ function list(value) {
   return Array.isArray(value) ? value.filter((item) => typeof item === "string").slice(0, 4).map((item) => item.slice(0, 500)) : []
 }
 
+// The request was cut to fit (`list`, `text`): Pulse never lets Return or a
+// banner allow what the person cannot see whole.
+function cut(items, words) {
+  const all = Array.isArray(items) ? items.filter((item) => typeof item === "string") : []
+  return all.length > 4 || all.some((item) => item.length > 500) || (typeof words === "string" && words.length > 2000)
+}
+
 function title(value) {
   const name = text(value).trim()
   return name && !DEFAULT_TITLE.test(name) ? name : ""
@@ -597,6 +604,7 @@ function legacy(event, base, client) {
       title: text(p.title),
       tool_name: (call && NAMES.get(call)) || permission,
     }
+    if (cut(p.patterns, p.title)) extra.truncated = true
     deliver(type, own, directory, extra)
     if (p.id && client && client.permission && typeof client.permission.reply === "function") {
       const root = rootOf(own)
@@ -712,6 +720,7 @@ function current(event, base, ctx) {
       title: text(d.message),
       tool_name: (call && call.name) || permission,
     }
+    if (cut(d.resources, d.message)) extra.truncated = true
     deliver(type, own, directory, extra)
     if (d.id && ctx && ctx.permission && typeof ctx.permission.reply === "function") {
       const root = rootOf(own)

@@ -13,7 +13,9 @@ extension AgentSpec {
         process: AgentProcessRule(
             basenames: ["copilot"],
             pathNeedles: ["/bin/copilot", "github/gh-copilot", "@github/copilot", "copilot-cli"],
-            argvDenyNeedles: ["crashpad", "language-server", "copilot-language-server", "Copilot.Helper", "Copilot for Xcode"]
+            argvDenyNeedles: ["crashpad", "language-server", "copilot-language-server", "Copilot.Helper", "Copilot for Xcode"],
+            // `copilot -p` runs one prompt and exits: nobody at a prompt.
+            promptlessFlags: ["-p", "--prompt"]
         ),
         // Each entry runs the launcher directly (`exec` + `args`, CLI only):
         // no shell reads its path.
@@ -116,9 +118,12 @@ package enum Copilot {
                 : HookReading(action: .failedTurn, meta: meta)
         case "subagentStart":
             // Its payload names the agent, not the `agentId` its own events
-            // will carry: the name marks the line as the subagent's.
+            // will carry: a speaker by that name would never speak again, so
+            // the main agent says it started one, and its type is the name.
             let name = PulseHookReceiver.string(payload, keys: ["agentName", "agentDisplayName"])
-            return HookReading(action: .status, sub: String(name.prefix(80)), note: "subagent started")
+            var meta = LineMeta()
+            meta.agentType = LineMeta.firstLine(name, limit: 80)
+            return HookReading(action: .status, note: "subagent started", meta: meta)
         case "preCompact":
             // The matcher installs the automatic one; a manual one says
             // nothing if it ever arrives.

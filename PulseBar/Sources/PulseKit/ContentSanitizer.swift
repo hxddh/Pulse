@@ -31,11 +31,18 @@ package enum ContentSanitizer {
         Rule(#"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#),
         Rule(#"\bAIza[0-9A-Za-z_-]{30,}\b"#),
         Rule(#"\b(?:npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|sbp_[A-Za-z0-9]{20,})\b"#),
+        Rule(#"\b(?:glpat-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|ya29\.[A-Za-z0-9_-]{20,})"#),
         // Compact JWTs (header.payload.signature).
         Rule(#"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"#),
         // Authorization headers and credential assignments retain the label so
         // the surrounding sentence remains understandable.
         Rule(#"\b(Bearer\s+)[A-Za-z0-9._~+/\-=]{8,}"#, replacement: "$1••••"),
+        Rule(#"(\bAuthorization:\s*Basic\s+)[A-Za-z0-9+/=]{8,}"#, replacement: "$1••••"),
+        // Password variables the generic rule's names miss: PGPASSWORD,
+        // MYSQL_PWD.
+        Rule(#"(\b(?:PGPASSWORD|MYSQL_PWD|[A-Z][A-Z0-9_]*_PWD)\s*=\s*['"]?)[^\s'";]+"#, replacement: "$1••••"),
+        // `curl -u user:secret`, `--user user:secret`.
+        Rule(#"((?:^|\s)(?:-u|--user)(?:\s+|=)['"]?[^\s:'"]+:)[^\s'"]+"#, replacement: "$1••••"),
         Rule(
             // Also as the tail of a longer name: AWS_SECRET_ACCESS_KEY=…,
             // DB_PASSWORD=…, GITHUB_TOKEN=….

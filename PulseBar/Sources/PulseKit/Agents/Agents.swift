@@ -234,13 +234,19 @@ package struct DecisionContract: Sendable {
     package let canDecide: @Sendable (_ event: String, _ payload: [String: Any]) -> Bool
     package let timeoutSeconds: Int
     package let formatReply: @Sendable (_ verdict: DecisionVerdict) -> String?
+    /// The decision is asked only by the host's own `pulse-hook --decide`
+    /// child (OpenCode's plugin): the observe line for the same event only
+    /// pings, so one request is never asked twice.
+    package let outOfBand: Bool
 
     package init(
         canDecide: @escaping @Sendable (_ event: String, _ payload: [String: Any]) -> Bool,
         timeoutSeconds: Int,
+        outOfBand: Bool = false,
         formatReply: @escaping @Sendable (_ verdict: DecisionVerdict) -> String?
     ) {
         self.canDecide = canDecide
+        self.outOfBand = outOfBand
         self.timeoutSeconds = timeoutSeconds
         self.formatReply = formatReply
     }
@@ -514,13 +520,24 @@ package struct AgentProcessRule: Sendable {
     }
 
     /// The agent process with this argv can show nobody a prompt: it
-    /// carries a promptless flag and no prompt host. Whole arguments only.
-    /// Pure.
+    /// carries a promptless flag and no prompt host. A needle that starts
+    /// with `-` is a flag: a whole argument, or its `--flag=value` form. Any
+    /// other is a subcommand (`codex exec`): only the first argument that is
+    /// not a flag. The program — and a script an interpreter runs — is never
+    /// an argument. Pure.
     package func cannotPrompt(argv: [String]) -> Bool {
-        guard !promptlessFlags.isEmpty, argv.contains(where: { promptlessFlags.contains($0) }) else { return false }
-        return !argv.contains { argument in
-            promptHostFlags.contains { argument == $0 || argument.hasPrefix($0 + "=") }
+        guard !promptlessFlags.isEmpty, argv.count > 1 else { return false }
+        let start = AgentProcesses.interpreterScript(in: argv).map { $0.index + 1 } ?? 1
+        let rest = start < argv.count ? Array(argv[start...]) : []
+        let subcommand = rest.first { !$0.hasPrefix("-") }
+        func flag(_ needle: String, _ argument: String) -> Bool {
+            argument == needle || argument.hasPrefix(needle + "=")
         }
+        let promptless = promptlessFlags.contains { needle in
+            needle.hasPrefix("-") ? rest.contains { flag(needle, $0) } : subcommand == needle
+        }
+        guard promptless else { return false }
+        return !rest.contains { argument in promptHostFlags.contains { flag($0, argument) } }
     }
 }
 

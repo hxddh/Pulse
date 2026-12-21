@@ -118,6 +118,11 @@ package enum Antigravity {
             if reason == "ERROR" || !PulseHookReceiver.string(payload, keys: ["error"]).isEmpty {
                 return HookReading(action: .failedTurn, sub: sub)
             }
+            // `fullyIdle: false`: the loop stopped but background tasks it
+            // started still run — work going on, not the person's turn.
+            if payload["fullyIdle"] as? Bool == false {
+                return HookReading(action: .status, sub: sub, note: "background tasks running")
+            }
             return HookReading(action: .turn, sub: sub)
         default:
             return nil

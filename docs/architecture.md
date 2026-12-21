@@ -69,7 +69,7 @@ timeline's grouping is `SessionBook+Timeline.swift`. Property tests
   lately (`SessionFacts`: its last step and what runs now, last words,
   error, clocks, the vendor events behind its state — `stateEvent`,
   `lastEvent` — and its timeline) is kept on each session as one value and
-  handed out when a row or the detail page is drawn
+  handed out when a row is drawn
   (`StatusStore.facts(for:)`),
   on the tray's own clock (`TimelineView`, `TrayChrome.clock`). Settings (open at login,
   "don't suggest hooks") go through `StatusStore.set`, which writes
@@ -88,15 +88,15 @@ seen, stopped, named, steps (`StepRun`: one step with its target and
 `took`, or consecutive steps of one speaker merged as they are heard —
 each tool and its count, how many failed — so the ring covers a turn), a
 subagent's own lifecycle, an `ignored` line's reason — and which subagent
-said it (`Heard.sub`, the `sub` column; the detail page marks it
+said it (`Heard.sub`, the `sub` column; the report marks it
 "Subagent · …"), its step's category and the facts it carried (`Heard`
 `category` / `meta`, the `cat` and `meta` columns). The session also
 counts the current turn's steps and failures, keeps whether its last turn
 failed and whether the person stopped it, and keeps the latest of the
 facts lines carry (`SessionFacts`: the main agent's plan progress, why the
 session started and ended, each subagent's type, the files a batch
-changed; a step's category and error on the step) — kept for the detail
-page, never a state. Nothing is guessed from an event's name, and all of it is
+changed; a step's category and error on the step) — kept for the row and
+the report, never a state. Nothing is guessed from an event's name, and all of it is
 rebuilt by the launch replay like every other fact.
 
 **This turn** is a `TurnDigest` on `SessionFacts.digest`, accumulated by
@@ -112,30 +112,19 @@ files, 16 tools, skills, servers and subagents. A subagent is *live* only
 when its start was heard and its end was not. The plan shown is the main
 agent's latest only when it was reported no earlier than the turn's start
 (`SessionFacts.turnPlan`); the snapshot keeps it across a relaunch
-(`BookSnapshot`). The detail page draws it through
-`TrayRowModel.turnFacts`, Now through `nowItems` (every entry of
-`runningSteps` with its own clock, never `nowLine`, and the live
-subagents), and "Copy this turn's summary" through `TurnSummary.text` — the
-one copy that carries content (prompt, paths) because the person asked for
-exactly that; Settings' "Copy report" stays content-free.
+(`BookSnapshot`). A row shows the running step, else the last one
+(`TrayRowModel`); Settings' "Copy report" stays content-free.
 
-**The timeline's disclosure.** A run entry (`StepRun`, "Edit ×4") keeps the
-steps behind it beside its effect (`Heard.steps`: the newest eight, each
-with target, duration and failure; never in the effect, so what an entry
-*did* compares as before). The ring holds `SessionBook.maxTimeline` (40)
-entries; the detail page shows the newest five (`DetailModel.timelinePreview`)
-until it is expanded, and the vendor's event column only while ⌥ is held
-(`TrayUI.optionHeld`). Expanding shows every entry and discloses every
-run's steps at once —
-`TrayKeys.State.disclosed`, set by → / Space or a click on a run, cleared by
-← (before ← goes back), Esc or leaving the page; `DetailModel.stepsShown`
-carries it to the face. The why says what
-happened in plain words and cites no event; the event names are the detail
-page's timeline column (`EventName.display` refuses a column that is not a
-name), Settings → Hooks and the report, which carries the last three
-entries, a step by its tool only. An agent that cannot report a wait
-(`WaitingSource.none`) says so — "doesn't report waits" — on its Settings
-line, its detail page and its report line.
+**The timeline.** A run entry (`StepRun`, "Edit ×4") keeps the steps
+behind it beside its effect (`Heard.steps`: the newest eight, each with
+target, duration and failure; never in the effect, so what an entry *did*
+compares as before). The ring holds `SessionBook.maxTimeline` (40)
+entries; the tray shows none of it — the report carries the last three
+entries, a step by its tool only, and cites the event names
+(`EventName.display` refuses a column that is not a name), as Settings →
+Hooks does. A row's words say what happened plainly and cite no event. An
+agent that cannot report a wait (`WaitingSource.none`) says so —
+"doesn't report waits" — on its Settings line and its report line.
 
 Settings' per-agent line is a `Connection`: the install
 `HooksSupport.inspect` reads from the agent's config — the events that carry
@@ -174,9 +163,11 @@ the main thread with each scan (`ScanEngine.goneSessions`).
 
 The projection lists one row per live conversation (`TrayState
 .sessionRows`): an ended session is not listed; of an agent that runs one
-session per process only the newest session on a live pid is (an older one
-only while it waits); one at its prompt stays while its process lives; any
-other recent row leaves `recentWindowMs` after it turned recent. A session
+session per process only the current session on a live pid is — the one
+that started or worked last (`currentOnProcess`); an older one only while it
+waits — and it stays, whatever its quiet reason, while its process lives;
+any other recent row leaves `recentWindowMs` after it turned recent. The
+book's prune keeps a quiet session past a day only for those agents. A session
 with no process claims a process only while it is listed. The hook finds its agent's pid by walking its own parent chain
 with the same rules — or, for a module that spawns it directly and says
 its pid (Pi), takes that pid when it is the hook's own parent.
@@ -188,14 +179,15 @@ its pid (Pi), takes that pid when it is the hook's own parent.
 VoiceOver announcement of a new wait — and the tray: an `NSPopover`
 (`.transient`) anchored to the button whose content is the SwiftUI
 `TrayView` in an `NSHostingController` sized by its ideal size (rows, the
-header, at most one notice; → opens `SessionDetailView`). Opening activates
+header, at most one notice; a blocked row with a live decision is its
+inline card). Opening activates
 the app so the popover's window takes keys; a local key monitor, live while
 the popover is shown, hands every key to the pure `TrayKeys.reduce`
 (`TrayUI.handle`); closing with Esc, ⌘W or the button hands the keyboard
 back to the app that had it. The row's context menu shows each item's key.
 Settings is `SettingsWindowController` rendering `SettingsFace` from
 `SettingsModel`.
-A row and the detail page redraw on the tray's clock (`TimelineView`,
+A row redraws on the tray's clock (`TimelineView`,
 every `TrayChrome.clock` seconds while the tray is open): their relative
 times and the session's facts move without a projection. Views do no I/O;
 every surface is a value with a fixture in
@@ -232,7 +224,7 @@ fallback.
 | `detached:1` + an editor `host:` / `app:` | `open -b <bundle> <cwd>`, then activate | window |
 | `detached:1` + an agent app `host:` (Codex / ChatGPT, Claude, OpenCode, GitHub Copilot) | activate that app | app |
 | `detached:1` + `host:other`, live pid | activate the pid's owner app | app |
-| `detached:1` alone, or none | no Go; ↩ and banners open the detail page | — |
+| `detached:1` alone, or none | no Go; ↩ and banners open the tray at the row | — |
 
 A terminal's own CLI runs from inside the running app's bundle, found by
 its bundle id (`NSRunningApplication.bundleURL`) — never `PATH` (a GUI app
@@ -261,7 +253,7 @@ inherited from whoever started it, so its terminal handles are not this
 session's and are not written; only `detached:1`, `app:` when it names a
 host, and `host:`. Such a session lands on its host app, or — a daemon
 launchd adopted, with no app on its chain — offers no Go, so ↩ and a
-banner open the row's detail page instead of a wrong terminal. A service
+banner open the tray at the row instead of a wrong terminal. A service
 that serves many sessions is no session's process: the hook records no pid
 for a session it serves (`AgentProcesses.isService`, the catalog's
 `serviceArguments`), so its sessions leave by the time bounds, not with it.

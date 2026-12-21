@@ -102,6 +102,7 @@ package enum OpenCode {
     package static let decisionContract = DecisionContract(
         canDecide: { event, _ in event == "permission.asked" },
         timeoutSeconds: 300,
+        outOfBand: true,
         formatReply: { verdict in
             switch verdict {
             case .allow: return #"{"decision":"allow"}"#

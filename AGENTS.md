@@ -32,8 +32,7 @@ switches on an agent or spells a vendor word (`catalog_check`).
   Cursor and Antigravity cannot report one (`waiting: .none`): their blocked lines are
   `ignored`. A request nobody can be shown, or a notice that may be another
   session's, is `ignored` too. A finished turn is "done" (好了): a quiet
-  count, never red, and a banner only when the person asked for that turn
-  (`TurnWatch`). Muting an agent stops its banners, not its lamp.
+  count, never red, never a banner. Quiet mode stops banners, not the lamp.
 - **A subagent is not the person.** In the reducer it is a `Speaker`: it
   never answers a block it did not raise, never revives an ended turn, and
   its prompt is never the person's.
@@ -48,9 +47,10 @@ switches on an agent or spells a vendor word (`catalog_check`).
   `pulse-hook --decide`) support explicit in-place Allow/Deny over the local
   `0600` Unix domain socket (`pulse.sock`). Timeout, frontmost terminal, or
   Pulse quit returns `.pass` (empty stdout, exit 0) so the agent falls back
-  cleanly to its native prompt. Dangerous commands are flagged red, blocked
-  from Return-key approval, and never offered on notification banners; banners
-  only offer Allow/Deny when `!dangerous && singleLine && <= 96 chars`.
+  cleanly to its native prompt. Dangerous commands are flagged red. Return
+  and a banner's Allow take only `quickAllow` — not dangerous, shown whole,
+  and a shell command that is one plain command (`isPlainCommand`); banners
+  also need one line `<= 96 chars`. Every answer names its request id.
   All other agents remain strictly observe-only.
 - **A lamp, not an orchestrator.** No dispatching, worktrees, checks or
   typing into terminals. A subprocess runs only on a click (`TerminalFocus`,
@@ -128,7 +128,7 @@ node scripts/js_adapters_test.mjs
 
 Tests: one file per component (`CoreTests`, `VendorFormatTests`,
 `AttentionTests`, `SessionTests`, `NotifierTests`, `TrayTests`,
-`SettingsTests`, `DiagnosticsTests`, `EngineTests`). A wrong state is fixed
+`SettingsTests`, `DiagnosticsTests`, `EngineTests`, `DecisionTests`). A wrong state is fixed
 with a failing test, not a source gate. Copy rules are string tests
 (`CopyRuleTests`). A gate earns its place by guarding a real fact.
 A new surface comes with a pure model, a fixture and a capture.

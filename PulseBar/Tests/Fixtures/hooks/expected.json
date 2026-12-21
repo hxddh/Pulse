@@ -123,6 +123,7 @@
     "antigravity/PreInvocation": "tool",
     "antigravity/SessionStart": "start",
     "antigravity/Stop": "turn",
+    "antigravity/Stop@background": "status",
     "antigravity/Stop@canceled": "stopped",
     "antigravity/Stop@error": "failed",
     "antigravity/Stop@subagent": "turn",
@@ -349,6 +350,9 @@
     "antigravity/Stop@error": {
       "message": "model invocation failed"
     },
+    "antigravity/Stop@background": {
+      "message": "background tasks running"
+    },
     "antigravity/Stop@subagent": {
       "sub": "5b1d7e20-3c4a-4f61-9a2e-0d8c7b6a5f43"
     },
@@ -398,6 +402,10 @@
     },
     "droid/SessionEnd": {
       "meta": "why=exitAtPrompt"
+    },
+    "copilot/subagentStart": {
+      "sub": "",
+      "meta": "type=explore"
     }
   }
 }

@@ -640,7 +640,8 @@ final class PulseHookReceiverTests: XCTestCase {
         let lines = records()
         XCTAssertEqual(lines.map(\.kind), [.start, .status, .status])
         XCTAssertEqual(lines[0].message, "Bump the version and tag it", "the run's prompt is its name")
-        XCTAssertEqual(lines[1].sub, "explore")
+        XCTAssertEqual(lines[1].sub, "", "the main agent says it started one: no speaker by that name ever speaks again")
+        XCTAssertEqual(lines[1].meta.agentType, "explore")
         XCTAssertEqual(lines[1].message, "subagent started")
         XCTAssertEqual(lines[1].tool, "")
         XCTAssertEqual(lines[2].message, "compacting")
@@ -2000,6 +2001,27 @@ final class HooksInstallerTests: XCTestCase {
         )
         XCTAssertEqual(inline, #"{"theme":"Dracula", "version": 1, "hooks": {"Stop": [{"x": 1}]}}"#)
         XCTAssertThrowsError(try JSONSplice.replacingHooks(in: "[1]", pulse: [], isPulse: { _ in false }, ensureVersion: false, dropEmptyHooks: false))
+    }
+
+    /// A matcher group the person shares with Pulse keeps their handler
+    /// when Pulse's goes; a group of Pulse's alone goes whole.
+    func testASharedMatcherGroupKeepsTheUsersHandler() throws {
+        let isPulse: (String) -> Bool = { HooksInstaller.containsPulseMarker($0) }
+        let shared = #"{"matcher": "Bash", "hooks": [{"type": "command", "command": "/x/pulse-hook claude Stop"}, {"type": "command", "command": "my-lint"}]}"#
+        XCTAssertEqual(
+            JSONSplice.stripped(shared, isPulse: isPulse),
+            #"{"matcher": "Bash", "hooks": [{"type": "command", "command": "my-lint"}]}"#
+        )
+        let ours = #"{"matcher": "", "hooks": [{"type": "command", "command": "/x/pulse-hook claude Stop"}]}"#
+        XCTAssertNil(JSONSplice.stripped(ours, isPulse: isPulse))
+        let theirs = #"{"matcher": "", "hooks": [{"type": "command", "command": "my-lint"}]}"#
+        XCTAssertEqual(JSONSplice.stripped(theirs, isPulse: isPulse), theirs)
+        XCTAssertNil(JSONSplice.stripped(#"{"command": "/x/pulse-hook cursor stop"}"#, isPulse: isPulse))
+        let removed = try JSONSplice.replacingHooks(
+            in: "{\"hooks\": {\"Stop\": [\(shared)]}}", pulse: [], isPulse: isPulse, ensureVersion: false, dropEmptyHooks: true
+        )
+        XCTAssertTrue(removed.contains("my-lint"))
+        XCTAssertFalse(removed.contains("pulse-hook"))
     }
 
     /// The launcher as a whole token, never a substring.

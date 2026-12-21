@@ -24,7 +24,9 @@ extension AgentSpec {
         process: AgentProcessRule(
             basenames: [],
             pathNeedles: ["Cursor.app/Contents/MacOS/Cursor", "cursor-agent", "anysphere.cursor-agent"],
-            argvDenyNeedles: ["crashpad", "CursorUIViewService", "worker start", "--worker-dir"]
+            argvDenyNeedles: ["crashpad", "CursorUIViewService", "worker start", "--worker-dir"],
+            // `cursor-agent -p` prints and exits: nobody at a prompt.
+            promptlessFlags: ["-p", "--print"]
         ),
         // `beforeSubmitPrompt` can stop a prompt (`continue: false`) and every
         // `before*` event can deny: none is installed. The `after*` events

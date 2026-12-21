@@ -48,7 +48,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         self.ui = ui
         hosting = NSHostingController(rootView: TrayView(store: store, ui: ui))
         // The popover takes the tray's ideal size, and follows it as rows
-        // come and go or the detail page opens.
+        // come and go or a decision card opens.
         hosting.sizingOptions = [.preferredContentSize]
         super.init()
         popover.behavior = .transient
@@ -187,7 +187,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     func show() {
         // Already open: a reveal (a banner, a jump) is applied in place —
-        // even over an open detail page — and nothing else resets.
+        // even over an open decision card — and nothing else resets.
         if popover.isShown {
             ui.applyPendingReveal()
             return
