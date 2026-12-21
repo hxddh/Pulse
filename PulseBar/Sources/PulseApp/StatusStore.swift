@@ -42,6 +42,8 @@ final class StatusStore {
     /// hooks, when the file Pulse edits last changed (`HooksSupport.config`)
     /// — read with `hookInstalls`.
     var hookConfigs: [AgentID: Connection.Config] = [:]
+    /// A `probeHooks` read is under way.
+    @ObservationIgnored private var probing = false
     /// Agents whose vendor folder is on this Mac (`HooksInstaller.vendorPresent`)
     /// — read at launch and when the tray opens; never on the scan path.
     var presentAgents: Set<AgentID> = []
@@ -156,8 +158,10 @@ final class StatusStore {
     }
 
     /// Resolve a live pending permission decision (`.allow`, `.deny`, `.pass`).
-    func resolveDecision(for key: SessionKey, verdict: DecisionVerdict) {
-        _ = broker.resolve(key: key, verdict: verdict)
+    /// `id` is the request the person saw: a newer one on the same row is
+    /// never answered by it.
+    func resolveDecision(for key: SessionKey, id: String?, verdict: DecisionVerdict) {
+        _ = broker.resolve(key: key, id: id, verdict: verdict)
     }
 
     /// One projection. Each observed property is assigned only when its
@@ -313,10 +317,21 @@ final class StatusStore {
 
     /// What the agents' configs carry now: the status line and each
     /// agent's install.
+    /// Read off the main thread: a config on a slow or network volume
+    /// never holds a click. A failure the last run reported stays.
     func probeHooks() {
-        if !hooksStatus.isWorking { land(\.hooksStatus, .ready()) }
-        land(\.hookInstalls, HooksSupport.inspectAll())
-        land(\.hookConfigs, HooksSupport.configAll())
+        if hooksStatus == .unknown { land(\.hooksStatus, .ready()) }
+        guard !probing else { return }
+        probing = true
+        Task { [weak self] in
+            let (installs, configs) = await Task.detached(priority: .userInitiated) {
+                (HooksSupport.inspectAll(), HooksSupport.configAll())
+            }.value
+            guard let self else { return }
+            self.probing = false
+            self.land(\.hookInstalls, installs)
+            self.land(\.hookConfigs, configs)
+        }
     }
 
     /// Every agent's connection: its install (the last failure wins), the
@@ -476,13 +491,6 @@ final class StatusStore {
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         DebugLog.write("ask copied")
-    }
-
-    /// Pulse's hook is in the agent's config (the last probe; a status not
-    /// read yet counts as connected, so nothing is claimed missing).
-    private func connected(_ agent: AgentID) -> Bool {
-        if let install = hookInstalls[agent] { return install.carriesHook }
-        return hooksStatus == .unknown || hooksStatus.isWorking
     }
 
     /// The agents whose config carries Pulse's hook, as last read.
@@ -670,16 +678,18 @@ final class StatusStore {
         // `Task` inherits this class's main-actor isolation, so the assignment
         // lands on main while the hook installer stays off it.
         Task { [weak self] in
-            let (status, installs) = await Task.detached(priority: .userInitiated) {
+            let (status, installs, configs) = await Task.detached(priority: .userInitiated) {
                 let status: HooksSupport.Status
                 switch job {
                 case .install: status = HooksSupport.install(agents: agents, previous: previous)
                 case .uninstall: status = HooksSupport.uninstall(agents: agents, previous: previous)
                 }
-                return (status, HooksSupport.inspectAll())
+                return (status, HooksSupport.inspectAll(), HooksSupport.configAll())
             }.value
             self?.land(\.hooksStatus, status)
             self?.land(\.hookInstalls, installs)
+            // What the configs say now (an off switch, the file's time).
+            self?.land(\.hookConfigs, configs)
             done(status)
         }
     }

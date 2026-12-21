@@ -281,7 +281,7 @@ package struct SettingsModel: Equatable {
     /// connection (its install, the event heard last, the last one not
     /// used and why, whether it reports waits), whether macOS allows
     /// banners, the login item as macOS sees it, and how Pulse reads each
-    /// listed session with its last few heard lines (the detail page does
+    /// listed session with its last few heard lines (the tray does
     /// not say it).
     package struct ReportInput: Equatable {
         package var version: String

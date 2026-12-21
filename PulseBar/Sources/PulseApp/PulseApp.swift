@@ -84,6 +84,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var activationObserver: NSObjectProtocol?
     /// A second copy's "open the tray" (`SingleInstanceGuard`).
     private var reopenObserver: NSObjectProtocol?
+    /// When activation last refreshed macOS's answers.
+    @MainActor private static var lastActiveRefresh = Date.distantPast
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Activation policy is also set before run(); keep accessory here so
@@ -94,8 +96,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             object: NSApp,
             queue: .main
         ) { _ in
-            PulseNotify.refreshAuthorization()
-            MainActor.assumeIsolated { AppServices.store.refreshLoginItem() }
+            // Settings opening and closing activates the app over and over:
+            // read macOS's answers at most once a few seconds.
+            MainActor.assumeIsolated {
+                let now = Date()
+                guard now.timeIntervalSince(AppDelegate.lastActiveRefresh) > 5 else { return }
+                AppDelegate.lastActiveRefresh = now
+                PulseNotify.refreshAuthorization()
+                AppServices.store.refreshLoginItem()
+            }
         }
         reopenObserver = DistributedNotificationCenter.default().addObserver(
             forName: SingleInstanceGuard.reopenNotification,
@@ -143,6 +152,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.reopenObserver = nil
         }
         AppServices.store.broker.stop()
+        // Any way out (the menu, a logout, a signal AppKit turns into a
+        // terminate) writes the snapshot: the next launch replays less.
+        AppServices.store.engine.stop()
         statusItem?.uninstall()
     }
 }

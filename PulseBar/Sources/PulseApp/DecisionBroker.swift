@@ -75,10 +75,16 @@ final class DecisionBroker {
     }
 
     /// Resolves the live pending decision for `key` with an explicit verdict
-    /// (`.allow`, `.deny`, or `.pass` to hand back to the terminal).
+    /// (`.allow`, `.deny`, or `.pass` to hand back to the terminal). An
+    /// `id` names the request the person saw: when another request has
+    /// replaced it, nothing is answered.
     @discardableResult
-    func resolve(key: SessionKey, verdict: DecisionVerdict) -> Bool {
+    func resolve(key: SessionKey, id: String? = nil, verdict: DecisionVerdict) -> Bool {
         guard let model, let pending = model.pendingDecisions[key] else { return false }
+        if let id, pending.id != id {
+            DebugLog.write("decision refused: stale id")
+            return false
+        }
         var next = model.pendingDecisions
         next.removeValue(forKey: key)
         model.land(\.pendingDecisions, next)

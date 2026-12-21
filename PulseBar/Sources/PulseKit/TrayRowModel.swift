@@ -27,6 +27,8 @@ package struct TrayRowModel: Equatable {
         /// Complete, untruncated command or question text.
         package var fullText: String
         package var dangerous: Bool
+        /// Return allows it, and Allow is the prominent button.
+        package var quickAllow: Bool = false
         package var canDecideInPlace: Bool { decisionID != nil }
     }
 
@@ -109,7 +111,8 @@ package struct TrayRowModel: Equatable {
                     decisionID: live.id,
                     tool: live.tool,
                     fullText: live.fullText,
-                    dangerous: live.dangerous
+                    dangerous: live.dangerous,
+                    quickAllow: live.quickAllow
                 )
             } else {
                 let kindLabel = row.wait.map { L10n.waitKind($0.kind, lang) } ?? L10n.t(.needsYou, lang)
@@ -183,9 +186,7 @@ package struct TrayRowModel: Equatable {
         if row.isBlocked {
             return row.wait.map { L10n.waitKind($0.kind, lang) } ?? L10n.t(.needsYou, lang)
         }
-        if !facts.lastWords.isEmpty, row.isYourTurn {
-            return truncate(facts.lastWords, 56)
-        }
+        // Its last words are the subtitle: never said twice.
         if row.isYourTurn {
             return L10n.t(.yourTurn, lang)
         }

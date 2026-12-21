@@ -208,7 +208,7 @@ package struct LandingPlan: Hashable, Sendable {
         let editorHost = editor(handle: handle, hostApp: hostApp)
         let hostBundles = editorHost?.bundleIDs ?? hostBundleIDs(handle: handle)
 
-        if !handle.tmuxPane.isEmpty {
+        if isTmuxPane(handle.tmuxPane), isTmuxSocket(handle.tmuxSocket) {
             // Inside tmux the tty is the pane's, and `ITERM_SESSION_ID` /
             // `TERM_PROGRAM` may be the tmux server's: the pane is the handle.
             steps.append(.tmuxPane(pane: handle.tmuxPane, socket: handle.tmuxSocket, hostBundleIDs: hostBundles))
@@ -270,7 +270,7 @@ package struct LandingPlan: Hashable, Sendable {
     /// It lands on the app its chain runs in — an editor opened on the
     /// folder, an agent's own app brought forward — or on the owner of its
     /// process when that is an app no host names. With no app at all
-    /// there is nothing to click: ↩ and a banner open the detail page,
+    /// there is nothing to click: ↩ and a banner open the tray,
     /// never a terminal the environment remembered from whoever started
     /// the daemon.
     package static func detached(
@@ -357,6 +357,18 @@ package struct LandingPlan: Hashable, Sendable {
 
     /// A Zellij session name as Zellij makes one (`pretentious-cat`) or a
     /// person names one: nothing that could be read as another argument.
+    /// A tmux pane id as tmux writes it (`%12`): never an option or a
+    /// target spelled by a payload.
+    package static func isTmuxPane(_ raw: String) -> Bool {
+        raw.count >= 2 && raw.count <= 12 && raw.hasPrefix("%") && raw.dropFirst().allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    /// The tmux server socket: none (the default server), or an absolute
+    /// path.
+    package static func isTmuxSocket(_ raw: String) -> Bool {
+        raw.isEmpty || (raw.hasPrefix("/") && raw.count <= 1024 && !raw.contains("\n"))
+    }
+
     package static func isZellijSession(_ raw: String) -> Bool {
         !raw.isEmpty && raw.count <= 64 && !raw.hasPrefix("-")
             && raw.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }

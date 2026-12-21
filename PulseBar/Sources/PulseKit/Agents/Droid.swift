@@ -1,7 +1,7 @@
 import Foundation
 
 extension AgentSpec {
-    /// Factory Droid (docs.factory.ai/reference/hooks-reference): Claude's
+    /// Factory Droid (docs.factory.com/harness/hooks): Claude's
     /// nested shape under the `hooks` key of `~/.factory/settings.json`.
     ///
     /// Droid has no background hooks: every one runs synchronously, and

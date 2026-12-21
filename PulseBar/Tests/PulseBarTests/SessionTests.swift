@@ -258,6 +258,30 @@ struct SessionBookTests {
         #expect(book.sessions[SessionKey(.droid, "s1-sub")] == nil)
     }
 
+    /// A subagent's subagent speaks in the root conversation, and its
+    /// line does not move the root's process.
+    @Test func droidNestedSubagentsSpeakInTheRootConversation() {
+        var book = SessionBook()
+        func feed(_ event: String, _ payload: [String: Any], _ session: String, _ at: Int64, pid: Int32 = 500) {
+            for line in HookFeed.write(.droid, event, payload, at: t0 + at, session: session, pid: pid).lines {
+                book.apply(line, nowMs: t0 + at)
+            }
+        }
+        feed("SessionStart", [:], "s1", 0, pid: 500)
+        feed("UserPromptSubmit", ["prompt": "Add a health check"], "s1", 1 * second, pid: 500)
+        feed("SessionStart", ["calling_session_id": "s1"], "s1-sub", 2 * second)
+        feed("SessionStart", ["calling_session_id": "s1-sub"], "s1-sub-sub", 3 * second, pid: 600)
+        feed("Notification", ["notification_type": "permission_prompt", "message": "Droid needs your permission to run Execute"], "s1-sub-sub", 4 * second, pid: 600)
+        #expect(book.sessions.count == 1, "one conversation, one row")
+        let root = book.sessions[SessionKey(.droid, "s1")]
+        #expect(root?.pid == 500, "a subagent's process is not the conversation's")
+        guard case .blocked(let block) = root?.state else {
+            Issue.record("the root's row waits")
+            return
+        }
+        #expect(block.sub == "s1-sub-sub")
+    }
+
     /// Antigravity never says it waits (it has no notification, permission
     /// or waiting event, and PreToolUse is a gate Pulse never installs). It
     /// sends no prompt event: a model call (`PreInvocation`) after the turn
@@ -485,7 +509,7 @@ struct SessionBookTests {
 
     /// Copilot: a subagent's tool (its `agentId`) is not the person
     /// answering the main agent's prompt, even the same tool; only the main
-    /// agent's own tool is. A subagent's start is its own status, and a
+    /// agent's own tool is. A subagent's start is the main agent's status, and a
     /// recoverable error is work going on only while the turn is — after
     /// the turn ended it revives nothing.
     @Test func copilotSubagentToolsNeverAnswerTheRootAndARecoverableErrorRevivesNothing() throws {
@@ -2026,6 +2050,78 @@ struct TrayStateTests {
         #expect(later.map(\.key) == [SessionKey.process(.claude, pid: 90)])
     }
 
+    /// An answer given in Pulse clears the wait at once, read back once,
+    /// and the same ask right after is a new ask — nothing echoes an answer.
+    @Test func anAnswerInPulseClearsAtOnceAndTheSameAskAgainIsNew() {
+        let key = SessionKey(.claude, "s1")
+        let answer = AttentionRecord.dismissal(
+            agent: .claude, session: "s1", cwd: "", ms: t0 + 1_000, event: AttentionRecord.answeredEvent
+        )
+        var b = book([
+            AttentionRecord(agent: .claude, kind: .permission, ms: t0, message: "Bash: ls", session: "s1", pid: 70, tool: "Bash"),
+            answer,
+        ])
+        #expect(b.sessions[key]?.state == .working)
+        b.apply(answer, nowMs: t0 + 1_000)
+        #expect(b.sessions[key]?.timeline.filter { $0.effect == .resolved }.count == 1, "the store's answer and its read-back are one")
+        b.apply(AttentionRecord(agent: .claude, kind: .permission, ms: t0 + 2_000, message: "Bash: ls", session: "s1", pid: 70, tool: "Bash"), nowMs: t0 + 2_000)
+        guard case .blocked = b.sessions[key]?.state else {
+            Issue.record("the same ask after an answer is raised")
+            return
+        }
+    }
+
+    /// The open agent's one conversation stays while its process lives,
+    /// whatever its quiet reason: set aside, or silent.
+    @Test func theOpenConversationStaysWhileItsProcessLives() {
+        let aside = book([
+            AttentionRecord(agent: .claude, kind: .permission, ms: t0, message: "Bash: ls", session: "s1", pid: 70),
+            AttentionRecord.dismissal(agent: .claude, session: "s1", cwd: "", ms: t0 + minute),
+        ])
+        #expect(rows(aside, at: t0 + 3 * 60 * minute).map(\.key) == [SessionKey(.claude, "s1")])
+        let silent = book([
+            AttentionRecord(agent: .claude, kind: .working, ms: t0, session: "s2", pid: 71),
+        ])
+        #expect(rows(silent, at: t0 + 5 * 60 * minute).map(\.key) == [SessionKey(.claude, "s2")])
+    }
+
+    /// The process's current conversation is the one that started or
+    /// worked last: setting an older wait aside does not make it current.
+    @Test func aDismissalDoesNotMakeAnOldConversationCurrent() {
+        let b = book([
+            AttentionRecord(agent: .claude, kind: .permission, ms: t0, message: "Bash: ls", session: "a", pid: 71),
+            AttentionRecord(agent: .claude, kind: .working, ms: t0 + minute, session: "b", pid: 71),
+            AttentionRecord.dismissal(agent: .claude, session: "a", cwd: "", ms: t0 + 2 * minute),
+        ])
+        #expect(rows(b, at: t0 + 3 * minute).map(\.key) == [SessionKey(.claude, "b")])
+    }
+
+    /// A quiet session of a one-session agent is kept while its process
+    /// lives; one of a process that runs many sessions is not kept forever.
+    @Test func pruneSparesOnlyTheOneConversationOfALiveProcess() {
+        var b = book([
+            AttentionRecord(agent: .claude, kind: .working, ms: t0, session: "c1", pid: 70),
+            AttentionRecord(agent: .opencode, kind: .working, ms: t0, session: "o1", pid: 60),
+        ])
+        b.prune(nowMs: t0 + 2 * SessionBook.retentionMs)
+        #expect(b.sessions.keys.map(\.description).sorted() == ["claude|c1"])
+    }
+
+    /// A recent row's window starts when it became recent: a quiet one
+    /// (process unknown) at the idle bound, a turn at the idle bound after
+    /// it ended.
+    @Test func aRecentRowsWindowStartsWhenItBecameRecent() {
+        let quiet = book([AttentionRecord(agent: .claude, kind: .working, ms: t0, session: "q")])
+        #expect(rows(quiet, at: t0 + TrayState.idleBoundMs + 10 * minute).count == 1)
+        #expect(rows(quiet, at: t0 + TrayState.idleBoundMs + 20 * minute).isEmpty)
+        let turn = book([
+            AttentionRecord(agent: .claude, kind: .working, ms: t0 - 1_000, session: "t"),
+            AttentionRecord(agent: .claude, kind: .turn, ms: t0, session: "t"),
+        ])
+        #expect(rows(turn, at: t0 + TrayState.idleBoundMs + 10 * minute).count == 1)
+        #expect(rows(turn, at: t0 + TrayState.idleBoundMs + 20 * minute).isEmpty)
+    }
+
     /// One Cursor IDE or OpenCode server process runs many
     /// sessions all day. Its live pid keeps a working or blocked session
     /// listed — never one that is idle, whose turn aged out, or that is
@@ -2431,6 +2527,18 @@ final class AgentRowTests: XCTestCase {
         XCTAssertNil(r.usefulTask)
         let face = TrayRowModel.make(TrayRowModel.Input(row: r, lang: .en, nowMs: 1_700_000_000_000))
         XCTAssertNotEqual(face.headline, r.agent.displayName)
+    }
+
+    /// A finished turn with no title says it is done once and its last
+    /// words once — never the same words twice.
+    func testADoneRowNeverRepeatsItsLastWords() {
+        let now: Int64 = 1_700_000_000_000
+        let r = row { $0.status = .yourTurn(sinceMs: now - 1_000) }
+        var facts = SessionFacts()
+        facts.lastWords = "All tests pass."
+        let face = TrayRowModel.make(TrayRowModel.Input(row: r, facts: facts, lang: .en, nowMs: now))
+        XCTAssertEqual(face.subtitle, "All tests pass.")
+        XCTAssertNotEqual(face.headline, face.subtitle)
     }
 
     func testShortProjectDropsHashesAndIsBounded() {

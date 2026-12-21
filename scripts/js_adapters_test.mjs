@@ -396,6 +396,15 @@ scenario("opencode 1.x · parallel asks keep the lamp until the last answer", as
   ]
 })
 
+scenario("opencode 1.x · a cut request says so, so it is never quickly allowed", async () => {
+  await legacyRun([
+    ["permission.asked", { id: "per_t", sessionID: S1, permission: "bash", patterns: ["a", "b", "c", "d", "rm -rf ~"] }],
+  ])
+  return [
+    oc("permission.asked", S1, { permission: "bash", patterns: ["a", "b", "c", "d"], title: "", tool_name: "bash", truncated: true }),
+  ]
+})
+
 scenario("opencode 1.x · a subagent's asks go under the root, its steps are its own, the rest is dropped", async () => {
   await legacyRun([
     ["session.created", { info: { id: S1, directory: "/w", title: "Port" } }],

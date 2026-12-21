@@ -755,12 +755,30 @@ package enum HooksInstaller {
     /// settings.json symlinked from a dotfiles repo became a plain file, and
     /// its mode reset to the umask. Resolve the link first and carry the
     /// existing mode across.
+    /// Replace the config whole: a temporary file beside it, created
+    /// exclusively with the config's own mode from the first byte (a new one
+    /// 0644, the vendors' default), then renamed over it — never a moment
+    /// where the user's settings are readable wider than before.
     package static func writeConfig(_ text: String, to url: URL) throws {
         let target = url.resolvingSymlinksInPath()
-        let mode = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.posixPermissions]
-        try text.write(to: target, atomically: true, encoding: .utf8)
-        if let mode {
-            try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: target.path)
+        let existing = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.posixPermissions] as? NSNumber
+        let mode = mode_t(existing?.uint16Value ?? 0o644) & 0o777
+        let temporary = target.deletingLastPathComponent()
+            .appendingPathComponent(".\(target.lastPathComponent).pulse-\(UUID().uuidString.prefix(8))")
+        let fd = temporary.path.withCString { Darwin.open($0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600) }
+        guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+        var ok = Darwin.fchmod(fd, mode) == 0
+        let bytes = Array(text.utf8)
+        var sent = 0
+        while ok, sent < bytes.count {
+            let n = bytes[sent...].withUnsafeBufferPointer { Darwin.write(fd, $0.baseAddress, $0.count) }
+            if n > 0 { sent += n } else if n < 0, errno == EINTR { continue } else { ok = false }
+        }
+        ok = ok && Darwin.fsync(fd) == 0
+        Darwin.close(fd)
+        guard ok, Darwin.rename(temporary.path, target.path) == 0 else {
+            Darwin.unlink(temporary.path)
+            throw CocoaError(.fileWriteUnknown)
         }
     }
 

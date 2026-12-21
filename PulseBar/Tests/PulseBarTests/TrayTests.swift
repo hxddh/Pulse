@@ -27,8 +27,9 @@ final class BestEffortWorkspaceTests: XCTestCase {
 @Suite("Tray interaction")
 struct TrayInteractionTests {
     private let rows = [
-        TrayKeys.Row(key: "a", blocked: true, canFocus: true, canDecideInPlace: true, dangerous: false),
-        TrayKeys.Row(key: "danger", blocked: true, canFocus: true, canDecideInPlace: true, dangerous: true),
+        TrayKeys.Row(key: "a", blocked: true, canFocus: true, canDecideInPlace: true, dangerous: false, decisionID: "d-a"),
+        TrayKeys.Row(key: "danger", blocked: true, canFocus: true, canDecideInPlace: true, dangerous: true, decisionID: "d-x"),
+        TrayKeys.Row(key: "chained", blocked: true, canFocus: true, canDecideInPlace: true, dangerous: false, quickAllow: false, decisionID: "d-c"),
         TrayKeys.Row(key: "b", blocked: true, canFocus: true, canDecideInPlace: false, dangerous: false),
         TrayKeys.Row(key: "c", blocked: false, canFocus: false, canDecideInPlace: false, dangerous: false),
     ]
@@ -45,7 +46,7 @@ struct TrayInteractionTests {
     @Test func arrowsMoveTheSelectionAndStopAtTheEnds() {
         let down = press(TrayKeys.State(), [.down])
         #expect(down.state.selected == "a")
-        let end = press(down.state, [.down, .down, .down, .down])
+        let end = press(down.state, [.down, .down, .down, .down, .down])
         #expect(end.state.selected == "c")
         let up = press(end.state, [.up])
         #expect(up.state.selected == "b")
@@ -55,7 +56,9 @@ struct TrayInteractionTests {
 
     @Test func returnApprovesSafeDecisionNeverBlindApprovesDangerousAndFocusesTerminalOtherwise() {
         let allow = press(TrayKeys.State(selected: "a"), [.enter])
-        #expect(allow.effect == .allow("a"))
+        #expect(allow.effect == .allow("a", id: "d-a"), "an answer names the request it answers")
+        let chainedReturn = press(TrayKeys.State(selected: "chained"), [.enter])
+        #expect(chainedReturn.effect == .focus("chained"), "Return never allows a command that could run what it does not show")
         let dangerReturn = press(TrayKeys.State(selected: "danger"), [.enter])
         #expect(dangerReturn.effect == .focus("danger"), "Return never blind-approves a dangerous command")
         let focus = press(TrayKeys.State(selected: "b"), [.enter])
@@ -66,9 +69,9 @@ struct TrayInteractionTests {
 
     @Test func deleteDeniesLiveDecisionAndCommandReturnAlwaysJumps() {
         let deny = press(TrayKeys.State(selected: "a"), [.deny])
-        #expect(deny.effect == .deny("a"))
+        #expect(deny.effect == .deny("a", id: "d-a"))
         let denyDanger = press(TrayKeys.State(selected: "danger"), [.deny])
-        #expect(denyDanger.effect == .deny("danger"))
+        #expect(denyDanger.effect == .deny("danger", id: "d-x"))
         let noDecision = press(TrayKeys.State(selected: "b"), [.deny])
         #expect(noDecision.effect == nil)
         let jump = press(TrayKeys.State(selected: "a"), [.focusTerminal])

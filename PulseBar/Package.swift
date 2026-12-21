@@ -17,7 +17,7 @@ let package = Package(
     products: [
         // The shipping app. `package.sh` builds PulseBar + pulse-hook.
         .executable(name: "PulseBar", targets: ["PulseBar"]),
-        // The lightweight native hook receiver (Foundation + CoreGraphics only).
+        // The lightweight native hook receiver (PulseKit + Foundation + Darwin; no AppKit).
         .executable(name: "pulse-hook", targets: ["PulseHook"]),
         // The QA driver: fixtures and captures. Debug configuration only
         // (`swift build --product PulseQA`); never packaged.

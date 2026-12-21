@@ -43,8 +43,7 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       release: ${{ steps.check.outputs.release }}
     steps:
-      - uses: actions/checkout@v7
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Resolve version and preconditions
         id: check
         env:
@@ -52,6 +51,7 @@ jobs:
           # Through env, never interpolated into the script: a commit message
           # is arbitrary text.
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
           set -euo pipefail
           CODE="$(sed -n 's/.*static let semver = "\([^"]*\)".*/\1/p' PulseBar/Sources/PulseApp/Models.swift)"
@@ -62,12 +62,19 @@ jobs:
                 VERSION="${GITHUB_REF_NAME#v}"
                 REASON="tag"
               else
+                # The marker counts only in the subject line: a body that
+                # quotes it (a squashed PR's list of commits) releases nothing.
+                if ! printf '%s\n' "$COMMIT_MESSAGE" | head -n 1 | grep -qF '[release]'; then
+                  echo "no [release] in the subject line — nothing to do"
+                  echo "release=false" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
                 VERSION="$CODE"
                 REASON="marker"
               fi
               ;;
             workflow_dispatch)
-              VERSION="${{ github.event.inputs.version }}"
+              VERSION="$INPUT_VERSION"
               VERSION="${VERSION:-$CODE}"
               REASON="dispatch"
               ;;
@@ -111,7 +118,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -199,6 +206,14 @@ jobs:
           PULSE_NOTARY_PROFILE: ${{ steps.signing.outputs.notary_profile }}
         run: ./PulseBar/Scripts/package.sh
 
+      # The signing keychain, the certificate and the notary key leave the
+      # runner as soon as the DMG is signed, whatever happened.
+      - name: Remove signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/pulse-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/pulse-developer-id.p12" "$RUNNER_TEMP"/AuthKey_*.p8
+
       # The packaged app on the real path: installed hooks → launcher →
       # PulseBar --hook → the replayed tray (scripts/e2e.sh). A failure
       # stops the release before anything is published.
@@ -211,7 +226,7 @@ jobs:
       # was built by this workflow from this commit — it is not an Apple
       # signature and does not change what Gatekeeper says.
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: zig-out/package/pulse-${{ needs.decide.outputs.version }}-macos-PulseBar.dmg
 
@@ -260,7 +275,7 @@ jobs:
           } >> /tmp/notes.md
 
       - name: Publish
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
           # Creates the tag at this commit when it does not exist yet, using the
           # workflow's own contents:write token.

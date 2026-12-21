@@ -68,7 +68,7 @@ enum PulseTheme {
 
     // MARK: Motion
 
-    /// The one motion curve: the detail page's fade, a scroll to a
+    /// The one motion curve: a card's fade, a scroll to a
     /// section — two curves in one product read as two products.
     static let motion: Animation = .easeOut(duration: 0.16)
 
@@ -115,7 +115,7 @@ extension Lamp {
     /// bar's appearance changes, so the system colours resolve at draw time.
     var statusBarImage: NSImage { image(side: Self.statusIconSize) }
 
-    /// The lamp at any size — the menu bar, a row and the detail page draw
+    /// The lamp at any size — the menu bar, a row and Settings draw
     /// the one shape, so a stalled lamp carries its notch everywhere.
     func image(side: CGFloat) -> NSImage {
         let lamp = self
@@ -180,7 +180,7 @@ extension Lamp {
     }
 }
 
-/// The lamp's shape in its colour, beside a row and on the detail page —
+/// The lamp's shape in its colour, beside a row and in the header —
 /// the same vocabulary as the menu-bar image.
 struct LampShapeView: View {
     let lamp: Lamp

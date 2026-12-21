@@ -139,6 +139,7 @@ package enum PulseHookReceiver {
             if written.kind.isBlocking,
                let payload = parsedPayload,
                let contract = agent.spec.decision,
+               !contract.outOfBand,
                contract.canDecide(event, payload) {
                 let assessed = DecisionSafety.assess(payload: payload, fallbackAsk: written.message)
                 let req = DecisionRequest(
@@ -151,6 +152,7 @@ package enum PulseHookReceiver {
                     ask: written.message,
                     fullText: assessed.fullText,
                     dangerous: assessed.dangerous,
+                    quickAllow: assessed.quickAllow,
                     canBannerAllow: assessed.canBannerAllow,
                     createdAtMs: nowMs,
                     timeoutSeconds: contract.timeoutSeconds
@@ -206,6 +208,7 @@ package enum PulseHookReceiver {
             ask: rec.message,
             fullText: assessed.fullText,
             dangerous: assessed.dangerous,
+            quickAllow: assessed.quickAllow,
             canBannerAllow: assessed.canBannerAllow,
             createdAtMs: nowMs,
             timeoutSeconds: contract.timeoutSeconds

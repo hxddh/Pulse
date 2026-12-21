@@ -140,7 +140,9 @@ struct SettingsFace: View {
                 aboutSection
             }
             .formStyle(.grouped)
-            .onChange(of: focusToken) { _, _ in
+            // `initial`: a window opened for one section scrolls to it on
+            // its first appearance too.
+            .onChange(of: focusToken, initial: true) { _, _ in
                 guard let focus = model.focus else { return }
                 withAnimation(PulseTheme.motion) { proxy.scrollTo(focus, anchor: .top) }
             }
@@ -249,6 +251,9 @@ struct SettingsFace: View {
                 }
             }
             .disabled(model.hooksBusy)
+            Text(model.hooksStatus)
+                .font(PulseTheme.Font.caption)
+                .foregroundStyle(.secondary)
             if let pingLine = model.pingLine {
                 Text(pingLine)
                     .font(PulseTheme.Font.caption)

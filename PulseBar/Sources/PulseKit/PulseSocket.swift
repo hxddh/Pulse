@@ -265,21 +265,21 @@ package final class PulseSocketServer: @unchecked Sendable {
     }
 
     /// Resolves a pending request and sends the verdict back to `pulse-hook`.
-    /// Returns true if a live client connection was waiting for `id`.
+    /// Returns true only when a live client was waiting for `id` and the
+    /// whole verdict was written to it.
     @discardableResult
     package func resolve(id: String, verdict: DecisionVerdict) -> Bool {
-        var found = false
+        var delivered = false
         queue.sync {
             guard let conn = pending.removeValue(forKey: id) else { return }
-            found = true
             conn.timeout.cancel()
             if var data = try? JSONEncoder().encode(DecisionReply(verdict)) {
                 data.append(0x0A)
-                _ = PulseSocket.writeAll(conn.fd, data: data)
+                delivered = PulseSocket.writeAll(conn.fd, data: data)
             }
             conn.eofSource.cancel()
         }
-        return found
+        return delivered
     }
 
     /// Resolves every pending request with `.pass` and closes the listening

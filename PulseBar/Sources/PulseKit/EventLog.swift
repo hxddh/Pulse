@@ -261,13 +261,15 @@ package enum EventLog {
     /// file could not be read — the caller keeps what it had.
     package static func read(at url: URL? = nil, after cursor: Cursor?) -> Chunk? {
         let target = url ?? path
-        let fd = target.path.withCString { open($0, O_RDONLY) }
+        // Never through a link, never anything but a plain file.
+        let fd = target.path.withCString { open($0, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) }
         if fd < 0, errno == ENOENT { return .empty }
         guard fd >= 0 else { return nil }
         defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
         guard flock(fd, LOCK_SH) == 0 else { return nil }
         defer { _ = flock(fd, LOCK_UN) }
-        var info = stat()
         guard fstat(fd, &info) == 0 else { return nil }
         let size = Int(info.st_size)
         guard size > 0 else { return .empty }
@@ -359,12 +361,19 @@ package enum EventLog {
         // 0600: a line holds the command an agent asked to run and the
         // folder it asked from. An existing file is brought down through the
         // descriptor in hand (`PrivateFile.tighten`).
-        let fd = url.path.withCString { open($0, O_RDWR | O_CREAT | O_APPEND, 0o600) }
+        // A link or anything but a plain file in its place is refused: the
+        // hook never writes through it.
+        let fd = url.path.withCString { open($0, O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0o600) }
         guard fd >= 0 else {
             DebugLog.write("events open failed errno=\(errno)")
             return nil
         }
         defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            DebugLog.write("events: not a plain file")
+            return nil
+        }
         PrivateFile.tighten(fileDescriptor: fd)
         guard flock(fd, LOCK_EX) == 0 else {
             DebugLog.write("events flock failed errno=\(errno)")

@@ -233,7 +233,7 @@ final class WaitNotifier {
             model.requestTrayReveal(key: key)
             return
         }
-        model.resolveDecision(for: key, verdict: verdict)
+        model.resolveDecision(for: key, id: decisionID, verdict: verdict)
     }
 
     func handleBannerIgnore(rowKey: String) {

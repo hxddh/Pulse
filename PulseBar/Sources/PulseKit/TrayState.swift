@@ -134,12 +134,15 @@ package struct TrayState: Equatable {
             // (unless it still waits on them).
             if live, let newest = current[ProcessSlot(session)], newest != session.key, !status.isWaiting { continue }
 
-            // A session at its prompt whose own process is known and alive
+            // The newest session of a live process of a one-session agent
             // stays as long as that process does: one quiet row per open
             // agent. Every other recent row leaves after the window; a
             // silent one's window starts when it went silent.
             if case .recent(let reason) = status {
-                let open = reason == .atPrompt && live && session.agent.spec.singleSessionPerProcess
+                // The process's one conversation stays while it lives,
+                // whatever its quiet reason (at its prompt, set aside,
+                // silent): it is the open agent.
+                let open = live && session.agent.spec.singleSessionPerProcess && reason != .quiet
                 if !open {
                     guard nowMs - recentSince(session, reason) <= recentWindowMs else { continue }
                 }
@@ -228,14 +231,17 @@ package struct TrayState: Equatable {
     }
 
     /// For each live process of an agent that runs one session per process,
-    /// its newest session (the latest event; the key breaks a tie).
+    /// its newest session: the latest start or activity — a dismissal or a
+    /// stray notice in an old conversation does not make it current; the
+    /// key breaks a tie.
     private static func currentOnProcess(_ book: SessionBook) -> [ProcessSlot: SessionKey] {
         var newest: [ProcessSlot: SessionBook.Session] = [:]
+        func rank(_ session: SessionBook.Session) -> Int64 { max(session.startedMs, session.activityMs) }
         for session in book.sessions.values
         where session.pid > 1 && !session.isEnded && session.agent.spec.singleSessionPerProcess {
             let slot = ProcessSlot(session)
             if let other = newest[slot],
-               other.lastEventMs > session.lastEventMs || (other.lastEventMs == session.lastEventMs && other.key > session.key) {
+               rank(other) > rank(session) || (rank(other) == rank(session) && other.key > session.key) {
                 continue
             }
             newest[slot] = session

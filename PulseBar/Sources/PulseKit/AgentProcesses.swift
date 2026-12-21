@@ -243,7 +243,7 @@ package enum AgentProcesses {
 
     /// When `tokens.first` is a known JS/TS interpreter, find the script token
     /// it actually executes (skipping interpreter flags and their values).
-    private static func interpreterScript(in tokens: [String]) -> (script: String, index: Int)? {
+    package static func interpreterScript(in tokens: [String]) -> (script: String, index: Int)? {
         guard let exe = tokens.first else { return nil }
         let base = (exe as NSString).lastPathComponent.lowercased()
         guard interpreters.contains(base) else { return nil }
@@ -271,6 +271,15 @@ package enum AgentProcesses {
         return index < tokens.count ? (tokens[index], index) : nil
     }
 
+    /// A deny needle with a `/` is a path fragment of the program; one
+    /// without names the program itself — the start of its basename — so a
+    /// folder on the way (`/Users/pixel/…/pi`) denies nothing.
+    private static func denies(_ needle: String, _ program: String) -> Bool {
+        if needle.contains("/") { return program.contains(needle) }
+        let base = (program as NSString).lastPathComponent.lowercased()
+        return base.hasPrefix(needle.lowercased())
+    }
+
     /// The agent a command line (executable path, then argv) belongs to.
     ///
     /// Path fragments are matched only against the program itself — the
@@ -288,7 +297,7 @@ package enum AgentProcesses {
             programs.append(found.script)
         }
         for (id, rule) in rules {
-            if rule.denyNeedles.contains(where: { needle in programs.contains { $0.contains(needle) } }) { continue }
+            if rule.denyNeedles.contains(where: { needle in programs.contains { denies(needle, $0) } }) { continue }
             if rule.argvDenyNeedles.contains(where: { args.contains($0) }) { continue }
             if rule.pathNeedles.contains(where: { needle in programs.contains { containsComponent($0, needle) } }) {
                 return id
