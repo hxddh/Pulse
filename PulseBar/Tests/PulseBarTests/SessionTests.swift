@@ -1506,6 +1506,13 @@ struct SessionBookTests {
         #expect(facts.turnPlan?.done == 1 && facts.turnPlan?.total == 2)
         #expect(facts.turnPlan.map { TrayRowModel.planLine($0, lang: .en) } == "Step 2 of 2 · Test the parser")
         #expect(facts.turnFiles.count == 2, "a file edited twice is one file")
+        let patch = "*** Begin Patch\n*** Update File: a.swift\n@@\n*** Add File: b.swift\n+x\n*** End Patch"
+        let batch = playAt(.codex, [
+            (0, "UserPromptSubmit", ["prompt": "Ship it"]),
+            (second, "PostToolUse", ["tool_name": "apply_patch", "tool_input": ["command": patch]]),
+            (2 * second, "PostToolUse", ["tool_name": "apply_patch", "tool_input": ["command": patch]]),
+        ])
+        #expect(batch.book.facts(for: SessionKey(.codex, "s1")).turnFiles == ["a.swift", "b.swift"], "the step's label is not a file")
         #expect(facts.turnDenied == 1)
         #expect(run.states.last == "working", "auto mode refusing a call is not a wait")
     }

@@ -2,7 +2,7 @@
 
 macOS 菜单栏里的编码 Agent 结果灯：**谁做完了、谁出错了、谁在等你，一眼就知道；点一下回到那个终端。**
 
-**版本：`44.0.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v44.0.0) · macOS 26+（Apple Silicon + Intel 通用）
+**版本：`44.0.1`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v44.0.1) · macOS 26+（Apple Silicon + Intel 通用）
 
 现在的编码 Agent 大多自己跑到底，不再每一步都问你。难的变成了：几个任务同时在跑，哪个已经有结果、哪个半路出错、
 哪个其实停在那儿等你。Pulse 把这件事收进菜单栏的一枚灯和一个 408pt 的弹出框：

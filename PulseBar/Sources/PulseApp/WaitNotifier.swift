@@ -14,6 +14,8 @@ final class WaitNotifier {
     private var deliveryTask: Task<Void, Never>?
     private var resultTask: Task<Void, Never>?
     private var activation: NSObjectProtocol?
+    /// The look at what is in front, two seconds after an app came forward.
+    private(set) var frontCheck: Task<Void, Never>?
     private(set) var inFlight: Set<SessionKey> = []
     private(set) var bannersPosted = 0
     private(set) var bannersRefused = 0
@@ -48,9 +50,7 @@ final class WaitNotifier {
             rows: state.rows, edges: Set(state.newlyBlocked.map(\.key)), nowMs: nowMs, baseline: baseline
         ))
         guard let model else { return }
-        // A result on a tray that is open is being looked at.
-        let silent = baseline || !model.settings.resultBanners || StatusItemController.shared?.isTrayShown == true
-        withdraw(results.reconcile(rows: state.rows, nowMs: nowMs, silent: silent) { model.facts(for: $0) })
+        withdraw(results.reconcile(rows: state.rows, nowMs: nowMs, silent: baseline || resultsAreSilent) { model.facts(for: $0) })
         scheduleResults(nowMs: nowMs)
         guard !baseline else { return }
         let escalated = WaitingDelivery.escalatedFront(rows: state.rows, ledger: ledger, nowMs: nowMs)
@@ -184,6 +184,12 @@ final class WaitNotifier {
         PulseNotify.postResult(banner, completion: completion)
     }
 
+    /// No result banner now: turned off, or the tray is open and the results
+    /// in it are being looked at.
+    private var resultsAreSilent: Bool {
+        model?.settings.resultBanners != true || StatusItemController.shared?.isTrayShown == true
+    }
+
     /// Arms the one timer that lets results landing together share a banner.
     private func scheduleResults(nowMs: Int64) {
         guard resultTask == nil, let model, model.notifyAuthorized == true,
@@ -200,6 +206,8 @@ final class WaitNotifier {
     /// One banner for every result owed one, but for those whose terminal
     /// came to the front meanwhile.
     func postResults(nowMs: Int64) {
+        // Asked again as they go out: quiet time may have held them a while.
+        if resultsAreSilent { results.silence(results.owed) }
         guard let model, model.notifyAuthorized == true, !model.settings.isQuiet(at: nowMs) else { return }
         let byKey = Self.byRowKey(model.rows)
         var rows = results.owed.compactMap { byKey[$0] }
@@ -219,11 +227,17 @@ final class WaitNotifier {
     /// An app came to the front. When it holds exactly one listed session,
     /// that session's result is in front of the person — the same evidence
     /// a hook's own `front` is. With several (tabs), nothing is assumed.
-    private func appCameForward() {
+    ///
+    /// Two seconds in the same app: the next one that comes forward starts
+    /// the count again.
+    func appCameForward() {
+        frontCheck?.cancel()
+        frontCheck = nil
         guard let model, !model.previewFixtureActive, model.rows.contains(where: \.isYourTurn) else { return }
-        Task { @MainActor [weak self] in
+        frontCheck = Task { @MainActor [weak self] in
             // Passing through (⌘Tab) is not looking.
             try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
             self?.markFrontResultSeen()
         }
     }

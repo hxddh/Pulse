@@ -132,7 +132,7 @@ enum SurfaceFixtures {
             hooksInstalled: true,
             hookAgents: SettingsModel.hookAgents(connections: connections, present: [.claude, .opencode, .codex, .pi], nowMs: nowMs, lang: lang),
             absentAgents: [.cursor, .copilot],
-            version: "Pulse 44.0.0",
+            version: "Pulse 44.0.1",
             buildWarning: nil
         )
         settingsModel.globalShortcut = true
