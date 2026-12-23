@@ -349,19 +349,42 @@ struct AgentStateIcon: View {
             .frame(width: TrayChrome.iconSize, height: TrayChrome.iconSize)
             .background(PulseTheme.Fill.selected, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             // The badge sits in a notch cut from the tile, so it reads on
-            // any wallpaper behind the glass.
-            .overlay(alignment: .bottomTrailing) {
-                Circle()
-                    .frame(width: TrayChrome.badgeSize + 3, height: TrayChrome.badgeSize + 3)
-                    .offset(x: 5.5, y: 5.5)
-                    .blendMode(.destinationOut)
-            }
-            .compositingGroup()
+            // any card and any wallpaper behind the glass.
+            .mask(BadgeNotch().fill(style: FillStyle(eoFill: true)))
             .overlay(alignment: .bottomTrailing) {
                 LampShapeView(lamp: lamp, size: TrayChrome.badgeSize)
                     .offset(x: 4, y: 4)
             }
             .accessibilityHidden(true)
+    }
+}
+
+/// Everything but a circle around the badge. Even-odd: the tile's own
+/// rectangle with the circle on top.
+private struct BadgeNotch: Shape {
+    func path(in rect: CGRect) -> Path {
+        let radius = TrayChrome.badgeSize / 2 + 1.5
+        let center = CGPoint(x: rect.maxX + 4 - TrayChrome.badgeSize / 2, y: rect.maxY + 4 - TrayChrome.badgeSize / 2)
+        var path = Path(rect.insetBy(dx: -20, dy: -20))
+        path.addEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+        return path
+    }
+}
+
+/// How far a plan is: a hairline, not a control.
+private struct PlanLine: View {
+    let fraction: Double
+    let color: Color
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(PulseTheme.Fill.selected)
+                Capsule().fill(color).frame(width: max(3, proxy.size.width * fraction))
+            }
+        }
+        .frame(height: 3)
+        .accessibilityHidden(true)
     }
 }
 
@@ -434,7 +457,7 @@ struct TrayRowFace: View {
         }
         .padding(PulseTheme.Space.m)
         .background(
-            selected ? AnyShapeStyle(PulseTheme.Fill.selected) : AnyShapeStyle(PulseTheme.Fill.subtle),
+            selected ? AnyShapeStyle(PulseTheme.Fill.selected.opacity(0.7)) : AnyShapeStyle(PulseTheme.Fill.subtle),
             in: PulseTheme.cardShape
         )
         .accessibilityElement(children: .contain)
@@ -449,7 +472,7 @@ struct TrayRowFace: View {
             // answer. A long one scrolls.
             ScrollView(.vertical) {
                 Text(text)
-                    .font(PulseTheme.Font.code)
+                    .font(model.askIsCode ? PulseTheme.Font.code : PulseTheme.Font.body)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -530,17 +553,13 @@ struct TrayRowFace: View {
             VStack(alignment: .leading, spacing: 1) {
                 titleLine
                 if !model.detail.isEmpty {
-                    Text(model.detail)
-                        .foregroundStyle(isError ? AnyShapeStyle(PulseTheme.warning) : AnyShapeStyle(.secondary))
+                    detail
                         .font(PulseTheme.Font.caption)
                         .lineLimit(1)
                 }
                 if let progress = model.progress {
-                    ProgressView(value: progress.fraction)
-                        .progressViewStyle(.linear)
-                        .controlSize(.mini)
-                        .tint(model.lamp.color)
-                        .padding(.top, 3)
+                    PlanLine(fraction: progress.fraction, color: model.lamp.color)
+                        .padding(.top, 5)
                 }
                 notice
             }
@@ -555,9 +574,15 @@ struct TrayRowFace: View {
         .help([model.title, model.place].filter { !$0.isEmpty }.joined(separator: "\n"))
     }
 
-    private var isError: Bool {
-        if case .error? = model.summary { return true }
-        return false
+    /// Where, then what — only an error's own words are orange.
+    private var detail: Text {
+        guard case .error(let words)? = model.summary else {
+            return Text(model.detail).foregroundStyle(.secondary)
+        }
+        let error = Text(words).foregroundStyle(PulseTheme.warning)
+        guard model.detail.hasSuffix(words), model.detail != words else { return error }
+        let spot = Text(String(model.detail.dropLast(words.count))).foregroundStyle(.secondary)
+        return Text("\(spot)\(error)")
     }
 }
 

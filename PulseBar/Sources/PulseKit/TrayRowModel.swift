@@ -52,6 +52,8 @@ package struct TrayRowModel: Equatable {
     package var summary: Summary?
     /// "12m · 3 files changed · 2 calls refused"; nil when none is known.
     package var facts: String?
+    /// The ask is a tool call, drawn as machine text; a question is prose.
+    package var askIsCode: Bool
     package var progress: Progress?
     /// How long it has waited or run; how long ago it finished or was heard.
     package var ageText: String
@@ -130,6 +132,7 @@ package struct TrayRowModel: Equatable {
             detail: (spot + [summary?.text ?? ""]).filter { !$0.isEmpty }.joined(separator: " · "),
             summary: summary,
             facts: outcome.isEmpty ? nil : outcome,
+            askIsCode: row.wait?.kind == .permission,
             progress: progress,
             ageText: age,
             isCard: isCard,

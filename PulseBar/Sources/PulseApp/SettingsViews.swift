@@ -241,26 +241,28 @@ struct SettingsFace: View {
     private var agentsSection: some View {
         Section {
             ForEach(model.hookAgents) { item in
-                Toggle(isOn: Binding(
-                    get: { item.installed },
-                    set: { onAction($0 ? .installAgent(item.agent) : .uninstallAgent(item.agent)) }
-                )) {
-                    HStack(spacing: PulseTheme.Space.m) {
-                        AgentIconView(id: item.agent, size: 20)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(item.agent.displayName)
-                            Text(item.state)
-                                .font(PulseTheme.Font.caption)
-                                .foregroundStyle(item.tone == .warning ? PulseTheme.warning : .secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if item.connection.install.needsUpdate {
-                            Spacer()
-                            Button(t(.updateOne)) { onAction(.installAgent(item.agent)) }
-                        }
+                HStack(spacing: PulseTheme.Space.m) {
+                    AgentIconView(id: item.agent, size: 20)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.agent.displayName)
+                        Text(item.state)
+                            .font(PulseTheme.Font.caption)
+                            .foregroundStyle(item.tone == .warning ? PulseTheme.warning : .secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    Spacer(minLength: PulseTheme.Space.s)
+                    if item.connection.install.needsUpdate {
+                        Button(t(.updateOne)) { onAction(.installAgent(item.agent)) }
+                            .controlSize(.small)
+                    }
+                    Toggle(item.agent.displayName, isOn: Binding(
+                        get: { item.installed },
+                        set: { onAction($0 ? .installAgent(item.agent) : .uninstallAgent(item.agent)) }
+                    ))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
                 }
-                .toggleStyle(.switch)
             }
             .disabled(model.hooksBusy)
         } header: {
@@ -290,45 +292,49 @@ struct SettingsFace: View {
     private var diagnosticsSection: some View {
         Section {
             DisclosureGroup(t(.diagnostics), isExpanded: $diagnosticsOpen) {
-                LabeledContent {
-                    Button(t(.settingsTestConnection)) { onAction(.testConnection) }
-                } label: {
-                    Text(model.hooksStatus)
-                    if let pingLine = model.pingLine {
-                        Text(pingLine)
-                            .foregroundStyle(model.pingWarning ? PulseTheme.warning : .secondary)
-                    }
-                }
-                ForEach(model.hookAgents) { item in
-                    let lines = [item.noWaits, item.detail, item.notUsed].compactMap { $0 }.filter { !$0.isEmpty }
-                    if !lines.isEmpty {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.agent.displayName)
-                            Text(lines.joined(separator: "\n"))
-                                .font(PulseTheme.Font.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-                ForEach(model.automation) { line in
+                VStack(alignment: .leading, spacing: PulseTheme.Space.m) {
                     LabeledContent {
-                        if line.warning {
-                            Button(t(.openAutomationSettings)) { onAction(.openAutomationSettings) }
-                        }
+                        Button(t(.settingsTestConnection)) { onAction(.testConnection) }
                     } label: {
-                        Text(line.name)
-                        Text(line.text).foregroundStyle(line.warning ? PulseTheme.warning : .secondary)
+                        Text(model.hooksStatus)
+                        if let pingLine = model.pingLine {
+                            Text(pingLine)
+                                .foregroundStyle(model.pingWarning ? PulseTheme.warning : .secondary)
+                        }
+                    }
+                    ForEach(model.hookAgents) { item in
+                        let lines = [item.noWaits, item.detail, item.notUsed].compactMap { $0 }.filter { !$0.isEmpty }
+                        if !lines.isEmpty {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.agent.displayName)
+                                Text(lines.joined(separator: "\n"))
+                                    .font(PulseTheme.Font.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    ForEach(model.automation) { line in
+                        LabeledContent {
+                            if line.warning {
+                                Button(t(.openAutomationSettings)) { onAction(.openAutomationSettings) }
+                            }
+                        } label: {
+                            Text(line.name)
+                            Text(line.text).foregroundStyle(line.warning ? PulseTheme.warning : .secondary)
+                        }
+                    }
+                    HStack {
+                        Button(t(.copyReport)) { onAction(.copyReport) }
+                        Spacer()
+                        if model.hooksInstalled {
+                            Button(t(.uninstallHooks), role: .destructive) { onAction(.uninstallHooks) }
+                                .disabled(model.hooksBusy)
+                        }
                     }
                 }
-                HStack {
-                    Button(t(.copyReport)) { onAction(.copyReport) }
-                    Spacer()
-                    if model.hooksInstalled {
-                        Button(t(.uninstallHooks), role: .destructive) { onAction(.uninstallHooks) }
-                            .disabled(model.hooksBusy)
-                    }
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, PulseTheme.Space.s)
             }
         }
     }
