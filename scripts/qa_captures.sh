@@ -8,7 +8,8 @@
 #                                       # a contact sheet and a manifest per pass
 #   ./scripts/qa_captures.sh status     # the tray and the menu-bar lamp
 #                                       # for each status-* fixture, zh·light
-#                                       # and en·dark
+#                                       # and en·dark, and the Settings window's
+#                                       # three pages
 #
 # Writes under zig-out/qa-captures/{surfaces,status}/ — never into the repo.
 # Surface fixture names come from `SurfaceFixtures.names`; this script reads
@@ -180,6 +181,21 @@ status_captures() {
       wait "$pid" 2>/dev/null || true
       quit_pulse
     done
+    # The real Settings window, page by page: its toolbar and tabs are
+    # AppKit's and in no surface fixture.
+    local base="$out/settings-window-$language-$appearance"
+    echo "--- settings window $language-$appearance ---"
+    quit_pulse
+    "$APP" --tray-fixture=results --appearance="$appearance" \
+      -AppleLanguages "$(apple_languages "$language")" --capture-settings="$base" &
+    local pid=$!
+    if ! wait_for_files "$timeout" "$base-general.png" "$base-agents.png" "$base-about.png"; then
+      echo "error: missing a settings window capture $base-*.png" >&2
+      status=1
+    fi
+    kill "$pid" >/dev/null 2>&1 || true
+    wait "$pid" 2>/dev/null || true
+    quit_pulse
   done
   return $status
 }
