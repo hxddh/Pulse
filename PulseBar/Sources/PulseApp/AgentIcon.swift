@@ -158,13 +158,14 @@ enum AgentIcon {
 
 struct AgentIconView: View {
     let id: AgentID
+    var size: CGFloat = 16
 
     var body: some View {
         Image(nsImage: AgentIcon.image(for: id))
             .resizable()
             .renderingMode(.template)
-            .frame(width: 16, height: 16)
-            .frame(width: 18, height: 18)
+            .frame(width: size, height: size)
+            .frame(width: size + 2, height: size + 2)
             .accessibilityLabel(id.displayName)
     }
 }

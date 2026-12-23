@@ -1,7 +1,6 @@
-// The single flat tray popover: header counts, at most one notice, and a
-// calm list where blocked sessions expand inline with their full untruncated
-// command/question and one-click Allow / Deny / Terminal actions. One single
-// TimelineView clock drives the whole list (zero per-row N+1 timers).
+// The tray: a sentence, at most one notice, the sessions that matter — what
+// waits, what came in, what runs — the quiet ones folded, and a way to
+// Settings. One TimelineView clock drives the whole list.
 //
 // macOS 26 only: the popover is the system's Liquid Glass surface, so the
 // content paints no material of its own — hierarchical fills (`.quinary`,
@@ -21,7 +20,8 @@ enum TrayChrome {
     static let maxListHeight: CGFloat = 620
     static let highlightInset: CGFloat = PulseTheme.Space.s
     static let headerControlSize: CGFloat = 28
-    static let lampSize: CGFloat = 9
+    static let iconSize: CGFloat = 30
+    static let badgeSize: CGFloat = 14
     static let clock: TimeInterval = 5
 }
 
@@ -38,6 +38,7 @@ private struct ContentHeightKey: PreferenceKey {
 struct TrayView: View {
     var store: StatusStore
     var ui: TrayUI
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(store: StatusStore, ui: TrayUI) {
         self.store = store
@@ -47,17 +48,15 @@ struct TrayView: View {
     private func t(_ key: L10n.Key) -> String { L10n.t(key, store.lang) }
 
     var body: some View {
-        let rows = ui.displayRows
-        let multiBranch = TrayRowModel.multiBranchProjects(in: rows)
+        let list = ui.list
         TimelineView(.periodic(from: .now, by: TrayChrome.clock)) { context in
             VStack(alignment: .leading, spacing: 0) {
                 TrayHeaderFace(
                     model: store.trayHeaderModel,
-                    doneCount: store.rows.filter(\.isYourTurn).count,
+                    resultCount: store.snapshot.counts.yourTurn,
                     quietRemaining: store.quietRemaining(at: context.date)
                 ) { action in
                     switch action {
-                    case .settings: store.openSettings()
                     case .quit: store.quit()
                     case .markAllSeen: store.markAllSeen()
                     case .quiet(let minutes): store.setQuiet(minutes: minutes)
@@ -69,11 +68,15 @@ struct TrayView: View {
                         .padding(.horizontal, TrayChrome.highlightInset)
                         .padding(.bottom, PulseTheme.Space.s)
                 }
-                if rows.isEmpty {
+                if list.shown.isEmpty, list.quiet.isEmpty {
                     emptyState
                 } else {
-                    agentList(rows, multiBranch: multiBranch, at: context.date)
-                        .padding(.bottom, PulseTheme.Space.s)
+                    sessions(list, at: context.date)
+                }
+                Divider().padding(.horizontal, TrayChrome.padX)
+                TrayFooterFace(title: t(.openPulseSettings)) {
+                    ui.close()
+                    store.openSettings()
                 }
             }
         }
@@ -93,58 +96,36 @@ struct TrayView: View {
         .padding(.bottom, PulseTheme.Space.m)
     }
 
-    private func agentList(_ rows: [AgentRow], multiBranch: Set<String>, at date: Date) -> some View {
-        let list = LazyVStack(alignment: .leading, spacing: PulseTheme.Space.xs) {
-            ForEach(rows) { row in
-                let model = store.trayRowModel(row, at: date, showBranch: multiBranch.contains(row.project))
-                let selected = ui.keys.selected == row.key
-                TrayRowFace(model: model, selected: selected, lang: store.lang) { action in
-                    ui.select(row.key)
-                    switch action {
-                    case .allow:
-                        store.resolveDecision(for: row.key, id: model.decision?.decisionID, verdict: .allow)
-                    case .deny:
-                        store.resolveDecision(for: row.key, id: model.decision?.decisionID, verdict: .deny)
-                    case .focusTerminal:
-                        ui.close()
-                        store.focusTerminal(row)
-                    case .dismiss:
-                        store.dismissWaiting(row)
-                    case .copyAsk:
-                        store.copyAsk(row)
-                    }
+    private func sessions(_ list: TrayUI.List, at date: Date) -> some View {
+        let branches = TrayRowModel.multiBranchProjects(in: list.shown + list.quiet)
+        let content = VStack(alignment: .leading, spacing: PulseTheme.Space.xs) {
+            ForEach(list.shown) { row in
+                face(row, expanded: row.key == list.hero, branches: branches, at: date)
+            }
+            if !list.quiet.isEmpty {
+                TrayQuietFace(
+                    title: String(format: t(.quietRows), list.quiet.count),
+                    expanded: list.quietOpen
+                ) {
+                    ui.quietOpen = !list.quietOpen
                 }
                 .padding(.horizontal, TrayChrome.highlightInset)
-                .onHover { inside in
-                    guard inside, ui.pointerMoved(NSEvent.mouseLocation) else { return }
-                    ui.select(row.key)
-                }
-                .contextMenu {
-                    if model.isBlocked {
-                        if model.decision?.canDecideInPlace == true {
-                            Button(t(.decisionAllow)) { store.resolveDecision(for: row.key, id: model.decision?.decisionID, verdict: .allow) }
-                            Button(t(.decisionDeny)) { store.resolveDecision(for: row.key, id: model.decision?.decisionID, verdict: .deny) }
-                            Divider()
-                        }
-                        Button(t(.copyAsk)) { store.copyAsk(row) }
-                        Button(t(.ignoreWait)) { store.dismissWaiting(row) }
-                    }
-                    if row.canFocusTerminal {
-                        Button(t(.decisionTerminal)) {
-                            ui.close()
-                            store.focusTerminal(row)
-                        }
+                if list.quietOpen {
+                    ForEach(list.quiet) { row in
+                        face(row, expanded: false, branches: branches, at: date)
                     }
                 }
             }
         }
+        .padding(.bottom, PulseTheme.Space.s)
+        .animation(PulseTheme.motion(reduced: reduceMotion), value: list)
         .background(
             GeometryReader { proxy in
                 Color.clear.preference(key: ContentHeightKey.self, value: proxy.size.height)
             }
         )
 
-        return ScrollView(.vertical) { list }
+        return ScrollView(.vertical) { content }
             .scrollIndicators(.automatic)
             .frame(height: min(max(ui.measuredListHeight, 44), ui.maxListHeight))
             .onPreferenceChange(ContentHeightKey.self) { height in
@@ -153,13 +134,45 @@ struct TrayView: View {
                 }
             }
     }
+
+    private func face(_ row: AgentRow, expanded: Bool, branches: Set<String>, at date: Date) -> some View {
+        let model = store.trayRowModel(row, at: date, showBranch: branches.contains(row.project), expanded: expanded)
+        return TrayRowFace(model: model, selected: ui.keys.selected == row.key, lang: store.lang) { action in
+            ui.select(row.key)
+            perform(action, on: row)
+        }
+        .padding(.horizontal, TrayChrome.highlightInset)
+        .onHover { inside in
+            guard inside, ui.pointerMoved(NSEvent.mouseLocation) else { return }
+            ui.select(row.key)
+        }
+        .contextMenu {
+            if model.canFocus {
+                Button(t(.goToTerminal)) { perform(.focusTerminal, on: row) }
+            }
+            if model.isUnread {
+                Button(t(model.isBlocked ? .ignoreWait : .markSeen)) { perform(.dismiss, on: row) }
+                Button(t(.copyAsk)) { perform(.copy, on: row) }
+            }
+        }
+        .transition(.opacity)
+    }
+
+    private func perform(_ action: TrayRowModel.Action, on row: AgentRow) {
+        switch action {
+        case .focusTerminal:
+            ui.close()
+            store.focusTerminal(row)
+        case .dismiss: store.dismiss(row)
+        case .copy: store.copyWords(row)
+        }
+    }
 }
 
 // MARK: - Header Face (pure)
 
 struct TrayHeaderFace: View {
     enum Action {
-        case settings
         case quit
         case markAllSeen
         case quiet(Int)
@@ -167,7 +180,7 @@ struct TrayHeaderFace: View {
     }
 
     let model: TrayHeaderModel
-    var doneCount: Int = 0
+    var resultCount: Int = 0
     var quietRemaining: String? = nil
     let onAction: (Action) -> Void
 
@@ -175,45 +188,32 @@ struct TrayHeaderFace: View {
 
     var body: some View {
         HStack(spacing: PulseTheme.Space.s) {
-            if model.counts.isEmpty {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(model.title)
                     .font(PulseTheme.Font.heading)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            } else {
-                // Each state as its lamp, its count, its word: the lamp
-                // carries the colour, the words stay in the system's text
-                // colours (a menu, not a scoreboard).
-                HStack(spacing: PulseTheme.Space.m) {
-                    ForEach(Array(model.counts.enumerated()), id: \.offset) { _, item in
-                        HStack(spacing: 5) {
-                            LampShapeView(lamp: item.tone, size: TrayChrome.lampSize + 1)
-                            Text("\(item.count)")
-                                .font(PulseTheme.Font.heading.monospacedDigit())
-                                .foregroundStyle(item.tone == .done ? .secondary : .primary)
-                            Text(item.label)
-                                .font(PulseTheme.Font.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
+                    .contentTransition(.numericText())
+                if !model.detail.isEmpty {
+                    Text(model.detail)
+                        .font(PulseTheme.Font.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .lineLimit(1)
             }
+            .monospacedDigit()
+            .lineLimit(1)
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 4)
             if let quietRemaining {
-                Text(String(format: t(.quietActiveBadge), quietRemaining))
+                Label(quietRemaining, systemImage: "bell.slash")
                     .font(PulseTheme.Font.caption)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(PulseTheme.Fill.subtle, in: Capsule())
+                    .accessibilityLabel(String(format: t(.quietActiveBadge), quietRemaining))
             }
-            Spacer(minLength: 4)
+            if resultCount > 1 {
+                Button(t(.markAllSeenShort)) { onAction(.markAllSeen) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
             Menu {
-                if doneCount > 0 {
-                    Button(String(format: t(.markAllSeen), doneCount)) { onAction(.markAllSeen) }
-                    Divider()
-                }
                 if quietRemaining != nil {
                     Button(t(.quietResume)) { onAction(.resumeQuiet) }
                 } else {
@@ -223,7 +223,6 @@ struct TrayHeaderFace: View {
                     }
                 }
                 Divider()
-                Button(t(.settings)) { onAction(.settings) }
                 Button(t(.quit)) { onAction(.quit) }
             } label: {
                 Image(systemName: "ellipsis")
@@ -242,6 +241,69 @@ struct TrayHeaderFace: View {
     }
 }
 
+// MARK: - Footer and fold (pure)
+
+/// The last line, as the system's own menu-bar panels end: "Wi-Fi Settings…".
+struct TrayFooterFace: View {
+    let title: String
+    let onOpen: () -> Void
+
+    var body: some View {
+        MenuLine(action: onOpen) {
+            Text(title)
+            Spacer()
+            Text("⌘,").foregroundStyle(.secondary)
+        }
+        .padding(PulseTheme.Space.s)
+    }
+}
+
+/// The quiet sessions, folded into one line.
+struct TrayQuietFace: View {
+    let title: String
+    let expanded: Bool
+    let onToggle: () -> Void
+
+    var body: some View {
+        MenuLine(action: onToggle) {
+            Text(title).foregroundStyle(.secondary)
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .rotationEffect(.degrees(expanded ? 90 : 0))
+        }
+        .accessibilityAddTraits(expanded ? .isSelected : [])
+    }
+}
+
+/// A line that lights up under the pointer, like a menu's.
+private struct MenuLine<Content: View>: View {
+    let action: () -> Void
+    @ViewBuilder let content: Content
+    @State private var hovering = false
+
+    init(action: @escaping () -> Void, @ViewBuilder content: () -> Content) {
+        self.action = action
+        self.content = content()
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: PulseTheme.Space.s) { content }
+                .font(PulseTheme.Font.body)
+                .padding(.horizontal, PulseTheme.Space.s)
+                .padding(.vertical, 5)
+                .background {
+                    if hovering { PulseTheme.innerShape.fill(PulseTheme.Fill.selected) }
+                }
+                .contentShape(PulseTheme.innerShape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
 // MARK: - Notice Face (pure)
 
 struct TrayNoticeFace: View {
@@ -249,28 +311,25 @@ struct TrayNoticeFace: View {
     let onAction: (TrayNoticeModel.Action) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: PulseTheme.Space.s) {
-            HStack(alignment: .top, spacing: PulseTheme.Space.s) {
-                Image(systemName: model.systemImage)
-                    .font(.system(size: 13))
-                    .foregroundStyle(model.tone == .idle ? Color.secondary : model.tone.color)
-                    .padding(.top, 1)
-                VStack(alignment: .leading, spacing: PulseTheme.Space.xs) {
-                    Text(model.text)
-                        .font(PulseTheme.Font.body)
+        HStack(alignment: .top, spacing: PulseTheme.Space.s) {
+            Image(systemName: model.systemImage)
+                .foregroundStyle(model.tone == .idle ? Color.secondary : model.tone.color)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: PulseTheme.Space.xs) {
+                Text(model.text)
+                    .font(PulseTheme.Font.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(model.steps, id: \.self) { step in
+                    Text("· \(step)")
+                        .font(PulseTheme.Font.caption)
+                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    ForEach(model.steps, id: \.self) { step in
-                        Text("· \(step)")
-                            .font(PulseTheme.Font.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
-                Spacer(minLength: 4)
-                Button(model.actionTitle) { onAction(model.action) }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
             }
+            Spacer(minLength: 4)
+            Button(model.actionTitle) { onAction(model.action) }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
         }
         .padding(PulseTheme.Space.m)
         .background(PulseTheme.Fill.subtle, in: PulseTheme.cardShape)
@@ -278,6 +337,56 @@ struct TrayNoticeFace: View {
 }
 
 // MARK: - Row Face (pure)
+
+/// The agent's icon with the state in its corner: who and how it is going in
+/// one mark, so neither needs a word.
+struct AgentStateIcon: View {
+    let agent: AgentID
+    let lamp: Lamp
+
+    var body: some View {
+        AgentIconView(id: agent, size: 18)
+            .frame(width: TrayChrome.iconSize, height: TrayChrome.iconSize)
+            .background(PulseTheme.Fill.selected, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            // The badge sits in a notch cut from the tile, so it reads on
+            // any card and any wallpaper behind the glass.
+            .mask(BadgeNotch().fill(style: FillStyle(eoFill: true)))
+            .overlay(alignment: .bottomTrailing) {
+                LampShapeView(lamp: lamp, size: TrayChrome.badgeSize)
+                    .offset(x: 4, y: 4)
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// Everything but a circle around the badge. Even-odd: the tile's own
+/// rectangle with the circle on top.
+private struct BadgeNotch: Shape {
+    func path(in rect: CGRect) -> Path {
+        let radius = TrayChrome.badgeSize / 2 + 1.5
+        let center = CGPoint(x: rect.maxX + 4 - TrayChrome.badgeSize / 2, y: rect.maxY + 4 - TrayChrome.badgeSize / 2)
+        var path = Path(rect.insetBy(dx: -20, dy: -20))
+        path.addEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+        return path
+    }
+}
+
+/// How far a plan is: a hairline, not a control.
+private struct PlanLine: View {
+    let fraction: Double
+    let color: Color
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(PulseTheme.Fill.selected)
+                Capsule().fill(color).frame(width: max(3, proxy.size.width * fraction))
+            }
+        }
+        .frame(height: 3)
+        .accessibilityHidden(true)
+    }
+}
 
 struct TrayRowFace: View {
     let model: TrayRowModel
@@ -288,56 +397,82 @@ struct TrayRowFace: View {
     private func t(_ key: L10n.Key) -> String { L10n.t(key, lang) }
 
     var body: some View {
-        if let decision = model.decision {
-            decisionCard(decision)
+        if model.isCard {
+            card
+        } else if model.canFocus {
+            // A row that can bring its terminal forward is a button; one that
+            // cannot is plain text — VoiceOver never announces a button that
+            // does nothing.
+            Button { onAction(.focusTerminal) } label: { line }
+                .buttonStyle(.plain)
+                .accessibilityLabel(model.accessibilityLabel)
         } else {
-            compactRow
+            line
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(model.accessibilityLabel)
         }
     }
 
-    private func decisionCard(_ decision: TrayRowModel.DecisionCard) -> some View {
-        VStack(alignment: .leading, spacing: PulseTheme.Space.s) {
-            // Top bar: lamp + agent icon + project/branch + wait age.
-            HStack(spacing: PulseTheme.Space.s) {
-                LampShapeView(lamp: model.lamp, size: TrayChrome.lampSize)
-                AgentIconView(id: model.agent)
-                Text(model.project)
-                    .font(PulseTheme.Font.hero)
-                    .lineLimit(1)
-                if let branch = model.branch {
-                    Text(branch)
+    private var titleLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: PulseTheme.Space.s) {
+            Text(model.title)
+                .font(model.isUnread ? PulseTheme.Font.unread : PulseTheme.Font.body)
+                .foregroundStyle(model.isQuiet ? .secondary : .primary)
+                .lineLimit(model.isCard ? 2 : 1)
+            Spacer(minLength: 0)
+            if !model.ageText.isEmpty {
+                Text(model.ageText)
+                    .font(PulseTheme.Font.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+        }
+    }
+
+    // MARK: The card
+
+    private var card: some View {
+        HStack(alignment: .top, spacing: PulseTheme.Space.m) {
+            AgentStateIcon(agent: model.agent, lamp: model.lamp)
+            VStack(alignment: .leading, spacing: PulseTheme.Space.s) {
+                VStack(alignment: .leading, spacing: 1) {
+                    titleLine
+                    if !model.place.isEmpty {
+                        Text(model.place)
+                            .font(PulseTheme.Font.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                cardSummary
+                if let facts = model.facts {
+                    Text(facts)
                         .font(PulseTheme.Font.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                if !decision.tool.isEmpty {
-                    Text(decision.tool)
-                        .font(PulseTheme.Font.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(PulseTheme.Fill.subtle, in: Capsule())
-                }
-                Spacer(minLength: 4)
-                if !model.ageText.isEmpty {
-                    Text(model.ageText)
-                        .font(PulseTheme.Font.caption.monospacedDigit())
-                        .foregroundStyle(Lamp.waiting.color)
-                }
+                actions
+                notice
             }
+        }
+        .padding(PulseTheme.Space.m)
+        .background(
+            selected ? AnyShapeStyle(PulseTheme.Fill.selected.opacity(0.7)) : AnyShapeStyle(PulseTheme.Fill.subtle),
+            in: PulseTheme.cardShape
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(model.accessibilityLabel)
+    }
 
-            if decision.dangerous {
-                Label(t(.decisionDangerHint), systemImage: "exclamationmark.triangle.fill")
-                    .font(PulseTheme.Font.caption.weight(.medium))
-                    .foregroundStyle(Lamp.waiting.color)
-                    .labelStyle(.titleAndIcon)
-            }
-
-            // Full, untruncated command/question text (scrollable if long).
+    @ViewBuilder
+    private var cardSummary: some View {
+        switch model.summary {
+        case .ask(let text)?:
+            // The whole ask, never cut: this is what the person goes to
+            // answer. A long one scrolls.
             ScrollView(.vertical) {
-                Text(decision.fullText)
-                    .font(PulseTheme.Font.code)
-                    .foregroundStyle(.primary)
+                Text(text)
+                    .font(model.askIsCode ? PulseTheme.Font.code : PulseTheme.Font.body)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -347,77 +482,43 @@ struct TrayRowFace: View {
             .padding(.horizontal, PulseTheme.Space.s)
             .padding(.vertical, 6)
             .background(PulseTheme.Fill.code, in: PulseTheme.innerShape)
-
-            actionRow(decision)
-
-            if let notice = model.actionNotice {
-                Text(notice.text)
-                    .font(PulseTheme.Font.caption)
-                    .foregroundStyle(PulseTheme.warning)
-            }
+        case .words(let text)?:
+            Text(text)
+                .font(PulseTheme.Font.body)
+                .lineLimit(6)
+                .fixedSize(horizontal: false, vertical: true)
+        case .error(let text)?:
+            Text(text)
+                .font(PulseTheme.Font.body)
+                .foregroundStyle(PulseTheme.warning)
+                .lineLimit(6)
+                .fixedSize(horizontal: false, vertical: true)
+        case nil:
+            EmptyView()
         }
-        .padding(PulseTheme.Space.m)
-        .background {
-            // One faint red wash says "this one waits"; the selected card
-            // deepens like a menu's hover. Only a dangerous command earns
-            // an outline.
-            PulseTheme.cardShape
-                .fill(Lamp.waiting.color.opacity(selected ? PulseTheme.Fill.waitTintSelected : PulseTheme.Fill.waitTint))
-                .strokeBorder(Lamp.waiting.color.opacity(decision.dangerous ? 0.45 : 0), lineWidth: 1)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(model.accessibilityLabel)
     }
 
-    /// Allow (prominent unless dangerous) · Deny · Terminal — or, for an
-    /// agent that cannot be answered here, Terminal · Ignore · Copy.
-    @ViewBuilder
-    private func actionRow(_ decision: TrayRowModel.DecisionCard) -> some View {
+    private var actions: some View {
         HStack(spacing: PulseTheme.Space.s) {
-            if decision.canDecideInPlace {
-                if !decision.quickAllow {
-                    // No Return key and no prominence: a dangerous command,
-                    // or one that could run what it does not show, is
-                    // allowed only by a deliberate click.
-                    Button(t(.decisionAllow)) { onAction(.allow) }
-                        .buttonStyle(.bordered)
-                } else {
-                    Button { onAction(.allow) } label: {
-                        keyed(t(.decisionAllow), "↩")
-                    }
-                    .buttonStyle(.borderedProminent)
+            if model.canFocus {
+                Button { onAction(.focusTerminal) } label: {
+                    keyed(t(.goToTerminal), "↩")
                 }
-                Button { onAction(.deny) } label: {
-                    keyed(t(.decisionDeny), "⌫")
-                }
-                .buttonStyle(.bordered)
-                Spacer(minLength: 4)
-                if model.canFocus {
-                    Button { onAction(.focusTerminal) } label: {
-                        keyed(t(.decisionTerminal), "⌘↩")
-                    }
-                    .buttonStyle(.borderless)
-                }
-            } else {
-                if model.canFocus {
-                    Button { onAction(.focusTerminal) } label: {
-                        keyed(t(.decisionTerminal), "↩")
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                Button(t(.ignoreWait)) { onAction(.dismiss) }
-                    .buttonStyle(.bordered)
-                Spacer(minLength: 4)
-                Button { onAction(.copyAsk) } label: {
-                    Image(systemName: "doc.on.doc")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.borderless)
-                .help(t(.copyAsk))
-                .accessibilityLabel(t(.copyAsk))
+                .buttonStyle(.borderedProminent)
             }
+            Button { onAction(.dismiss) } label: {
+                keyed(t(model.isBlocked ? .ignoreWait : .markSeen), "⌘D")
+            }
+            .buttonStyle(.bordered)
+            Spacer(minLength: 4)
+            Button { onAction(.copy) } label: {
+                Image(systemName: "doc.on.doc").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help(t(.copyAsk))
+            .accessibilityLabel(t(.copyAsk))
         }
-        .controlSize(.small)
+        .controlSize(.regular)
     }
 
     /// A button title with its key, the key dimmed as in a menu — shown
@@ -425,91 +526,63 @@ struct TrayRowFace: View {
     @ViewBuilder
     private func keyed(_ title: String, _ key: String) -> some View {
         if selected {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Text(title)
-                Text(key)
-                    .font(PulseTheme.Font.caption)
-                    .foregroundStyle(.secondary)
+                Text(key).opacity(0.65)
             }
         } else {
             Text(title)
         }
     }
 
-    /// A row that can bring its terminal forward is a button; one that
-    /// cannot is plain text — VoiceOver never announces a button that does
-    /// nothing.
     @ViewBuilder
-    private var compactRow: some View {
-        if model.canFocus {
-            Button { onAction(.focusTerminal) } label: { rowContent }
-                .buttonStyle(.plain)
-                .accessibilityLabel(model.accessibilityLabel)
-        } else {
-            rowContent
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(model.accessibilityLabel)
+    private var notice: some View {
+        if let notice = model.actionNotice {
+            Text(notice.text)
+                .font(PulseTheme.Font.caption)
+                .foregroundStyle(PulseTheme.warning)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private var rowContent: some View {
-        HStack(alignment: .firstTextBaseline, spacing: PulseTheme.Space.s) {
-            // Lamp and icon sit on the title's line; the lines under it
-            // align with the title itself.
-            HStack(spacing: PulseTheme.Space.s) {
-                LampShapeView(lamp: model.lamp, size: TrayChrome.lampSize)
-                AgentIconView(id: model.agent)
-            }
-            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(model.project)
-                        .font((model.lamp == .running || model.lamp == .stalled) ? PulseTheme.Font.bodyEmphasis : PulseTheme.Font.body)
-                        .foregroundStyle(model.isRecent || model.isProcessOnly ? .secondary : .primary)
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                    if let branch = model.branch {
-                        Text(branch)
-                            .font(PulseTheme.Font.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    if model.headline != model.project, model.headline != model.agent.displayName {
-                        Text(model.headline)
-                            .font(PulseTheme.Font.body)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    Spacer(minLength: 4)
-                    if !model.ageText.isEmpty {
-                        Text(model.ageText)
-                            .font(PulseTheme.Font.caption.monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                            .layoutPriority(1)
-                    }
-                }
-                if let subtitle = model.subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
+    // MARK: The line
+
+    private var line: some View {
+        HStack(alignment: .top, spacing: PulseTheme.Space.m) {
+            AgentStateIcon(agent: model.agent, lamp: model.lamp)
+            VStack(alignment: .leading, spacing: 1) {
+                titleLine
+                if !model.detail.isEmpty {
+                    detail
                         .font(PulseTheme.Font.caption)
-                        .foregroundStyle(model.subtitleIsError ? PulseTheme.warning : .secondary)
                         .lineLimit(1)
-                        .truncationMode(.tail)
                 }
-                if let notice = model.actionNotice {
-                    Text(notice.text)
-                        .font(PulseTheme.Font.caption)
-                        .foregroundStyle(PulseTheme.warning)
+                if let progress = model.progress {
+                    PlanLine(fraction: progress.fraction, color: model.lamp.color)
+                        .padding(.top, 5)
                 }
+                notice
             }
         }
-        .padding(.horizontal, PulseTheme.Space.s)
+        .padding(.horizontal, PulseTheme.Space.m)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             if selected { PulseTheme.cardShape.fill(PulseTheme.Fill.selected) }
         }
         .contentShape(PulseTheme.cardShape)
+        .help([model.title, model.place].filter { !$0.isEmpty }.joined(separator: "\n"))
+    }
+
+    /// Where, then what — only an error's own words are orange.
+    private var detail: Text {
+        guard case .error(let words)? = model.summary else {
+            return Text(model.detail).foregroundStyle(.secondary)
+        }
+        let error = Text(words).foregroundStyle(PulseTheme.warning)
+        guard model.detail.hasSuffix(words), model.detail != words else { return error }
+        let spot = Text(String(model.detail.dropLast(words.count))).foregroundStyle(.secondary)
+        return Text("\(spot)\(error)")
     }
 }
 
@@ -518,46 +591,67 @@ struct TrayRowFace: View {
 @MainActor
 @Observable
 final class TrayUI {
+    /// What the tray lists now: what matters, then the folded quiet ones.
+    struct List: Equatable {
+        var shown: [AgentRow] = []
+        var quiet: [AgentRow] = []
+        /// The first result: the one drawn as a card.
+        var hero: SessionKey?
+        var quietOpen = false
+
+        /// What the arrow keys walk.
+        var reachable: [AgentRow] { quietOpen ? shown + quiet : shown }
+    }
+
     let store: StatusStore
     var keys = TrayKeys.State()
     var generation = 0
     var maxListHeight: Double = Double(TrayChrome.maxListHeight)
     var measuredListHeight: Double = 44
+    /// The person's choice for this opening; nil: open only when nothing
+    /// else is listed.
+    var quietOpen: Bool?
     @ObservationIgnored var onClose: (() -> Void)?
     @ObservationIgnored private var frozenOrder: [SessionKey] = []
-    @ObservationIgnored private var pinnedKeys: Set<SessionKey> = []
+    /// Rows that mattered at any time since the tray opened: they stay put.
+    @ObservationIgnored private var kept: Set<SessionKey> = []
     @ObservationIgnored private var openPointer = NSPoint.zero
 
     init(store: StatusStore) {
         self.store = store
     }
 
-    var displayRows: [AgentRow] {
-        TrayOrder.openList(all: store.rows, pinned: pinnedKeys, frozen: frozenOrder)
+    var list: List {
+        let split = TrayOrder.split(store.rows, kept: kept, frozen: frozenOrder)
+        return List(
+            shown: split.shown,
+            quiet: split.quiet,
+            hero: split.shown.first(where: \.isYourTurn)?.key,
+            quietOpen: quietOpen ?? split.shown.isEmpty
+        )
     }
 
     var selectedRow: AgentRow? {
         guard let selected = keys.selected else { return nil }
-        return displayRows.first { $0.key == selected }
+        return list.reachable.first { $0.key == selected }
     }
 
     func open(pointer: NSPoint) {
         generation += 1
         openPointer = pointer
+        quietOpen = nil
         let rows = store.rows
         frozenOrder = rows.map(\.key)
-        pinnedKeys = Set(frozenOrder)
-        let reveal = store.takePendingReveal()
-        if let reveal, rows.contains(where: { $0.key == reveal }) {
-            keys = TrayKeys.State(selected: reveal)
-        } else {
-            keys = TrayKeys.State(selected: rows.first?.key)
-        }
+        kept = Set(rows.filter { !$0.isQuiet }.map(\.key))
+        keys = TrayKeys.State(selected: list.reachable.first?.key)
+        applyPendingReveal()
     }
 
     func applyPendingReveal() {
         guard let reveal = store.takePendingReveal() else { return }
-        if displayRows.contains(where: { $0.key == reveal }) {
+        let list = self.list
+        if list.quiet.contains(where: { $0.key == reveal }) { quietOpen = true }
+        if (list.shown + list.quiet).contains(where: { $0.key == reveal }) {
             keys.selected = reveal
         }
     }
@@ -565,6 +659,7 @@ final class TrayUI {
     func absorbScan() {
         let rows = store.rows
         frozenOrder = TrayOrder.extend(frozenOrder, with: rows)
+        kept.formUnion(rows.filter { !$0.isQuiet }.map(\.key))
         keys = TrayKeys.normalize(keys, rows: keyRows)
     }
 
@@ -581,7 +676,7 @@ final class TrayUI {
     }
 
     private var keyRows: [TrayKeys.Row] {
-        displayRows.map { TrayKeys.Row($0, decision: store.pendingDecisions[$0.key]) }
+        list.reachable.map { TrayKeys.Row($0) }
     }
 
     @discardableResult
@@ -590,18 +685,15 @@ final class TrayUI {
         if keys != outcome.state { keys = outcome.state }
         guard let effect = outcome.effect else { return outcome.handled }
         switch effect {
-        case .allow(let target, let id):
-            store.resolveDecision(for: target, id: id, verdict: .allow)
-        case .deny(let target, let id):
-            store.resolveDecision(for: target, id: id, verdict: .deny)
         case .focus(let target):
-            if let row = displayRows.first(where: { $0.key == target }) {
+            if let row = store.rows.first(where: { $0.key == target }) {
                 close()
                 store.focusTerminal(row)
             }
         case .dismiss(let target):
-            if let row = displayRows.first(where: { $0.key == target }) {
-                store.dismissWaiting(row)
+            if let row = store.rows.first(where: { $0.key == target }) {
+                store.dismiss(row)
+                advance(from: target)
             }
         case .refresh:
             store.engine.refresh(reason: "keyboard")
@@ -614,5 +706,12 @@ final class TrayUI {
             store.quit()
         }
         return outcome.handled
+    }
+
+    /// ⌘D again and again walks through everything that wants a look.
+    private func advance(from done: SessionKey) {
+        if let next = list.shown.first(where: { $0.key != done && ($0.isBlocked || $0.isYourTurn) }) {
+            keys.selected = next.key
+        }
     }
 }

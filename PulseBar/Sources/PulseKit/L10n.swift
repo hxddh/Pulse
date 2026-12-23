@@ -71,10 +71,6 @@ package enum L10n {
     package enum Key: CaseIterable {
         case noAgents
         case needsYou
-        case waitingN
-        case runningN
-        case recentN
-        case recent
         case settings
         case quit
         case focusWindowOnly
@@ -86,7 +82,6 @@ package enum L10n {
         case hooksHint
         case installHooks
         case running
-        case settingsTitle
         case hooksUnknown
         case hooksMissing
         case hooksInstalledCount
@@ -150,14 +145,10 @@ package enum L10n {
         case lampRuleIdle
         case processOnly
         case processOnlyN
-        case waiting1
-        case stalledN
-        case yourTurnN
         case lampRuleProcessOnly
         case copyReport
         case noticeNotificationsDenied
         case noticeNotificationsOff
-        case settingsHooksSection
         case setupFound
         case setupConnect
         case setupDone
@@ -165,7 +156,6 @@ package enum L10n {
         case setupStepCodex
         case setupStepRestart
         case focusAppOnlyAutomation
-        case timelineAtPrompt
         case setupFailedAction
         case menuOpenPulse
         case menuAbout
@@ -203,9 +193,7 @@ package enum L10n {
         case settingsTestNoLauncher
         case settingsTestNoAnswer
         case copyAsk
-        case installOne
         case updateOne
-        case removeOne
         case quietNotifications
         case quietOff
         case quietFor30m
@@ -214,13 +202,37 @@ package enum L10n {
         case quietResume
         case menuJumpOldestWait
         case settingsHookOutdated
-        case decisionAllow
-        case decisionDeny
-        case decisionTerminal
-        case decisionDangerHint
-        case decisionViewInPulse
+        case goToTerminal
         case stalledQuiet
         case recentDismissed
+        case headWaiting1
+        case headWaiting
+        case headResult1
+        case headResults
+        case headStalled
+        case headRunning
+        case headNothingNew
+        case failedTurn
+        case lampRuleFailed
+        case planLine
+        case factTook
+        case factFile
+        case factFiles
+        case factDenied1
+        case factDenied
+        case factBackground
+        case bannerDone
+        case bannerFailed
+        case markSeen
+        case markAllSeenShort
+        case quietRows
+        case openPulseSettings
+        case agentsPage
+        case aboutPage
+        case agentsSection
+        case diagnostics
+        case resultBanners
+        case resultBannersHint
     }
 }
 
@@ -232,10 +244,6 @@ extension L10n.Key {
         switch self {
         case .noAgents: return ("No coding agents", "当前没有编码 Agent")
         case .needsYou: return ("Needs you", "需要你")
-        case .waitingN: return ("need you", "需要你")
-        case .runningN: return ("running", "运行中")
-        case .recentN: return ("recent", "最近")
-        case .recent: return ("Recent", "最近")
         case .settings: return ("Settings…", "设置…")
         case .quit: return ("Quit Pulse", "退出 Pulse")
         case .focusWindowOnly: return ("Opened the project's window — pick the terminal panel there", "已打开这个项目的窗口——终端面板需要你自己点开")
@@ -244,10 +252,9 @@ extension L10n.Key {
         case .focusAppOnly: return ("Opened the app — can't select the exact terminal", "已打开应用——无法选中具体的终端")
         case .general: return ("General", "通用")
         case .launchAtLogin: return ("Open at login", "登录时打开")
-        case .hooksHint: return ("Installs each agent's documented hook or plugin. Supported agents let you Allow or Deny explicitly when you click; all others stay observe-only. Remove puts every file back byte for byte.", "为每个 Agent 安装官方文档的 hook 或插件：支持的 Agent 可由你亲自点击放行或拒绝，其余仅作观察；移除时每个文件逐字节还原。")
-        case .installHooks: return ("Install all", "全部安装")
+        case .hooksHint: return ("Turning an agent on adds its documented hook, which only listens: Pulse never answers for you. Turning it off puts its files back.", "打开后会给这个 Agent 装上官方文档写的 hook，只听不答，Pulse 不替你做决定；关掉时把它的文件还原。")
+        case .installHooks: return ("Connect all", "全部连接")
         case .running: return ("Running", "运行中")
-        case .settingsTitle: return ("Pulse Settings", "Pulse 设置")
         case .hooksUnknown: return ("Not checked", "未检查")
         case .hooksMissing: return ("Not installed", "未安装")
         case .hooksInstalledCount: return ("Installed · %d of %d agents", "已安装 · %d / %d 个 Agent")
@@ -268,7 +275,7 @@ extension L10n.Key {
         case .enableNotifications: return ("Enable notifications", "启用通知")
         case .notifyDenied: return ("Notifications are turned off for Pulse — an agent that needs you cannot reach you.", "系统已关闭 Pulse 的通知权限——需要你的 Agent 没法提醒你。")
         case .openNotificationSettings: return ("Open System Settings", "打开系统设置")
-        case .uninstallHooks: return ("Remove all", "全部移除")
+        case .uninstallHooks: return ("Disconnect all", "全部断开")
         case .a11yIdle: return ("Idle", "空闲")
         case .moreActions: return ("More actions", "更多操作")
         case .agoFormat: return ("%@ ago", "%@前")
@@ -278,7 +285,7 @@ extension L10n.Key {
         case .buildPreview: return ("Preview build · ad-hoc signed · not notarized", "预览版 · ad-hoc 签名 · 未公证")
         case .releases: return ("Releases…", "版本发布…")
         case .notifyAllowed: return ("Allowed — macOS decides how banners look and when they show.", "已允许——横幅的样式和时机由 macOS 决定。")
-        case .yourTurn: return ("Done", "好了")
+        case .yourTurn: return ("Done", "做完了")
         case .settingsHookAbsent: return ("Not on this Mac: %@", "这台 Mac 上没有：%@")
         case .settingsHookInstalled: return ("Installed", "已安装")
         case .settingsHookNoEvent: return ("Nothing heard yet", "还没有听到事件")
@@ -306,27 +313,22 @@ extension L10n.Key {
         case .lampRuleBlocked: return ("Red: an agent is waiting on you.", "红：有 Agent 在等你。")
         case .lampRuleStalled: return ("Orange: a running session has gone quiet.", "橙：有运行中的会话很久没动静了。")
         case .lampRuleRunning: return ("Green: agents are working and nothing needs you.", "绿：Agent 在工作，没有需要你的事。")
-        case .lampRuleTurn: return ("Gray: a turn is done — look when you are ready.", "灰：有回合好了，有空再看。")
+        case .lampRuleTurn: return ("Blue: there are results you have not looked at.", "蓝：有做完的结果还没看。")
         case .lampRuleRecent: return ("Gray: nothing running; recent sessions are listed.", "灰：没有在运行的；列出的是最近的会话。")
         case .lampRuleIdle: return ("Gray: no coding agent is running.", "灰：没有在运行的编码 Agent。")
         case .processOnly: return ("Detected", "已发现")
         case .processOnlyN: return ("detected", "已发现")
-        case .waiting1: return ("needs you", "需要你")
-        case .stalledN: return ("quiet", "没动静")
-        case .yourTurnN: return ("done", "好了")
         case .lampRuleProcessOnly: return ("Gray: an agent is running that Pulse can see only as a process.", "灰：有 Agent 在运行，但 Pulse 只看到进程。")
         case .copyReport: return ("Copy report", "复制报告")
-        case .noticeNotificationsDenied: return ("Notifications are off for Pulse — an agent that needs you cannot reach you", "Pulse 的通知被关闭了——需要你的 Agent 没法提醒你")
-        case .noticeNotificationsOff: return ("Turn on notifications so an agent that needs you can reach you", "开启通知，需要你的 Agent 才能提醒到你")
-        case .settingsHooksSection: return ("Hooks", "Hooks")
-        case .setupFound: return ("Found %@ on this Mac — connect them so Pulse hears when they need you", "在这台 Mac 上找到 %@——连接后，它们需要你时 Pulse 就会知道")
+        case .noticeNotificationsDenied: return ("Notifications are off for Pulse — results and questions cannot reach you", "Pulse 的通知被关闭了——结果和提问都没法告诉你")
+        case .noticeNotificationsOff: return ("Turn on notifications to hear when a result is in or an agent needs you", "开启通知，有结果或需要你时才能告诉你")
+        case .setupFound: return ("Found %@ on this Mac — connect them to see their results here", "在这台 Mac 上找到 %@——连接后，它们的结果会出现在这里")
         case .setupConnect: return ("Connect", "连接")
         case .setupDone: return ("Connected %@", "已连接 %@")
         case .setupGotIt: return ("Got it", "知道了")
         case .setupStepCodex: return ("Codex: run /hooks in Codex and trust Pulse", "Codex：在 Codex 里运行 /hooks 并信任 Pulse")
         case .setupStepRestart: return ("Sessions already running appear after their next step", "已在运行的会话会在它们的下一步之后出现")
         case .focusAppOnlyAutomation: return ("Opened the app — to land on the tab itself, allow Pulse in System Settings → Privacy & Security → Automation", "已打开应用——要直接落到那个标签页，请在 系统设置 → 隐私与安全性 → 自动化 中允许 Pulse")
-        case .timelineAtPrompt: return ("At its prompt", "停在提示符")
         case .setupFailedAction: return ("Open Settings", "打开设置")
         case .menuOpenPulse: return ("Open Pulse", "打开 Pulse")
         case .menuAbout: return ("About Pulse", "关于 Pulse")
@@ -347,7 +349,7 @@ extension L10n.Key {
         case .a11yNewWaitNoAsk: return ("%@ needs you", "%@ 需要你")
         case .failedTurnLine: return ("Turn failed: %@", "回合出错：%@")
         case .detailNoWaits: return ("This agent doesn't report waits", "这个 Agent 不报告等待")
-        case .markAllSeen: return ("Mark all done as seen (%d)", "全部看过（%d）")
+        case .markAllSeen: return ("Mark all as looked at (%d)", "全部看过（%d）")
         case .settingsShortcutChoice: return ("Shortcut", "快捷键")
         case .automationTitle: return ("Go to terminal · %@", "前往终端 · %@")
         case .automationAllowed: return ("allowed", "已允许")
@@ -356,7 +358,7 @@ extension L10n.Key {
         case .automationNotRunning: return ("not running", "未运行")
         case .automationUnknown: return ("macOS did not say", "macOS 没有回答")
         case .openAutomationSettings: return ("Open Automation", "打开「自动化」")
-        case .settingsShortcut: return ("Open the tray with %@", "用 %@ 打开托盘")
+        case .settingsShortcut: return ("Open Pulse with %@", "用 %@ 打开 Pulse")
         case .settingsShortcutTaken: return ("Another app holds %@ — Pulse could not take it", "%@ 已被别的应用占用——Pulse 没能使用它")
         case .settingsTestConnection: return ("Test connection", "测试连接")
         case .settingsTestRunning: return ("Testing…", "正在测试…")
@@ -364,9 +366,7 @@ extension L10n.Key {
         case .settingsTestNoLauncher: return ("Nothing installed yet — install the hooks first", "还没有安装——先安装 hooks")
         case .settingsTestNoAnswer: return ("A hook could not reach Pulse — move Pulse to Applications and open it once", "hook 找不到 Pulse——把 Pulse 放进「应用程序」并打开一次")
         case .copyAsk: return ("Copy", "复制")
-        case .installOne: return ("Install", "安装")
         case .updateOne: return ("Update", "更新")
-        case .removeOne: return ("Remove", "移除")
         case .quietNotifications: return ("Quiet notifications", "静音通知")
         case .quietOff: return ("Off", "关闭")
         case .quietFor30m: return ("For 30 minutes", "30 分钟")
@@ -375,13 +375,37 @@ extension L10n.Key {
         case .quietResume: return ("Resume notifications", "恢复通知")
         case .menuJumpOldestWait: return ("Jump to oldest wait", "跳到最早等待")
         case .settingsHookOutdated: return ("Needs update — newer module available", "需要更新——有新版扩展")
-        case .decisionAllow: return ("Allow", "允许")
-        case .decisionDeny: return ("Deny", "拒绝")
-        case .decisionTerminal: return ("Terminal", "去终端")
-        case .decisionDangerHint: return ("High-risk command — review carefully before allowing", "高危命令 · 请核对后再允许")
-        case .decisionViewInPulse: return ("Review", "查看并处理")
+        case .goToTerminal: return ("Go to terminal", "去终端")
         case .stalledQuiet: return ("Quiet for a while", "已静默一会儿")
         case .recentDismissed: return ("Ignored wait", "已忽略等待")
+        case .headWaiting1: return ("%d needs you", "%d 个需要你")
+        case .headWaiting: return ("%d need you", "%d 个需要你")
+        case .headResult1: return ("%d new result", "%d 个新结果")
+        case .headResults: return ("%d new results", "%d 个新结果")
+        case .headStalled: return ("%d quiet", "%d 个没动静")
+        case .headRunning: return ("%d running", "%d 个在跑")
+        case .headNothingNew: return ("No new results", "没有新结果")
+        case .failedTurn: return ("Failed", "出错了")
+        case .lampRuleFailed: return ("Blue: a turn ended on an error and nobody has looked.", "蓝：有回合出错了，还没看。")
+        case .planLine: return ("Step %d of %d", "第 %d 项，共 %d 项")
+        case .factTook: return ("Took %@", "用时 %@")
+        case .factFile: return ("%d file changed", "改了 %d 个文件")
+        case .factFiles: return ("%d files changed", "改了 %d 个文件")
+        case .factDenied1: return ("%d call refused", "被拦下 %d 次")
+        case .factDenied: return ("%d calls refused", "被拦下 %d 次")
+        case .factBackground: return ("background work still open", "还有后台任务")
+        case .bannerDone: return ("%@ is done", "%@ 做完了")
+        case .bannerFailed: return ("%@ hit an error", "%@ 出错了")
+        case .markSeen: return ("Looked at", "看过了")
+        case .markAllSeenShort: return ("Clear all", "全部看过")
+        case .quietRows: return ("%d quiet", "%d 个安静的")
+        case .openPulseSettings: return ("Pulse Settings…", "Pulse 设置…")
+        case .agentsPage: return ("Agents", "Agent")
+        case .aboutPage: return ("About", "关于")
+        case .agentsSection: return ("On this Mac", "这台 Mac 上")
+        case .diagnostics: return ("Diagnostics", "诊断")
+        case .resultBanners: return ("Tell me when a long turn finishes", "长任务做完时通知我")
+        case .resultBannersHint: return ("Two minutes or longer, or one that failed. A session that needs you always tells you.", "跑了两分钟以上或出错时。需要你的会话总会通知。")
         }
     }
 }

@@ -98,7 +98,7 @@ package enum Qwen {
             }
         case "PermissionDenied":
             let tool = PulseHookReceiver.toolLabel(PulseHookReceiver.string(payload, keys: ["tool_name"]))
-            return HookReading(action: .status, note: tool.isEmpty ? "auto mode denied a tool" : "auto mode denied \(tool)")
+            return HookReading(action: .status, note: tool.isEmpty ? "auto mode denied a tool" : "auto mode denied \(tool)", meta: LineMeta(denied: true))
         case "PostCompact":
             guard PulseHookReceiver.string(payload, keys: ["trigger"]) == "auto" else { return HookReading(action: .ignore) }
             return HookReading(action: .status, note: "compacted")

@@ -231,20 +231,18 @@ package enum HooksInstaller {
         return found
     }
 
-    /// False when an event the contract installs synchronously for an
-    /// in-place decision (Claude's `PermissionRequest`) still carries
-    /// Pulse's entry with `async` — an install from before 41.0.0. The
-    /// vendor reads no decision from an async hook, so Allow/Deny would
-    /// answer nothing while the agent still waits. Pure.
-    package static func interactiveHooksAreSync(_ agent: AgentID, text: String) -> Bool {
-        guard case .nested(let flavor) = agent.spec.hooks.format, !flavor.interactive.isEmpty else { return true }
+    /// False when an event the contract installs in the background still
+    /// carries Pulse's entry without `async`: an install from 41 to 43 held
+    /// Claude's `PermissionRequest` open for an answer from Pulse, which no
+    /// longer gives one. "Install" writes it again. Pure.
+    package static func backgroundHooksAreAsync(_ agent: AgentID, text: String) -> Bool {
+        guard case .nested(let flavor) = agent.spec.hooks.format, flavor.async else { return true }
         guard let root = try? JSONSerialization.jsonObject(with: Data(JSONSplice.splitBOM(text).body.utf8)) as? [String: Any],
               let hooks = root["hooks"] as? [String: Any] else { return true }
-        for event in flavor.interactive.keys {
-            guard let entries = hooks[event] as? [[String: Any]] else { continue }
-            for entry in entries where containsPulseMarker(blob(entry)) {
-                let inner = entry["hooks"] as? [[String: Any]] ?? []
-                if inner.contains(where: { ($0["async"] as? Bool) == true }) { return false }
+        for event in agent.spec.hooks.events where flavor.synchronous[event.name] == nil {
+            for entry in hooks[event.name] as? [[String: Any]] ?? [] {
+                let ours = (entry["hooks"] as? [[String: Any]] ?? []).filter { containsPulseMarker(blob($0)) }
+                if ours.contains(where: { $0["async"] as? Bool != true }) { return false }
             }
         }
         return true
@@ -287,11 +285,7 @@ package enum HooksInstaller {
                 ("type", literal("command")),
                 ("command", literal(hookCommand(agent: agent, event: event.name))),
             ]
-            if let interactive = flavor.interactive[event.name] {
-                // Synchronous interactive hook for explicit human in-place
-                // decisions (never clamped to `hookTimeoutSeconds`, no `async`).
-                body.append(("timeout", String(interactive)))
-            } else if let cap = flavor.synchronous[event.name] {
+            if let cap = flavor.synchronous[event.name] {
                 // The vendor always runs it synchronously, caps its timeout,
                 // and warns when either is asked otherwise.
                 body.append(("timeout", String(min(hookTimeoutSeconds, cap))))
@@ -573,13 +567,16 @@ package enum HooksInstaller {
         let text = try render(current)
         var ledger = loadLedger()
         var entry: LedgerEntry
-        if let prior = ledger[target.path], prior.written == current || current.map(containsPulseMarker) == true {
-            // Pulse wrote what is there — or the vendor has edited the file
-            // since, around Pulse's entries: the first install's record
-            // stands (what the file was, the folders Pulse made). A revert
-            // restores the original only while the file is exactly what
-            // Pulse last wrote; otherwise it strips Pulse's entries.
+        if let prior = ledger[target.path], prior.written == current {
+            // Pulse wrote exactly what is there: the first install's record
+            // stands (what the file was, the folders Pulse made).
             entry = prior
+        } else if let prior = ledger[target.path], current.map(containsPulseMarker) == true {
+            // Someone edited the file since, around Pulse's entries. The
+            // first install's original no longer has everything that is
+            // theirs, so it must never be put back whole: from here a
+            // revert strips Pulse's entries and keeps the rest.
+            entry = LedgerEntry(existed: true, original: nil, written: "", createdDirectories: prior.createdDirectories)
         } else {
             let pristine = current.map { !containsPulseMarker($0) } ?? true
             entry = LedgerEntry(
@@ -617,22 +614,35 @@ package enum HooksInstaller {
                 try writeConfig(original, to: target)
             } else {
                 try fm.removeItem(at: target)
-                for directory in entry.createdDirectories.reversed() {
-                    let contents = (try? fm.contentsOfDirectory(atPath: directory)) ?? ["?"]
-                    if contents.isEmpty { try? fm.removeItem(atPath: directory) }
-                }
+                removeEmpty(entry.createdDirectories)
             }
             try saveLedger(ledger)
             return true
         }
-        try saveLedger(ledger)
-        guard let current, containsPulseMarker(current) else { return false }
+        guard let current, containsPulseMarker(current) else {
+            try saveLedger(ledger)
+            return false
+        }
         if let stripped = try strip(current) {
             try writeConfig(stripped, to: target)
         } else {
             try fm.removeItem(at: target)
+            removeEmpty(entry?.createdDirectories ?? [])
         }
+        // The record goes only once its file is done: a refusal (broken
+        // JSON, no permission) leaves it for the next try.
+        try saveLedger(ledger)
         return true
+    }
+
+    /// The folders Pulse made for a file it removed, where nothing else
+    /// moved in; innermost first.
+    private static func removeEmpty(_ directories: [String]) {
+        let fm = FileManager.default
+        for directory in directories.reversed() {
+            let contents = (try? fm.contentsOfDirectory(atPath: directory)) ?? ["?"]
+            if contents.isEmpty { try? fm.removeItem(atPath: directory) }
+        }
     }
 
     /// Create the parents of `url` that do not exist; the ones created,
@@ -681,39 +691,21 @@ package enum HooksInstaller {
         if [ -z "$RUNNER" ] || [ ! -x "$RUNNER" ]; then
           exit 0
         fi
-        # `--status` and `--decide` run directly. Only `pulse-hook` decides:
-        # the app binary would start the GUI. Only Claude's PermissionRequest
-        # may print (its in-place verdict); every other hook prints nothing.
+        # Only `--status`, typed by a person, prints. `--decide` is what a
+        # module from before 44.0.0 may still ask: it gets no answer, so the
+        # agent's own prompt stands.
         for arg in "$@"; do
           case "$arg" in
             --status) exec "$RUNNER" "$@" 2>/dev/null ;;
-            --decide)
-              case "$RUNNER" in
-                */pulse-hook) exec "$RUNNER" "$@" 2>/dev/null ;;
-                *) exit 0 ;;
-              esac ;;
+            --decide) exit 0 ;;
           esac
         done
-        case "$1 $2" in
-          \(decisionEventsPattern)) exec "$RUNNER" --hook "$@" 2>/dev/null ;;
-        esac
         exec "$RUNNER" --hook "$@" >/dev/null 2>&1
         """
         let data = Data(script.utf8)
         try data.write(to: launcherURL, options: .atomic)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcherURL.path)
         refreshRunnerPath()
-    }
-
-    /// The `case` pattern of the "agent event" pairs whose hook may print:
-    /// every nested contract's `interactive` events (Claude's
-    /// `PermissionRequest`). A pattern that matches nothing when none.
-    static var decisionEventsPattern: String {
-        let pairs = AgentID.allCases.flatMap { agent -> [String] in
-            guard case .nested(let flavor) = agent.spec.hooks.format else { return [] }
-            return flavor.interactive.keys.sorted().map { "\"\(agent.rawValue) \($0)\"" }
-        }
-        return pairs.isEmpty ? "\"\"" : pairs.joined(separator: "|")
     }
 
     /// Point Application Support launcher at the currently running PulseBar.

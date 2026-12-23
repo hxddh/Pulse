@@ -1,41 +1,30 @@
 import Foundation
 
-/// The tray's header as a value: one line of counts ("2 need you · 3 running"),
-/// each count in its state's tone. Pure.
+/// The tray's header as a value: what matters most, as a sentence, and the
+/// rest beside it ("3 new results" — "1 quiet · 2 running"). Pure.
 package struct TrayHeaderModel: Equatable {
-    package struct Count: Equatable {
-        package var count: Int
-        package var label: String
-        package var tone: Lamp
-    }
-
     package var lang: ResolvedLanguage
-    package var counts: [Count]
     package var title: String
+    package var detail: String
 
-    package static func make(counts all: TrayState.Counts, lang: ResolvedLanguage) -> TrayHeaderModel {
-        func t(_ key: L10n.Key) -> String { L10n.t(key, lang) }
-        var counts: [Count] = []
-        if all.blocked > 0 {
-            counts.append(Count(count: all.blocked, label: t(all.blocked == 1 ? .waiting1 : .waitingN), tone: .waiting))
+    package static func make(counts: TrayState.Counts, lang: ResolvedLanguage) -> TrayHeaderModel {
+        func said(_ count: Int, _ one: L10n.Key, _ many: L10n.Key) -> String? {
+            count > 0 ? String(format: L10n.t(count == 1 ? one : many, lang), count) : nil
         }
-        if all.running > 0 { counts.append(Count(count: all.running, label: t(.runningN), tone: .running)) }
-        if all.stalled > 0 { counts.append(Count(count: all.stalled, label: t(.stalledN), tone: .stalled)) }
-        if all.yourTurn > 0 { counts.append(Count(count: all.yourTurn, label: t(.yourTurnN), tone: .done)) }
-
-        let title: String
-        if !counts.isEmpty {
-            title = ""
-        } else if all.processOnly > 0 {
-            title = "\(all.processOnly) \(t(.processOnlyN))"
-        } else if all.recent > 0 {
-            title = "\(all.recent) \(t(.recentN))"
-        } else {
-            // The empty state below says there are none: the header names
+        let waits = said(counts.blocked, .headWaiting1, .headWaiting)
+        let results = said(counts.yourTurn, .headResult1, .headResults)
+        let rest = [
+            said(counts.stalled, .headStalled, .headStalled),
+            said(counts.running, .headRunning, .headRunning),
+        ].compactMap { $0 }
+        var lines = [waits, results].compactMap { $0 } + rest
+        if waits == nil, results == nil {
+            // An empty tray says so in its own words below: the header names
             // the app, never the same words twice.
-            title = "Pulse"
+            let empty = rest.isEmpty && counts.processOnly == 0 && counts.recent == 0
+            lines.insert(empty ? "Pulse" : L10n.t(.headNothingNew, lang), at: 0)
         }
-        return TrayHeaderModel(lang: lang, counts: counts, title: title)
+        return TrayHeaderModel(lang: lang, title: lines[0], detail: lines.dropFirst().joined(separator: " · "))
     }
 }
 
@@ -169,9 +158,18 @@ package enum TrayOrder {
         return known + newcomers
     }
 
-    package static func openList(all: [AgentRow], pinned: Set<SessionKey>, frozen: [SessionKey]) -> [AgentRow] {
-        arrange(all.filter { pinned.contains($0.key) }, frozen: frozen)
-            + arrange(all.filter { !pinned.contains($0.key) }, frozen: frozen)
+    /// The list as it is drawn: what matters, then the quiet rows the tray
+    /// folds. A row that mattered at any time since the tray opened (`kept`)
+    /// stays where it is when it goes quiet — nothing moves under the
+    /// pointer; one that woke up joins the list.
+    package static func split(
+        _ rows: [AgentRow], kept: Set<SessionKey>, frozen: [SessionKey]
+    ) -> (shown: [AgentRow], quiet: [AgentRow]) {
+        let ordered = arrange(rows, frozen: frozen)
+        return (
+            ordered.filter { !$0.isQuiet || kept.contains($0.key) },
+            ordered.filter { $0.isQuiet && !kept.contains($0.key) }
+        )
     }
 
     package static func extend(_ frozen: [SessionKey], with rows: [AgentRow]) -> [SessionKey] {
@@ -184,18 +182,16 @@ package enum TrayOrder {
 
 /// The tray's keyboard as a pure reducer for the single flat popover.
 ///
-/// | key      | action                                                   |
-/// | -------- | -------------------------------------------------------- |
-/// | ↑ ↓      | move selection                                           |
-/// | ↩        | allow safe pending decision, else jump to terminal       |
-/// | ⌘↩       | always jump to terminal (yielding `.pass` if pending)    |
-/// | ⌫        | deny pending decision                                    |
-/// | ⌘D / ⌘⌫  | ignore the selected wait                                 |
-/// | ⌘R ⌘, ⌘Q | refresh · settings · quit                                |
-/// | Esc / ⌘W | close popover                                            |
+/// | key      | action                                        |
+/// | -------- | --------------------------------------------- |
+/// | ↑ ↓      | move selection                                |
+/// | ↩        | go to its terminal                            |
+/// | ⌘D / ⌘⌫  | looked at (a result) · ignore (a wait)        |
+/// | ⌘R ⌘, ⌘Q | refresh · settings · quit                     |
+/// | Esc / ⌘W | close popover                                 |
 package enum TrayKeys {
     package enum Key: Equatable {
-        case up, down, enter, focusTerminal, deny, escape
+        case up, down, enter, escape
         case dismiss
         case refresh
         case settings
@@ -213,50 +209,22 @@ package enum TrayKeys {
 
     package struct Row: Equatable {
         package var key: SessionKey
-        package var blocked: Bool
+        /// A wait to ignore, or a result to mark as looked at.
+        package var dismissable: Bool
         package var canFocus: Bool
-        package var canDecideInPlace: Bool
-        package var dangerous: Bool
-        /// Return may allow it (`PendingDecision.quickAllow`).
-        package var quickAllow: Bool
-        /// The live decision this row answers: an answer names it, so a
-        /// request that replaced it is never answered by a stale key.
-        package var decisionID: String
 
-        package init(
-            key: SessionKey,
-            blocked: Bool = false,
-            canFocus: Bool = false,
-            canDecideInPlace: Bool = false,
-            dangerous: Bool = false,
-            quickAllow: Bool? = nil,
-            decisionID: String = ""
-        ) {
+        package init(key: SessionKey, dismissable: Bool = false, canFocus: Bool = false) {
             self.key = key
-            self.blocked = blocked
+            self.dismissable = dismissable
             self.canFocus = canFocus
-            self.canDecideInPlace = canDecideInPlace
-            self.dangerous = dangerous
-            self.quickAllow = (quickAllow ?? !dangerous) && !dangerous
-            self.decisionID = decisionID
         }
 
-        package init(_ row: AgentRow, decision: PendingDecision? = nil) {
-            self.init(
-                key: row.key,
-                blocked: row.isBlocked,
-                canFocus: row.canFocusTerminal,
-                canDecideInPlace: decision != nil,
-                dangerous: decision?.dangerous ?? false,
-                quickAllow: decision?.quickAllow ?? false,
-                decisionID: decision?.id ?? ""
-            )
+        package init(_ row: AgentRow) {
+            self.init(key: row.key, dismissable: row.isBlocked || row.isYourTurn, canFocus: row.canFocusTerminal)
         }
     }
 
     package enum Effect: Equatable {
-        case allow(SessionKey, id: String)
-        case deny(SessionKey, id: String)
         case focus(SessionKey)
         case dismiss(SessionKey)
         case refresh
@@ -292,22 +260,10 @@ package enum TrayKeys {
             next.selected = step(from: selected?.key, by: 1, in: rows)
             return done()
         case .enter:
-            guard let selected else { return done() }
-            if selected.canDecideInPlace, selected.quickAllow {
-                return done(.allow(selected.key, id: selected.decisionID))
-            }
-            if selected.canFocus {
-                return done(.focus(selected.key))
-            }
-            return done()
-        case .focusTerminal:
             guard let selected, selected.canFocus else { return done() }
             return done(.focus(selected.key))
-        case .deny:
-            guard let selected, selected.canDecideInPlace else { return done() }
-            return done(.deny(selected.key, id: selected.decisionID))
         case .dismiss:
-            guard let selected, selected.blocked else { return done() }
+            guard let selected, selected.dismissable else { return done() }
             return done(.dismiss(selected.key))
         case .escape, .refresh, .settings, .quit, .close:
             return done()
@@ -332,7 +288,6 @@ package enum TrayKeys {
 
     package static func key(keyCode: UInt16, characters: String, command: Bool) -> Key? {
         if command {
-            if keyCode == 36 || keyCode == 76 { return .focusTerminal }
             if keyCode == 51 { return .dismiss }
             switch characters.lowercased() {
             case "r": return .refresh
@@ -346,7 +301,6 @@ package enum TrayKeys {
         switch keyCode {
         case 53: return .escape
         case 36, 76: return .enter
-        case 51: return .deny
         case 125: return .down
         case 126: return .up
         default: return nil
@@ -356,22 +310,19 @@ package enum TrayKeys {
 
 /// What a response to a macOS notification banner asks for. Pure.
 package enum BannerIntent: Equatable {
-    case allow
-    case deny
     case go
     case ignore
+    case seen
     case nothing
 
-    package static let allowActionID = "pulse.allow"
-    package static let denyActionID = "pulse.deny"
     package static let goActionID = "pulse.focus"
     package static let ignoreActionID = "pulse.ignore"
+    package static let seenActionID = "pulse.seen"
 
     package static func decide(actionID: String, dismissActionID: String) -> BannerIntent {
         switch actionID {
-        case allowActionID: return .allow
-        case denyActionID: return .deny
         case ignoreActionID: return .ignore
+        case seenActionID: return .seen
         case dismissActionID: return .nothing
         default: return .go
         }
@@ -383,9 +334,8 @@ package enum BannerIntent: Equatable {
     }
 }
 
-/// Where a click on a notification banner goes: to the popover when a live
-/// decision needs full inspection, to the terminal when it can be focused,
-/// else to the tray. Pure.
+/// Where a click on a notification banner goes: to the terminal when it can
+/// be focused, else to the tray. Pure.
 package enum BannerRoute: Equatable {
     case terminal
     case tray

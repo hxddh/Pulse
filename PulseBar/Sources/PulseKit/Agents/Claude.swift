@@ -35,7 +35,7 @@ extension AgentSpec {
         // turn); PostCompact says the context was compacted. Never
         // PreToolUse, MessageDisplay, Elicitation or WorktreeCreate.
         hooks: HookContract(
-            format: .nested(NestedFlavor(async: true, interactive: ["PermissionRequest": 120])),
+            format: .nested(NestedFlavor(async: true)),
             path: ".claude/settings.json",
             home: ".claude",
             events: [
@@ -77,38 +77,12 @@ extension AgentSpec {
         // `ToolInputSchemas`); an MCP tool is `mcp__<server>__<tool>`.
         toolCategories: Claude.toolCategories,
         mcpToolPrefixes: ["mcp__"],
-        decision: Claude.decisionContract,
         read: { Claude.read($0, $1) }
     )
 }
 
 /// Claude's events whose meaning is in the payload.
 package enum Claude {
-    /// In-place human permission decision for Claude Code `PermissionRequest`.
-    /// `AskUserQuestion` and `ExitPlanMode` need `updatedInput` so they always
-    /// pass through to Claude's native terminal prompt; `dontAsk` is already
-    /// skipped. Timeout (115 s) sits 5 s below the 120 s hook timeout so
-    /// `pulse-hook` always yields cleanly before Claude aborts the hook.
-    package static let decisionContract = DecisionContract(
-        canDecide: { event, payload in
-            guard event == "PermissionRequest", !foreignHost(event, payload) else { return false }
-            if PulseHookReceiver.string(payload, keys: ["permission_mode"]) == "dontAsk" { return false }
-            let tool = PulseHookReceiver.string(payload, keys: ["tool_name", "toolName"])
-            if tool == "AskUserQuestion" || tool == "ExitPlanMode" { return false }
-            return true
-        },
-        timeoutSeconds: 115,
-        formatReply: { verdict in
-            switch verdict {
-            case .allow:
-                return #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#
-            case .deny:
-                return #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny"}}}"#
-            case .pass:
-                return nil
-            }
-        }
-    )
     /// Where an administrator's managed settings live on macOS.
     package static let managedSettings = "/Library/Application Support/ClaudeCode/managed-settings.json"
     package static let managedSettingsFolder = "/Library/Application Support/ClaudeCode/managed-settings.d"
@@ -169,7 +143,22 @@ package enum Claude {
             // tool is named in the words, never the tool column (a `status`
             // that names a tool says it runs now). The `reason` is not read.
             let tool = PulseHookReceiver.toolLabel(PulseHookReceiver.string(payload, keys: ["tool_name"]))
-            return HookReading(action: .status, note: tool.isEmpty ? "auto mode denied a tool" : "auto mode denied \(tool)")
+            return HookReading(
+                action: .status, note: tool.isEmpty ? "auto mode denied a tool" : "auto mode denied \(tool)",
+                meta: LineMeta(denied: true)
+            )
+        case "Stop":
+            // The turn ended with work it handed off still in flight
+            // (`background_tasks`). A subagent, a workflow or an MCP task
+            // reports back and Claude goes on by itself: not a result yet.
+            // A background command or a monitor may run all day (a dev
+            // server): the turn is a result, marked. So does a wake-up it
+            // scheduled for itself (`session_crons`).
+            switch background(payload) {
+            case .reportsBack: return HookReading(action: .status, note: "background tasks running", meta: LineMeta(background: true))
+            case .standing: return HookReading(action: .turn, meta: LineMeta(background: true))
+            case .none: return nil
+            }
         case "PostCompact":
             // A manual `/compact` is the person at the prompt and fires no
             // Stop: it is not work. An automatic one runs inside a turn.
@@ -209,6 +198,23 @@ package enum Claude {
         }
     }
 
+    /// What a `Stop` left running.
+    package enum Background: Equatable { case none, standing, reportsBack }
+
+    /// The task types whose end starts Claude's next turn by itself.
+    private static let reportingTasks: Set<String> = ["subagent", "workflow", "mcp task"]
+
+    package static func background(_ payload: [String: Any]) -> Background {
+        let running = (payload["background_tasks"] as? [[String: Any]] ?? []).filter {
+            ["", "running", "pending"].contains(PulseHookReceiver.string($0, keys: ["status"]).lowercased())
+        }
+        if running.contains(where: { reportingTasks.contains(PulseHookReceiver.string($0, keys: ["type"]).lowercased()) }) {
+            return .reportsBack
+        }
+        let wakes = payload["session_crons"] as? [Any] ?? []
+        return running.isEmpty && wakes.isEmpty ? .none : .standing
+    }
+
     /// Whether another tool ran Claude's hook with a payload of its own:
     /// Cursor's carries `cursor_version`, or its `conversation_id` with a
     /// `generation_id`; VS Code's (and Copilot's VS Code-compatible one) an
@@ -234,6 +240,7 @@ package enum Claude {
     /// the Agent SDK's `TodoWriteInput`): how many items are done, of how
     /// many, and the one in progress. Empty for any other tool. Pure.
     package static func plan(_ payload: [String: Any]) -> LineMeta {
+        if let task = task(payload) { return LineMeta(task: task) }
         guard PulseHookReceiver.string(payload, keys: ["tool_name"]) == "TodoWrite",
               let input = payload["tool_input"] as? [String: Any],
               let todos = input["todos"] as? [[String: Any]]
@@ -241,6 +248,25 @@ package enum Claude {
         let items = todos.map { (status: PulseHookReceiver.string($0, keys: ["status"]), text: PulseHookReceiver.string($0, keys: ["content"])) }
         let progress = LineMeta.progress(items)
         return LineMeta(plan: progress.plan, planNow: progress.now)
+    }
+
+    /// The task-list item a `TaskCreate` made (`tool_response.task.id`) or a
+    /// `TaskUpdate` moved (`tool_input.taskId`, `status`); nil for any other
+    /// tool, or when the result names no item. Pure.
+    package static func task(_ payload: [String: Any]) -> LineMeta.TaskMark? {
+        switch PulseHookReceiver.string(payload, keys: ["tool_name"]) {
+        case "TaskCreate":
+            let made = (payload["tool_response"] as? [String: Any])?["task"] as? [String: Any] ?? [:]
+            return LineMeta.TaskMark(id: PulseHookReceiver.string(made, keys: ["id"]), status: .pending)
+        case "TaskUpdate":
+            let input = payload["tool_input"] as? [String: Any] ?? [:]
+            return LineMeta.TaskMark(
+                id: PulseHookReceiver.string(input, keys: ["taskId"]),
+                status: LineMeta.TaskMark.Status(rawValue: PulseHookReceiver.string(input, keys: ["status"]))
+            )
+        default:
+            return nil
+        }
     }
 
     /// A tool's target where the generic reading misses it: an `Agent`

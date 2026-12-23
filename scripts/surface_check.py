@@ -28,13 +28,16 @@ QA_FILES = [
 
 # (file, struct) pairs that must never see the store.
 VIEWS = [
-    # The single flat tray: a row (with inline decision card), the header, the notice.
+    # The single flat tray: a row, the header, the notice, the fold, the footer.
     ("TrayView.swift", "TrayRowFace"),
     ("TrayView.swift", "TrayHeaderFace"),
     ("TrayView.swift", "TrayNoticeFace"),
+    ("TrayView.swift", "TrayQuietFace"),
+    ("TrayView.swift", "TrayFooterFace"),
+    ("TrayView.swift", "AgentStateIcon"),
     # The lamp's shape.
     ("PulseTheme.swift", "LampShapeView"),
-    # Settings (four controls + hooks diagnostics).
+    # Settings (one face, three pages).
     ("SettingsViews.swift", "SettingsFace"),
 ]
 # Pure models: no store, no UI framework. They live in the kernel
@@ -42,8 +45,8 @@ VIEWS = [
 # the QA driver.
 PURE_FILES = [
     "AgentRow.swift", "TrayRowModel.swift", "TrayModels.swift", "SettingsModel.swift",
-    "TrayState.swift", "WaitLedger.swift", "WaitingDelivery.swift", "SessionBook.swift",
-    "L10n.swift", "Connection.swift", "Decision.swift", "PulseSocket.swift", "StatusCLI.swift",
+    "TrayState.swift", "WaitLedger.swift", "WaitingDelivery.swift", "ResultLedger.swift", "SessionBook.swift",
+    "L10n.swift", "Connection.swift", "PulseSocket.swift", "StatusCLI.swift",
 ]
 QA_PURE_FILES = ["SurfaceFixtures.swift"]
 STORE = re.compile(r"\b(StatusStore|store|AppServices)\b")

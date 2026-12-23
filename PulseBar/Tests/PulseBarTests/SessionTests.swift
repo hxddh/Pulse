@@ -1418,9 +1418,9 @@ struct SessionBookTests {
 
     /// Claude's subagent lifecycle (SubagentStart / SubagentStop, each with
     /// its `agent_id`) is timeline only: it never ends the person's turn,
-    /// and after the turn ended (a background subagent finishing, its
-    /// last tools, the parent's `background_tasks` on Stop) nothing revives
-    /// it.
+    /// and after the turn ended nothing of a subagent's revives it. A Stop
+    /// whose `background_tasks` still hold a running subagent is not the
+    /// end: Claude goes on when it reports back.
     @Test func claudeSubagentsNeverEndOrReviveTheTurn() throws {
         let run = playAt(.claude, [
             (0, "UserPromptSubmit", ["prompt": "Map the API"]),
@@ -1428,12 +1428,13 @@ struct SessionBookTests {
             (2 * second, "PostToolUse", ["tool_name": "Grep", "tool_input": ["pattern": "route"], "agent_id": "a1"]),
             (3 * second, "SubagentStop", ["agent_id": "a1", "agent_type": "Explore", "last_assistant_message": "Found 12"]),
             (4 * second, "PostToolUse", ["tool_name": "Read", "tool_input": ["file_path": "/w/api.ts"]]),
-            (5 * second, "Stop", ["last_assistant_message": "Here is the map.", "background_tasks": [["id": "t1", "type": "subagent", "status": "running", "agent_type": "Explore"]]]),
+            (5 * second, "Stop", ["last_assistant_message": "Still mapping.", "background_tasks": [["id": "t1", "type": "subagent", "status": "running", "agent_type": "Explore"]]]),
+            (6 * second, "Stop", ["last_assistant_message": "Here is the map.", "background_tasks": []]),
             (minute, "SubagentStart", ["agent_id": "a2", "agent_type": "Explore"]),
             (2 * minute, "PostToolUse", ["tool_name": "Grep", "agent_id": "a2"]),
             (3 * minute, "SubagentStop", ["agent_id": "a2", "agent_type": "Explore"]),
         ])
-        #expect(run.states == ["working", "working", "working", "working", "working", "turn", "turn", "turn", "turn"])
+        #expect(run.states == ["working", "working", "working", "working", "working", "working", "turn", "turn", "turn", "turn"])
         let session = try #require(run.book.sessions[SessionKey(.claude, "s1")])
         #expect(session.lastWords == "Here is the map.", "a subagent's last words are not the turn's")
         #expect(session.title == "Map the API")
@@ -1457,6 +1458,56 @@ struct SessionBookTests {
             (4 * second, "SubagentStop", ["agent_id": "a1"]),
         ])
         #expect(main.states == ["working", "blocked:permission", "blocked:permission"])
+    }
+
+    /// Two speakers may ask at once: answering one leaves the other's block
+    /// on the row.
+    @Test func eachSpeakersBlockIsAnsweredOnItsOwn() {
+        let run = playAt(.claude, [
+            (0, "UserPromptSubmit", ["prompt": "Audit"]),
+            (2 * second, "PermissionRequest", ["tool_name": "Bash", "tool_input": ["command": "rm -rf build"], "agent_id": "a1"]),
+            (3 * second, "PermissionRequest", ["tool_name": "Bash", "tool_input": ["command": "npm publish"], "agent_id": "a2"]),
+            (30 * second, "SubagentStop", ["agent_id": "a1"]),
+            (31 * second, "SubagentStop", ["agent_id": "a2"]),
+        ])
+        #expect(run.states == ["working", "blocked:permission", "blocked:permission", "blocked:permission", "working"])
+    }
+
+    /// A shell left running (a dev server) does not keep the turn open: the
+    /// result is in, and says something is still going.
+    @Test func aTurnThatLeavesAShellRunningIsAResult() throws {
+        let run = playAt(.claude, [
+            (0, "UserPromptSubmit", ["prompt": "Start the app"]),
+            (second, "Stop", ["last_assistant_message": "It is up.", "background_tasks": [["id": "b1", "type": "shell", "status": "running", "command": "npm run dev"]]]),
+        ])
+        #expect(run.states == ["working", "turn"])
+        let facts = run.book.facts(for: SessionKey(.claude, "s1"))
+        #expect(facts.background)
+        var row = AgentRow(key: SessionKey(.claude, "s1"), status: .yourTurn(sinceMs: t0 + second))
+        row.session = "s1"
+        #expect(TrayRowModel.turnFacts(row: row, facts: facts, lang: .en) == L10n.t(.factBackground, .en))
+    }
+
+    /// Claude's task list is the plan: created, started, done — and what a
+    /// turn did is counted from its own steps.
+    @Test func theTaskListIsThePlanAndTheTurnIsCounted() throws {
+        let run = playAt(.claude, [
+            (0, "UserPromptSubmit", ["prompt": "Ship it"]),
+            (second, "PostToolUse", ["tool_name": "TaskCreate", "tool_input": ["subject": "Write the parser"], "tool_response": ["task": ["id": "1", "subject": "Write the parser"]]]),
+            (2 * second, "PostToolUse", ["tool_name": "TaskCreate", "tool_input": ["subject": "Test the parser"], "tool_response": ["task": ["id": "2", "subject": "Test the parser"]]]),
+            (3 * second, "PostToolUse", ["tool_name": "TaskUpdate", "tool_input": ["taskId": "1", "status": "completed"]]),
+            (4 * second, "PostToolUse", ["tool_name": "TaskUpdate", "tool_input": ["taskId": "2", "status": "in_progress"]]),
+            (5 * second, "PostToolUse", ["tool_name": "Edit", "tool_input": ["file_path": "/w/a.swift"]]),
+            (6 * second, "PostToolUse", ["tool_name": "Edit", "tool_input": ["file_path": "/w/a.swift"]]),
+            (7 * second, "PostToolUse", ["tool_name": "Write", "tool_input": ["file_path": "/w/b.swift"]]),
+            (8 * second, "PermissionDenied", ["tool_name": "Bash", "tool_input": ["command": "rm -rf /"]]),
+        ])
+        let facts = run.book.facts(for: SessionKey(.claude, "s1"))
+        #expect(facts.turnPlan?.done == 1 && facts.turnPlan?.total == 2)
+        #expect(facts.turnPlan.map { TrayRowModel.planLine($0, lang: .en) } == "Step 2 of 2 · Test the parser")
+        #expect(facts.turnFiles.count == 2, "a file edited twice is one file")
+        #expect(facts.turnDenied == 1)
+        #expect(run.states.last == "working", "auto mode refusing a call is not a wait")
     }
 
     /// Requests nobody sees and notices that may be another session's are
@@ -1919,10 +1970,10 @@ struct TrayStateTests {
         #expect(!unknown.inFront && unknown.red && unknown.banner)
     }
 
-    /// A finished turn is grey even while its CLI stays open — the green
+    /// A finished turn is blue even while its CLI stays open — the green
     /// ring is for a session that is working; and an `idle` from a session
-    /// met only now is a turn.
-    @Test func aFinishedTurnWithALiveProcessIsAGreyLamp() throws {
+    /// met only now is a turn. Two results are counted beside the lamp.
+    @Test func aFinishedTurnWithALiveProcessIsABlueLamp() throws {
         let b = book([
             AttentionRecord(agent: .claude, kind: .turn, ms: t0, session: "s1", cwd: "/p", pid: 42),
             AttentionRecord(agent: .claude, kind: .idle, ms: t0, session: "s2", cwd: "/p"),
@@ -1934,9 +1985,54 @@ struct TrayStateTests {
         let idle = world.rows.first { $0.key == SessionKey(.claude, "s2") }
         #expect(idle?.isYourTurn == true)
         #expect(world.snapshot.lamp == .done)
-        #expect(world.snapshot.lamp.isGrey)
-        #expect(world.snapshot.title == "")
+        #expect(!world.snapshot.lamp.isGrey)
+        #expect(world.snapshot.title == "2")
         #expect(world.snapshot.tooltip == L10n.t(.lampRuleTurn, .en))
+    }
+
+    /// A result stays until it is looked at, continued or its session ends;
+    /// with none of that heard, for a day.
+    @Test func aResultStaysUntilItIsLookedAt() {
+        let key = SessionKey(.claude, "s1")
+        var b = book([
+            AttentionRecord(agent: .claude, kind: .working, ms: t0, message: "Fix it", session: "s1", cwd: "/p", pid: 42),
+            AttentionRecord(agent: .claude, kind: .turn, ms: t0 + minute, message: "Fixed.", session: "s1", cwd: "/p", pid: 42),
+        ])
+        for hours in [1, 8, 23] {
+            #expect(rows(b, at: t0 + Int64(hours) * 60 * minute).first?.isYourTurn == true, "\(hours) h")
+        }
+        #expect(rows(b, at: t0 + 26 * 60 * minute).first?.isYourTurn != true)
+        b.apply(AttentionRecord.dismissal(agent: .claude, session: "s1", cwd: "/p", ms: t0 + 2 * minute, event: AttentionRecord.seenEvent), nowMs: t0 + 2 * minute)
+        #expect(b.sessions[key]?.state == .idle)
+        #expect(rows(b, at: t0 + 3 * minute).first?.isQuiet == true)
+    }
+
+    /// A turn that ended on an error is a result too, and says so.
+    @Test func aFailedTurnIsAFailedResult() {
+        let b = book([
+            AttentionRecord(agent: .claude, kind: .working, ms: t0, message: "Fix it", session: "s1", cwd: "/p"),
+            AttentionRecord(agent: .claude, kind: .failed, ms: t0 + minute, message: "API overloaded", session: "s1", cwd: "/p"),
+            AttentionRecord(agent: .claude, kind: .working, ms: t0, message: "Other", session: "s2", cwd: "/p"),
+        ])
+        let world = TrayState.project(book: b, processes: [], context: TrayState.Context(nowMs: t0 + 2 * minute, lang: .en))
+        #expect(world.rows.first?.isFailedTurn == true, "a result is listed before running work")
+        #expect(world.snapshot.lamp == .failed)
+        #expect(world.snapshot.counts.yourTurn == 1 && world.snapshot.counts.failed == 1)
+    }
+
+    /// The lamp ranks what the person can act on first.
+    @Test func theLampRanksWaitsThenResultsThenTheRest() {
+        var counts = TrayState.Counts()
+        counts.running = 1
+        #expect(TrayState.lampRule(counts: counts) == .running)
+        counts.stalled = 1
+        #expect(TrayState.lampRule(counts: counts) == .stalled)
+        counts.yourTurn = 1
+        #expect(TrayState.lampRule(counts: counts) == .yourTurn)
+        counts.failed = 1
+        #expect(TrayState.lampRule(counts: counts) == .failedTurn)
+        counts.blocked = 1
+        #expect(TrayState.lampRule(counts: counts) == .blocked)
     }
 
     @Test func aProcessNoSessionClaimedIsAProcessOnlyRow() throws {
@@ -1990,10 +2086,11 @@ struct TrayStateTests {
         #expect(face.lamp == .idle)
     }
 
-    @Test func aTurnIsOwedForHalfAnHour() throws {
+    @Test func aTurnIsOwedForADay() throws {
         let b = book([AttentionRecord(agent: .codex, kind: .turn, ms: t0, session: "c1", pid: 50)])
         #expect(rows(b, at: t0 + 10 * minute).first?.isYourTurn == true)
-        let row = try #require(rows(b, at: t0 + 31 * minute).first)
+        #expect(rows(b, at: t0 + 31 * minute).first?.isYourTurn == true, "nobody has looked: still a result")
+        let row = try #require(rows(b, at: t0 + TrayState.resultBoundMs + minute).first)
         #expect(row.status == .recent(.atPrompt))
     }
 
@@ -2050,27 +2147,6 @@ struct TrayStateTests {
         #expect(later.map(\.key) == [SessionKey.process(.claude, pid: 90)])
     }
 
-    /// An answer given in Pulse clears the wait at once, read back once,
-    /// and the same ask right after is a new ask — nothing echoes an answer.
-    @Test func anAnswerInPulseClearsAtOnceAndTheSameAskAgainIsNew() {
-        let key = SessionKey(.claude, "s1")
-        let answer = AttentionRecord.dismissal(
-            agent: .claude, session: "s1", cwd: "", ms: t0 + 1_000, event: AttentionRecord.answeredEvent
-        )
-        var b = book([
-            AttentionRecord(agent: .claude, kind: .permission, ms: t0, message: "Bash: ls", session: "s1", pid: 70, tool: "Bash"),
-            answer,
-        ])
-        #expect(b.sessions[key]?.state == .working)
-        b.apply(answer, nowMs: t0 + 1_000)
-        #expect(b.sessions[key]?.timeline.filter { $0.effect == .resolved }.count == 1, "the store's answer and its read-back are one")
-        b.apply(AttentionRecord(agent: .claude, kind: .permission, ms: t0 + 2_000, message: "Bash: ls", session: "s1", pid: 70, tool: "Bash"), nowMs: t0 + 2_000)
-        guard case .blocked = b.sessions[key]?.state else {
-            Issue.record("the same ask after an answer is raised")
-            return
-        }
-    }
-
     /// The open agent's one conversation stays while its process lives,
     /// whatever its quiet reason: set aside, or silent.
     @Test func theOpenConversationStaysWhileItsProcessLives() {
@@ -2108,8 +2184,7 @@ struct TrayStateTests {
     }
 
     /// A recent row's window starts when it became recent: a quiet one
-    /// (process unknown) at the idle bound, a turn at the idle bound after
-    /// it ended.
+    /// (process unknown) at the idle bound, a result at its own bound.
     @Test func aRecentRowsWindowStartsWhenItBecameRecent() {
         let quiet = book([AttentionRecord(agent: .claude, kind: .working, ms: t0, session: "q")])
         #expect(rows(quiet, at: t0 + TrayState.idleBoundMs + 10 * minute).count == 1)
@@ -2118,15 +2193,15 @@ struct TrayStateTests {
             AttentionRecord(agent: .claude, kind: .working, ms: t0 - 1_000, session: "t"),
             AttentionRecord(agent: .claude, kind: .turn, ms: t0, session: "t"),
         ])
-        #expect(rows(turn, at: t0 + TrayState.idleBoundMs + 10 * minute).count == 1)
-        #expect(rows(turn, at: t0 + TrayState.idleBoundMs + 20 * minute).isEmpty)
+        #expect(rows(turn, at: t0 + TrayState.resultBoundMs + 10 * minute).count == 1)
+        #expect(rows(turn, at: t0 + TrayState.resultBoundMs + 20 * minute).isEmpty)
     }
 
     /// One Cursor IDE or OpenCode server process runs many
     /// sessions all day. Its live pid keeps a working or blocked session
-    /// listed — never one that is idle, whose turn aged out, or that is
+    /// listed, and a result nobody has seen — never one that is idle or
     /// recent: those leave after the recent window like any other.
-    @Test func aLiveProcessKeepsOnlyWorkOrAWaitListed() throws {
+    @Test func aLiveProcessKeepsOnlyWorkAWaitOrAResultListed() throws {
         let b = book([
             AttentionRecord(agent: .opencode, kind: .start, ms: t0, session: "o1", pid: 60),
             AttentionRecord(agent: .opencode, kind: .turn, ms: t0, session: "o2", pid: 60),
@@ -2137,15 +2212,15 @@ struct TrayStateTests {
         #expect(early.count == 4, "inside the recent window every one is listed")
         let later = rows(b, at: t0 + 100 * minute)
         let keys = later.map(\.key.description).sorted()
-        #expect(keys == ["opencode|o3", "opencode|o4"])
-        let live = later.filter { $0.liveProcess }.count
-        #expect(live == 2)
+        #expect(keys == ["opencode|o2", "opencode|o3", "opencode|o4"])
+        #expect(later.filter { $0.liveProcess }.count == 3)
     }
 
     /// A service (`codex app-server` inside ChatGPT.app) serves many
     /// sessions and outlives each: the scan lists no row for it and the
     /// hook records no pid for a session it serves, so a live service keeps
-    /// none listed — even a working one leaves by the quiet bound. Its
+    /// none listed — even a working one leaves by the quiet bound; only a
+    /// result nobody has seen stays. Its
     /// session has no terminal: it lands on the app.
     @Test func aServiceKeepsNoSessionListed() throws {
         let table = [
@@ -2169,7 +2244,7 @@ struct TrayStateTests {
         #expect(now.landingPlan.steps == [.activateApp(bundleIDs: HostAppKind.codexApp.bundleIDs)])
         let quiet = try #require(rows(b, processes: hits, at: t0 + 31 * minute).first { $0.key == SessionKey(.codex, "c1") })
         #expect(quiet.status == .recent(.quiet))
-        #expect(rows(b, processes: hits, at: t0 + 100 * minute).isEmpty)
+        #expect(rows(b, processes: hits, at: t0 + 100 * minute).map(\.key) == [SessionKey(.codex, "c2")])
     }
 
     /// An interrupted turn sends no Stop. From an agent that reports
@@ -2350,7 +2425,8 @@ final class TrayAssembleTests: XCTestCase {
     func testAFinishedTurnIsNotRunning() {
         let r = build([row("a", status: .yourTurn(sinceMs: now - 60_000))])
         XCTAssertEqual(r.snapshot.lamp, .done)
-        XCTAssertTrue(r.snapshot.lamp.isGrey)
+        XCTAssertFalse(r.snapshot.lamp.isGrey, "a result is blue")
+        XCTAssertEqual(r.snapshot.title, "", "one result: the lamp says it")
         XCTAssertEqual(r.activity, .recent)
     }
 
@@ -2526,13 +2602,14 @@ final class AgentRowTests: XCTestCase {
         XCTAssertNotNil(row { $0.task = "Improve tray density" }.usefulTask)
     }
 
-    /// A process-only row has no title, and its headline is never the
-    /// agent's product name (the icon already says who).
+    /// A process-only row has no title of its own: it is named by its
+    /// project, else by its agent, and says it was only detected.
     func testProcessOnlyRowHasNoSessionTitleToShow() {
         let r = row(.codex) { $0.status = .processOnly; $0.liveProcess = true }
         XCTAssertNil(r.usefulTask)
         let face = TrayRowModel.make(TrayRowModel.Input(row: r, lang: .en, nowMs: 1_700_000_000_000))
-        XCTAssertNotEqual(face.headline, r.agent.displayName)
+        XCTAssertEqual(face.title, r.project.isEmpty ? r.agent.displayName : r.project)
+        XCTAssertEqual(face.summary, .words(L10n.t(.processOnlyN, .en)))
     }
 
     /// A finished turn with no title says it is done once and its last
@@ -2543,8 +2620,8 @@ final class AgentRowTests: XCTestCase {
         var facts = SessionFacts()
         facts.lastWords = "All tests pass."
         let face = TrayRowModel.make(TrayRowModel.Input(row: r, facts: facts, lang: .en, nowMs: now))
-        XCTAssertEqual(face.subtitle, "All tests pass.")
-        XCTAssertNotEqual(face.headline, face.subtitle)
+        XCTAssertEqual(face.summary, .words("All tests pass."))
+        XCTAssertNotEqual(face.title, face.summary?.text)
     }
 
     func testShortProjectDropsHashesAndIsBounded() {
@@ -2614,7 +2691,7 @@ final class RowContextTests: XCTestCase {
         r.status = .running(stalled: true)
         let face = TrayRowModel.make(TrayRowModel.Input(row: r, facts: SessionFacts(lastEventMs: now - 25 * 60 * 1000), lang: .en, nowMs: now))
         XCTAssertEqual(face.lamp, .stalled)
-        XCTAssertNotNil(face.subtitle)
+        XCTAssertNotNil(face.summary)
     }
 }
 

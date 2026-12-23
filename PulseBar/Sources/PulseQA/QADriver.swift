@@ -156,7 +156,7 @@ extension StatusItemController {
         button.layoutSubtreeIfNeeded()
         let bounds = button.bounds
         guard bounds.width > 0, bounds.height > 0,
-              let bitmap = button.bitmapImageRepForCachingDisplay(in: bounds) else {
+              let bitmap = SurfaceCapture.retinaBitmap(size: bounds.size) else {
             DebugLog.write("status item capture failed — no bitmap")
             return
         }
@@ -178,21 +178,31 @@ extension StatusItemController {
 }
 
 extension SettingsWindowController {
-    func capture(store: StatusStore, to url: URL) {
+    /// The real Settings window, title bar and toolbar included, on each of
+    /// its pages: `<base>-general.png`, `<base>-agents.png`, `<base>-about.png`.
+    func capture(store: StatusStore, to base: URL) {
         show(store: store)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, let view = self.window?.contentView else { return }
-            view.layoutSubtreeIfNeeded()
-            let bounds = view.bounds
-            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: bounds) else { return }
-            view.cacheDisplay(in: bounds, to: bitmap)
-            guard let data = bitmap.representation(using: .png, properties: [:]) else { return }
-            do {
-                try data.write(to: url, options: .atomic)
-                DebugLog.write("settings capture wrote \(url.path)")
-            } catch {
-                DebugLog.write("settings capture failed \(error.localizedDescription)")
+        for (index, page) in SettingsModel.Page.allCases.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8 * Double(index)) { [weak self] in
+                self?.select(page)
             }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8 * Double(index) + 0.6) { [weak self] in
+                self?.photograph(to: URL(fileURLWithPath: "\(base.path)-\(page).png"))
+            }
+        }
+    }
+
+    private func photograph(to url: URL) {
+        guard let view = window?.contentView?.superview else { return }
+        view.layoutSubtreeIfNeeded()
+        guard let bitmap = SurfaceCapture.retinaBitmap(size: view.bounds.size) else { return }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        guard let data = bitmap.representation(using: .png, properties: [:]) else { return }
+        do {
+            try data.write(to: url, options: .atomic)
+            DebugLog.write("settings capture wrote \(url.path)")
+        } catch {
+            DebugLog.write("settings capture failed \(error.localizedDescription)")
         }
     }
 }

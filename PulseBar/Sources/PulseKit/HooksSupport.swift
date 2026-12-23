@@ -83,7 +83,7 @@ package enum HooksSupport {
         if let expected = HooksInstaller.expectedOwnedContent(for: agent) {
             moduleMatches = (text == expected)
         } else {
-            moduleMatches = HooksInstaller.interactiveHooksAreSync(agent, text: text)
+            moduleMatches = HooksInstaller.backgroundHooksAreAsync(agent, text: text)
         }
         return Connection.Install.classify(
             contract: Set(agent.spec.hooks.events.map(\.name)),

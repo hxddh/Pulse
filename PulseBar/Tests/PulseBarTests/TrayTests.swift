@@ -6,7 +6,7 @@ import XCTest
 @testable import PulseQA
 @testable import PulseKit
 
-// Tray: keyboard interaction, row models (including inline decisions), landing plan, lamp, and copy.
+// Tray: keyboard interaction, row models, list order, landing plan, lamp, and copy.
 
 /// A folder that cannot be a workspace is never opened as one: the editor
 /// drops to app precision.
@@ -22,16 +22,14 @@ final class BestEffortWorkspaceTests: XCTestCase {
     }
 }
 
-/// The minimalist v41 tray keyboard reducer: navigate, approve/deny inline decisions,
-/// jump to terminal, cycle blocked waits, and close cleanly.
+/// The tray's keyboard: move, go, mark as handled, close.
 @Suite("Tray interaction")
 struct TrayInteractionTests {
     private let rows = [
-        TrayKeys.Row(key: "a", blocked: true, canFocus: true, canDecideInPlace: true, dangerous: false, decisionID: "d-a"),
-        TrayKeys.Row(key: "danger", blocked: true, canFocus: true, canDecideInPlace: true, dangerous: true, decisionID: "d-x"),
-        TrayKeys.Row(key: "chained", blocked: true, canFocus: true, canDecideInPlace: true, dangerous: false, quickAllow: false, decisionID: "d-c"),
-        TrayKeys.Row(key: "b", blocked: true, canFocus: true, canDecideInPlace: false, dangerous: false),
-        TrayKeys.Row(key: "c", blocked: false, canFocus: false, canDecideInPlace: false, dangerous: false),
+        TrayKeys.Row(key: "wait", dismissable: true, canFocus: true),
+        TrayKeys.Row(key: "result", dismissable: true, canFocus: true),
+        TrayKeys.Row(key: "running", canFocus: true),
+        TrayKeys.Row(key: "process"),
     ]
 
     private func press(_ state: TrayKeys.State, _ keys: [TrayKeys.Key], rows: [TrayKeys.Row]? = nil) -> TrayKeys.Outcome {
@@ -45,45 +43,35 @@ struct TrayInteractionTests {
 
     @Test func arrowsMoveTheSelectionAndStopAtTheEnds() {
         let down = press(TrayKeys.State(), [.down])
-        #expect(down.state.selected == "a")
+        #expect(down.state.selected == "wait")
         let end = press(down.state, [.down, .down, .down, .down, .down])
-        #expect(end.state.selected == "c")
+        #expect(end.state.selected == "process")
         let up = press(end.state, [.up])
-        #expect(up.state.selected == "b")
+        #expect(up.state.selected == "running")
         let fromNothingUp = press(TrayKeys.State(), [.up])
-        #expect(fromNothingUp.state.selected == "c")
+        #expect(fromNothingUp.state.selected == "process")
     }
 
-    @Test func returnApprovesSafeDecisionNeverBlindApprovesDangerousAndFocusesTerminalOtherwise() {
-        let allow = press(TrayKeys.State(selected: "a"), [.enter])
-        #expect(allow.effect == .allow("a", id: "d-a"), "an answer names the request it answers")
-        let chainedReturn = press(TrayKeys.State(selected: "chained"), [.enter])
-        #expect(chainedReturn.effect == .focus("chained"), "Return never allows a command that could run what it does not show")
-        let dangerReturn = press(TrayKeys.State(selected: "danger"), [.enter])
-        #expect(dangerReturn.effect == .focus("danger"), "Return never blind-approves a dangerous command")
-        let focus = press(TrayKeys.State(selected: "b"), [.enter])
-        #expect(focus.effect == .focus("b"))
-        let noHandle = press(TrayKeys.State(selected: "c"), [.enter])
-        #expect(noHandle.effect == nil)
+    @Test func returnOnlyEverGoesToTheTerminal() {
+        for key: SessionKey in ["wait", "result", "running"] {
+            #expect(press(TrayKeys.State(selected: key), [.enter]).effect == .focus(key))
+        }
+        #expect(press(TrayKeys.State(selected: "process"), [.enter]).effect == nil, "nowhere to go")
     }
 
-    @Test func deleteDeniesLiveDecisionAndCommandReturnAlwaysJumps() {
-        let deny = press(TrayKeys.State(selected: "a"), [.deny])
-        #expect(deny.effect == .deny("a", id: "d-a"))
-        let denyDanger = press(TrayKeys.State(selected: "danger"), [.deny])
-        #expect(denyDanger.effect == .deny("danger", id: "d-x"))
-        let noDecision = press(TrayKeys.State(selected: "b"), [.deny])
-        #expect(noDecision.effect == nil)
-        let jump = press(TrayKeys.State(selected: "a"), [.focusTerminal])
-        #expect(jump.effect == .focus("a"))
+    @Test func dismissHandlesAWaitOrAResultOnly() {
+        #expect(press(TrayKeys.State(selected: "wait"), [.dismiss]).effect == .dismiss("wait"))
+        #expect(press(TrayKeys.State(selected: "result"), [.dismiss]).effect == .dismiss("result"))
+        #expect(press(TrayKeys.State(selected: "running"), [.dismiss]).effect == nil)
     }
 
     @Test func escapeClosesAndShortcutsMapCleanly() {
-        let esc = press(TrayKeys.State(selected: "a"), [.escape])
+        let esc = press(TrayKeys.State(selected: "wait"), [.escape])
         #expect(esc.effect == .closeTray)
         #expect(TrayKeys.key(keyCode: 36, characters: "\r", command: false) == .enter)
-        #expect(TrayKeys.key(keyCode: 36, characters: "\r", command: true) == .focusTerminal)
-        #expect(TrayKeys.key(keyCode: 51, characters: "\u{7F}", command: false) == .deny)
+        #expect(TrayKeys.key(keyCode: 51, characters: "\u{7F}", command: false) == nil, "a bare Delete answers nothing")
+        #expect(TrayKeys.key(keyCode: 51, characters: "\u{7F}", command: true) == .dismiss)
+        #expect(TrayKeys.key(keyCode: 2, characters: "d", command: true) == .dismiss)
         #expect(TrayKeys.key(keyCode: 53, characters: "\u{1B}", command: false) == .escape)
         #expect(TrayKeys.key(keyCode: 125, characters: "", command: false) == .down)
         #expect(TrayKeys.key(keyCode: 126, characters: "", command: false) == .up)
@@ -112,7 +100,9 @@ final class StatusLampTests: XCTestCase {
             XCTAssertEqual(lamp.statusBarImage.isTemplate, lamp.isGrey, "\(lamp): only grey follows the menu bar")
         }
         XCTAssertTrue(Lamp.processOnly.isGrey)
-        XCTAssertTrue(Lamp.done.isGrey)
+        XCTAssertFalse(Lamp.done.isGrey)
+        XCTAssertEqual(Lamp.done.nsColor, Lamp.failed.nsColor, "both are results")
+        XCTAssertNotEqual(Lamp.done.statusBarImage.tiffRepresentation, Lamp.failed.statusBarImage.tiffRepresentation, "the mark says which")
         XCTAssertNotEqual(Lamp.done.statusBarImage.tiffRepresentation, Lamp.idle.statusBarImage.tiffRepresentation)
 
         let waiting = Lamp.waiting.nsColor.usingColorSpace(.deviceRGB)!
@@ -154,7 +144,7 @@ final class AccessibilityLocalizationTests: XCTestCase {
             var rgba: Set<String> = []
             var visible: [Lamp: Int] = [:]
             appearance.performAsCurrentDrawingAppearance {
-                for glance in [Lamp.idle, .running, .stalled, .waiting] {
+                for glance in [Lamp.idle, .running, .stalled, .waiting, .done] {
                     var pixels = 0
                     if let bitmap = glance.statusBarImage.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)) {
                         for y in 0..<bitmap.pixelsHigh {
@@ -172,11 +162,11 @@ final class AccessibilityLocalizationTests: XCTestCase {
                     ))
                 }
             }
-            XCTAssertEqual(visible.count, 4)
+            XCTAssertEqual(visible.count, 5)
             for (glance, pixels) in visible {
                 XCTAssertGreaterThan(pixels, 8, "\(glance) disappeared in \(appearanceName.rawValue)")
             }
-            XCTAssertEqual(rgba.count, 4, "red, green, grey and orange merged in \(appearanceName.rawValue)")
+            XCTAssertEqual(rgba.count, 5, "red, blue, green, grey and orange merged in \(appearanceName.rawValue)")
         }
     }
 }
@@ -663,31 +653,100 @@ final class RowActionNoticeTests: XCTestCase {
 struct RowModelTests {
     let now: Int64 = 1_800_000_000_000
 
-    @Test func inlineDecisionCardCarriesFullTextAndSafetyFlags() {
-        var row = AgentRow(
-            key: SessionKey(.claude, "s1"),
-            status: .needsYou(Block(kind: .permission, ask: "Bash: rm -rf ./build", sinceMs: now - 30_000))
-        )
+    private func row(_ status: AgentRow.Status, task: String = "", key: SessionKey = "claude|s1") -> AgentRow {
+        var row = AgentRow(key: key, status: status)
         row.cwd = "/Users/me/code/Pulse"
-        row.branch = "v41"
-        row.liveProcess = true
-        let decision = PendingDecision(
-            id: "d1",
-            key: row.key,
-            agent: .claude,
-            tool: "Bash",
-            fullText: "rm -rf ./build && git push --force origin main",
-            dangerous: true,
-            canBannerAllow: false,
-            createdAtMs: now - 30_000
+        row.branch = "feat"
+        row.task = task
+        return row
+    }
+
+    @Test func theTitleIsTheJobAndTheStateIsNeverIt() {
+        let named = TrayRowModel.make(.init(row: row(.running(stalled: false), task: "Fix the parser"), showBranch: true, lang: .en, nowMs: now))
+        #expect(named.title == "Fix the parser")
+        #expect(named.place == "Claude · Pulse · feat")
+        #expect(named.detail == "Pulse · feat")
+        let bare = TrayRowModel.make(.init(row: row(.running(stalled: false)), lang: .en, nowMs: now))
+        #expect(bare.title == "Pulse")
+        #expect(bare.place == "Claude")
+        #expect(bare.detail == "", "the project is the title: never said twice")
+    }
+
+    /// A wait is always a card and shows its ask whole; a result is one only
+    /// when it is the first.
+    @Test func aCardIsAWaitOrTheFirstResult() {
+        let ask = "Bash: " + String(repeating: "npm run build && ", count: 40) + "npm publish"
+        let wait = TrayRowModel.make(.init(row: row(.needsYou(Block(kind: .permission, ask: ask, sinceMs: now - 60_000))), lang: .en, nowMs: now))
+        #expect(wait.isCard && wait.isUnread)
+        #expect(wait.summary == .ask(ask))
+        #expect(wait.askIsCode)
+        let question = TrayRowModel.make(.init(row: row(.needsYou(Block(kind: .question, ask: "Which one?"))), lang: .en, nowMs: now))
+        #expect(!question.askIsCode, "a question is prose")
+        let result = row(.yourTurn(sinceMs: now - 60_000))
+        #expect(TrayRowModel.make(.init(row: result, expanded: true, lang: .en, nowMs: now)).isCard)
+        let line = TrayRowModel.make(.init(row: result, lang: .en, nowMs: now))
+        #expect(!line.isCard && line.isUnread)
+        let running = TrayRowModel.make(.init(row: row(.running(stalled: false)), expanded: true, lang: .en, nowMs: now))
+        #expect(!running.isCard && !running.isUnread)
+    }
+
+    @Test func aResultSaysWhatItsTurnDid() {
+        let facts = SessionFacts(
+            lastWords: "Done.", turnStartMs: now - 13 * 60_000, turnDenied: 2,
+            turnFiles: ["/a", "/b", "/c"], background: true
         )
-        let face = TrayRowModel.make(.init(row: row, decision: decision, showBranch: true, lang: .en, nowMs: now))
-        #expect(face.lamp == .waiting)
-        #expect(face.branch == "v41")
-        #expect(face.decision?.decisionID == "d1")
-        #expect(face.decision?.tool == "Bash")
-        #expect(face.decision?.fullText == "rm -rf ./build && git push --force origin main")
-        #expect(face.decision?.dangerous == true)
+        let face = TrayRowModel.make(.init(row: row(.yourTurn(sinceMs: now - 60_000)), facts: facts, expanded: true, lang: .zh, nowMs: now))
+        #expect(face.summary == .words("Done."))
+        #expect(face.facts == "用时 12分钟 · 改了 3 个文件 · 被拦下 2 次 · 还有后台任务")
+        let quiet = TrayRowModel.make(.init(row: row(.yourTurn(sinceMs: now - 60_000)), expanded: true, lang: .zh, nowMs: now))
+        #expect(quiet.facts == nil, "nothing known, nothing said")
+        let failed = TrayRowModel.make(.init(
+            row: row(.yourTurn(sinceMs: now - 60_000, failed: true)), facts: SessionFacts(lastError: "overloaded"), lang: .en, nowMs: now
+        ))
+        #expect(failed.lamp == .failed)
+        #expect(failed.summary == .error("Turn failed: overloaded"))
+    }
+
+    @Test func aRunningRowShowsItsPlan() {
+        let facts = SessionFacts(turnStartMs: now - 60_000, plan: SessionBook.PlanProgress(done: 3, total: 7, now: "Write tests", ms: now - 1_000))
+        let face = TrayRowModel.make(.init(row: row(.running(stalled: false)), facts: facts, lang: .zh, nowMs: now))
+        #expect(face.summary == .words("第 4 项，共 7 项 · Write tests"))
+        #expect(face.progress == TrayRowModel.Progress(done: 3, total: 7))
+    }
+
+    @Test func theHeaderSaysWhatMattersFirst() {
+        func header(_ rows: [AgentRow], _ lang: ResolvedLanguage = .en) -> [String] {
+            let model = TrayHeaderModel.make(counts: TrayState.Counts(rows: rows), lang: lang)
+            return [model.title, model.detail]
+        }
+        let wait = row(.needsYou(Block(kind: .question)), key: "claude|w")
+        let result = row(.yourTurn(sinceMs: now), key: "claude|r")
+        let running = row(.running(stalled: false), key: "codex|b")
+        #expect(header([wait, result, running]) == ["1 needs you", "1 new result · 1 running"])
+        #expect(header([result, result, running], .zh) == ["2 个新结果", "1 个在跑"])
+        #expect(header([running]) == ["No new results", "1 running"])
+        #expect(header([row(.recent(.atPrompt))]) == ["No new results", ""])
+        #expect(header([]) == ["Pulse", ""])
+    }
+
+    /// The quiet rows fold; a row that mattered since the tray opened stays
+    /// where it was, and one that woke up joins the list.
+    @Test func theQuietRowsFoldAndNothingMovesUnderThePointer() {
+        let a = row(.yourTurn(sinceMs: now), key: "claude|a")
+        let b = row(.running(stalled: false), key: "claude|b")
+        let c = row(.recent(.atPrompt), key: "claude|c")
+        let frozen: [SessionKey] = ["claude|a", "claude|b", "claude|c"]
+        let kept: Set<SessionKey> = ["claude|a", "claude|b"]
+        let open = TrayOrder.split([a, b, c], kept: kept, frozen: frozen)
+        #expect(open.shown.map(\.key) == ["claude|a", "claude|b"])
+        #expect(open.quiet.map(\.key) == ["claude|c"])
+        var seen = a
+        seen.status = .recent(.atPrompt)
+        var woke = c
+        woke.status = .running(stalled: false)
+        let later = TrayOrder.split([b, woke, seen], kept: kept, frozen: frozen)
+        #expect(later.shown.map(\.key) == frozen)
+        #expect(later.quiet.isEmpty)
     }
 
     @Test func multiBranchProjectsOnlyDisambiguateWhenMultipleBranchesExist() {

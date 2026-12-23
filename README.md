@@ -1,20 +1,23 @@
 # Pulse
 
-macOS 菜单栏编码 Agent 状态灯与原地审批中心：**一眼知道谁在跑、谁在等你；安全短命令原地一键放行或拒绝，长命令与高危操作完整可见。**
+macOS 菜单栏里的编码 Agent 结果灯：**谁做完了、谁出错了、谁在等你，一眼就知道；点一下回到那个终端。**
 
-**版本：`43.0.1`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v43.0.1) · macOS 26+（Apple Silicon + Intel 通用）
+**版本：`44.0.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v44.0.0) · macOS 26+（Apple Silicon + Intel 通用）
 
-开着 Claude Code 或 OpenCode 写代码，切去开会或读文档，回来发现它早停在一个权限确认上。Pulse 把这件事收进菜单栏的一枚状态灯和一个 408pt 极简弹出框：
+现在的编码 Agent 大多自己跑到底，不再每一步都问你。难的变成了：几个任务同时在跑，哪个已经有结果、哪个半路出错、
+哪个其实停在那儿等你。Pulse 把这件事收进菜单栏的一枚灯和一个 408pt 的弹出框：
 
 | 灯 | 含义 |
 | --- | --- |
-| 🔴 实心红 | **需要你** —— 阻塞在授权或提问上。Claude Code / OpenCode 可在托盘内看清完整原文并直接点「允许（`↩`）」或「拒绝（`⌫`）」，随时点「终端（`⌘↩`）」切回宿主；其余 Agent 一键直达对应终端或编辑器窗口 |
+| 🔴 实心红 | **需要你** —— 停在授权或提问上。托盘里看清原话，一键回到它的终端回答 |
+| 🔵 实心蓝 | **有结果** —— 做完了（白勾）或出错了（白叹号），你还没看过 |
 | 🟢 绿环 | 运行中 |
 | 🟠 橙环 | 没动静 —— 会报告工具开始的 Agent（Pi、OpenCode）没有工具在跑，却久无新事件 |
-| ⚪️ 灰 | 好了（灰环小勾）、最近、空闲（空心灰环），或已发现但还没收到事件（虚线圈） |
+| ⚪️ 灰 | 最近、空闲（空心灰环），或已发现但还没收到事件（虚线圈） |
 
-- **原地审批，零盲批、零卡死**：通过本机 `0600` 权限的 Unix Domain Socket（`pulse.sock`）与 `pulse-hook` 通信，无任何网络请求。高危命令强制标红警示；`↩` 与横幅上的「允许」只用于一条完整可见的普通命令（没有 `;`、`|`、`&&`、`$( )`、重定向、引号，也不是 `sh -c`、`env`、`python -c` 这类会再去跑别的东西的命令），横幅还要求单行且 ≤ 96 字符；其余请求看过之后在托盘里点「允许」。每次答复都认准对应的请求。当你正在终端前台、未点按钮、超时或退出 Pulse 时，自动静默回退到 Agent 原生终端提示。
-- **极简到底**：单一平铺托盘 + 4 项核心设置（开机启动、全局快捷键 **⌃⌥⌘P**、通知与勿扰静音、Agent 连接与诊断）。没有详情二级页、没有悬浮窗、没有搜索/分组开关、没有自动审批规则引擎，也不显示 token、费用或模型。
+- **先看结果**：每个结果写明任务、它最后说的话、用时、改了几个文件、被拦下几次。长任务做完或出错时有一条安静的通知，一起到的合成一条；短任务不打扰。
+- **看得出进度**：Agent 自己列了计划时，运行中的行写「第 4 项，共 7 项」和一条细进度线。没有就不编。
+- **只观察**：Pulse 不替你批准或拒绝任何请求，没有规则引擎，不显示 token、费用或模型，不连任何网络。
 - **直达终端与状态输出**：支持 tmux、Zellij、WezTerm、kitty、iTerm2、Terminal、Ghostty 1.4+、Warp 直达窗格以及 VS Code / Cursor 等编辑器窗口；多 Git worktree 并行时自动显示分支名；`pulse-hook --status [--json | --tmux]` 供状态栏与脚本只读嵌入。
 
 完整行为见 [`EXPERIENCE.md`](EXPERIENCE.md)。
@@ -53,35 +56,35 @@ macOS 拦下而丢失。把 Pulse 换到别的位置时，打开一次新位置�
 
 ## 支持的 Agent
 
-只支持九个。全部通过厂商官方文档的 hook / 插件 / 扩展接入，卸载时逐字节还原；仅 Claude Code 与 OpenCode 支持你亲自点击触发的原地 Allow/Deny，其余七个保持纯观察模式，绝不内置自动审批规则。
+只支持九个。全部通过厂商官方文档的 hook / 插件 / 扩展接入，卸载时逐字节还原。九个都只观察，回答永远在 Agent 自己的界面里。
 
-| Agent | 上一步 | 最后一句话 | 原地审批 | 会不会报告「需要你」 |
-| --- | --- | --- | --- | --- |
-| Claude Code | `PostToolUse` | 有 | 支持（`PermissionRequest` 同步 hook，超时回退终端） | 会（PermissionRequest、权限 / 提问通知） |
-| OpenCode（1.x 与 2.x） | 插件工具完成事件 | — | 支持（1.x `client.permission.reply` / 2.x `ctx.permission.reply`） | 会（1.x `permission.asked` / `question.asked`，2.x `permission.asked` / `form.created`） |
-| Copilot CLI | `postToolUse` | — | 跳转终端 | 会（`permission_prompt` / `elicitation_dialog`） |
-| Pi | `tool_execution_end` | 有 | 跳转终端 | 会（扩展：`ui_prompt_start`） |
-| Qwen Code | `PostToolUse` / `PostToolUseFailure` | 有 | 跳转终端 | 会（`PermissionRequest`、`permission_prompt` 通知） |
-| Droid（Factory） | `PostToolUse` | 有 | 跳转终端 | 会（`permission_prompt` / `elicitation_dialog` 通知） |
-| Codex | `PostToolUse` | 有 | — | **不会** —— 它的 PermissionRequest 在自动审查之前触发，装了就是假等待 |
-| Cursor（编辑器与 `cursor-agent`） | `afterShellExecution` / `afterFileEdit` / `afterMCPExecution` | 有 | — | **不会** —— 没有不拦截的等待事件 |
-| Antigravity（App、`agy` CLI 与 IDE） | `PostToolUse` | — | — | **不会** —— 它没有通知、权限或等待事件 |
+| Agent | 上一步 | 最后一句话 | 会不会报告「需要你」 |
+| --- | --- | --- | --- |
+| Claude Code | `PostToolUse` | 有 | 会（PermissionRequest、权限 / 提问通知） |
+| OpenCode（1.x 与 2.x） | 插件工具完成事件 | — | 会（1.x `permission.asked` / `question.asked`，2.x `permission.asked` / `form.created`） |
+| Copilot CLI | `postToolUse` | — | 会（`permission_prompt` / `elicitation_dialog`） |
+| Pi | `tool_execution_end` | 有 | 会（扩展：`ui_prompt_start`） |
+| Qwen Code | `PostToolUse` / `PostToolUseFailure` | 有 | 会（`PermissionRequest`、`permission_prompt` 通知） |
+| Droid（Factory） | `PostToolUse` | 有 | 会（`permission_prompt` / `elicitation_dialog` 通知） |
+| Codex | `PostToolUse` | 有 | **不会** —— 它的 PermissionRequest 在自动审查之前触发，装了就是假等待 |
+| Cursor（编辑器与 `cursor-agent`） | `afterShellExecution` / `afterFileEdit` / `afterMCPExecution` | 有 | **不会** —— 没有不拦截的等待事件 |
+| Antigravity（App、`agy` CLI 与 IDE） | `PostToolUse` | — | **不会** —— 它没有通知、权限或等待事件 |
 
-不会报告等待的三个只显示「运行中」与「好了」，Pulse 在设置 → Hooks 和诊断报告里如实这样写（「这个 Agent 不报告等待」），不伪造红灯。每个事件装在哪、变成什么、出处在哪，
+不会报告等待的三个只显示「运行中」与「做完了」「出错了」，Pulse 在设置 → Agent → 诊断和报告里如实这样写（「这个 Agent 不报告等待」），不伪造红灯。每个事件装在哪、变成什么、出处在哪，
 见 [`docs/vendor-formats.md`](docs/vendor-formats.md)。
 
 Pi 的扩展装在 `~/.pi/agent/extensions/`。如果你用 `PI_CODING_AGENT_DIR` 或 `--agent-dir` 让 Pi 读别的文件夹，Pulse 看不到这个
-环境变量（菜单栏 App 读不到 shell 的环境），装的扩展不会被加载；`~/.pi/agent` 不存在时设置 → Hooks 会写明这一点。
+环境变量（菜单栏 App 读不到 shell 的环境），装的扩展不会被加载；`~/.pi/agent` 不存在时设置 → Agent 会写明这一点。
 Pi 的 `/login` 登录等待与恢复会话时「工作目录不存在」的确认不经过扩展事件，Pulse 看不到。
 
 OpenCode 的插件只有一个文件 `~/.config/opencode/plugins/pulse.js`，1.x（`opencode-ai`）和 2.x（`@opencode/cli`）
 都会加载它；它只读事件总线，从不挂能改工具、消息或权限的钩子。用 `OPENCODE_CONFIG_DIR` 或 `XDG_CONFIG_HOME` 让
-OpenCode 读别的文件夹时，Pulse 同样看不到；`~/.config/opencode` 不存在而 OpenCode 在运行时，设置 → Hooks 会写明。
+OpenCode 读别的文件夹时，Pulse 同样看不到；`~/.config/opencode` 不存在而 OpenCode 在运行时，设置 → Agent 会写明。
 
 Copilot CLI 的 hook 装在 `~/.copilot/hooks/pulse.json`，直接运行启动器（`exec` + `args`，不经过 shell）。
 设了 `COPILOT_HOME` 时 Copilot 改读 `$COPILOT_HOME/hooks/`，Pulse 看不到。打开了会话沙箱时，用户级 hook 在沙箱里
 运行：要在 `~/.copilot/settings.json` 的 `sandbox.userPolicy` 里放行 `~/Library/Application Support/Pulse`，
-否则 hook 写不进事件日志 —— 设置 → Hooks 会显示「已安装——还没有听到事件」。它的 `agentStop` 与 `postToolUse`
+否则 hook 写不进事件日志 —— 设置 → Agent 会显示「已安装——还没有听到事件」。它的 `agentStop` 与 `postToolUse`
 是同步 hook、本可以返回决定：Pulse 的 hook 只追加一行、什么也不输出，所以从不做决定（一个经过确认的例外）。
 
 Antigravity 的 App、`agy` CLI 与 IDE 共用一个全局 `~/.gemini/config/hooks.json`，按 hook 名字分条：Pulse 只写其中名为
@@ -91,13 +94,13 @@ Gemini CLI，也不读写它的设置。Antigravity 的 hook 全是同步的、�
 并以 0 退出，所以从不做决定（同样是经过确认的例外）；能拦工具的 `PreToolUse` 与 `PostInvocation` 不装。
 
 Qwen Code 的 hook 写进 `~/.qwen/settings.json` 的 `hooks`，和 Claude 一样每条都在后台运行（`async`），所以它的
-`PermissionRequest` 只用来听、从不替你回答 —— 回答永远在 Qwen 自己的对话框里。`disableAllHooks` 打开时设置 → Hooks 会写明。
+`PermissionRequest` 只用来听、从不替你回答 —— 回答永远在 Qwen 自己的对话框里。`disableAllHooks` 打开时设置 → Agent 会写明。
 
 Droid 的 hook 写进 `~/.factory/settings.json` 的 `hooks`。Droid 没有后台 hook，全部同步、本可以返回决定：启动器把输出丢进
 `/dev/null` 并以 0 退出，所以从不做决定（第三个经过确认的例外）；能拦工具的 `PreToolUse` 与 `PreCompact` 不装。注意：
 `~/.factory/hooks.json`（Droid 的 `/hooks` 菜单保存到这里）里定义的事件会**替换** `settings.json` 里同名的事件 ——
-那时 Pulse 的那一条不会运行，设置 → Hooks 会显示「已安装——还没有听到事件」。Task 子 Agent 在 Droid 里是一个独立会话，
-在 Pulse 里也是单独的一行，永远不会改动你那一行的状态。
+那时 Pulse 的那一条不会运行，设置 → Agent 会显示「已安装——还没有听到事件」。Task 子 Agent 在 Droid 里是一个独立会话，
+在 Pulse 里并入调用它的那个对话，不另起一行。
 
 ## 隐私
 
@@ -111,7 +114,7 @@ Droid 的 hook 写进 `~/.factory/settings.json` 的 `hooks`。Droid 没有后�
 
 ## 卸载
 
-1. 设置 → Hooks →「**全部移除**」：逐字节还原每个 Agent 的配置。
+1. 设置 → Agent → 诊断 →「**全部断开**」：逐字节还原每个 Agent 的配置。
 2. 右键菜单栏图标 →「退出 Pulse」，把 Pulse.app 拖进废纸篓。
 3. 删除 Pulse 的文件夹（事件日志、设置、hook 启动器与安装记录）：
 

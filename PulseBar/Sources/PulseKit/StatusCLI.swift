@@ -145,7 +145,8 @@ package enum StatusCLI {
         if c.blocked > 0 { parts.append("waiting=\(c.blocked)") }
         if c.running > 0 { parts.append("running=\(c.running)") }
         if c.stalled > 0 { parts.append("stalled=\(c.stalled)") }
-        if c.yourTurn > 0 { parts.append("done=\(c.yourTurn)") }
+        if c.yourTurn > c.failed { parts.append("done=\(c.yourTurn - c.failed)") }
+        if c.failed > 0 { parts.append("failed=\(c.failed)") }
         if c.recent > 0 { parts.append("recent=\(c.recent)") }
         let header = parts.isEmpty ? "idle" : parts.joined(separator: " ")
         let waiting = state.rows.filter(\.isBlocked)
@@ -167,9 +168,10 @@ package enum StatusCLI {
         let c = state.snapshot.counts
         var segments: [String] = []
         if c.blocked > 0 { segments.append("#[fg=red]● \(c.blocked)#[default]") }
+        if c.failed > 0 { segments.append("#[fg=blue]! \(c.failed)#[default]") }
+        if c.yourTurn > c.failed { segments.append("#[fg=blue]✓ \(c.yourTurn - c.failed)#[default]") }
         if c.stalled > 0 { segments.append("#[fg=yellow]◐ \(c.stalled)#[default]") }
         if c.running > 0 { segments.append("#[fg=green]○ \(c.running)#[default]") }
-        if c.yourTurn > 0 { segments.append("#[fg=colour245]✓ \(c.yourTurn)#[default]") }
         return segments.joined(separator: " ")
     }
 
@@ -196,6 +198,7 @@ package enum StatusCLI {
                 "running": c.running,
                 "stalled": c.stalled,
                 "yourTurn": c.yourTurn,
+                "failed": c.failed,
                 "processOnly": c.processOnly,
                 "recent": c.recent,
             ],
@@ -236,7 +239,7 @@ package enum StatusCLI {
         case .needsYou: return "waiting"
         case .running(stalled: true): return "stalled"
         case .running(stalled: false): return "running"
-        case .yourTurn: return "done"
+        case .yourTurn(_, let failed): return failed ? "failed" : "done"
         case .processOnly: return "process_only"
         case .recent: return "recent"
         }

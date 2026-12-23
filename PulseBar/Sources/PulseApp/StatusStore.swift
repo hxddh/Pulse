@@ -10,8 +10,9 @@ import Observation
 /// - `ScanEngine` (not observed) owns the session book, the watchers, the
 ///   process scan and the tick. It hands each projection to
 ///   `land(_:nowMs:baseline:)`.
-/// - `WaitNotifier` (not observed) owns the "needs you" banner: planning,
-///   posting, rate limiting (its in-memory `WaitLedger`) and clicks.
+/// - `WaitNotifier` (not observed) owns the banners — "needs you" and
+///   results: planning, posting, rate limiting (its in-memory `WaitLedger`
+///   and `ResultLedger`) and clicks.
 /// - `StatusStore` (this, `@Observable`) holds the snapshot and rows, the
 ///   settings and a handful of UI flags. A view is invalidated only by the
 ///   properties its body read, and Observation announces every assignment,
@@ -65,15 +66,13 @@ final class StatusStore {
     /// a click that reached nothing says so, briefly (and, once, what would
     /// make it land exactly).
     var rowActionNotices: [SessionKey: RowNotice] = [:]
-    /// Where Settings should scroll when it opens from a deep link.
+    /// The page Settings shows when it opens from a deep link.
     private(set) var settingsFocus = SettingsFocus()
     /// The global shortcut as macOS answered: registered, refused (another
     /// app holds the chord), or nil — off, or not started.
     var shortcutRegistered: Bool?
     /// Settings' "Test connection", its last answer; nil not run.
     var hookPing: HookPing.Result?
-    /// Live pending in-place decisions held over `pulse.sock`, keyed by session.
-    var pendingDecisions: [SessionKey: PendingDecision] = [:]
     /// What macOS says about Apple Events to each terminal (bundle id →
     /// state) — read when Settings opens, never on the scan path.
     var automation: [String: AutomationState] = [:]
@@ -104,7 +103,7 @@ final class StatusStore {
 
     let engine: ScanEngine
     let notifier: WaitNotifier
-    let broker: DecisionBroker
+    let socket: SocketBridge
     /// The interface's language: the system's (`ResolvedLanguage.system`),
     /// read once. A test passes one.
     let lang: ResolvedLanguage
@@ -113,10 +112,10 @@ final class StatusStore {
         self.lang = lang
         engine = ScanEngine()
         notifier = WaitNotifier()
-        broker = DecisionBroker(socketPath: socketPath)
+        socket = SocketBridge(socketPath: socketPath)
         engine.model = self
         notifier.model = self
-        broker.model = self
+        socket.model = self
     }
 
     func tr(_ key: L10n.Key) -> String { L10n.t(key, lang) }
@@ -145,23 +144,16 @@ final class StatusStore {
         notifier.start()
         GlobalShortcut.shared.onPress = { [weak self] in self?.shortcutPressed() }
         applyShortcut()
-        broker.start()
+        socket.start()
         engine.start()
         scheduleQuietEnd()
         DebugLog.write("start armed")
     }
 
     func quit() {
-        broker.stop()
+        socket.stop()
         engine.stop()
         NSApp?.terminate(nil)
-    }
-
-    /// Resolve a live pending permission decision (`.allow`, `.deny`, `.pass`).
-    /// `id` is the request the person saw: a newer one on the same row is
-    /// never answered by it.
-    func resolveDecision(for key: SessionKey, id: String?, verdict: DecisionVerdict) {
-        _ = broker.resolve(key: key, id: id, verdict: verdict)
     }
 
     /// One projection. Each observed property is assigned only when its
@@ -191,12 +183,13 @@ final class StatusStore {
         applyShortcut()
     }
 
-    /// The chord: the tray on the oldest wait, or closed when it is open.
+    /// The chord: the tray on the oldest wait, else on the newest result —
+    /// the list's first row — or closed when it is open.
     func shortcutPressed() {
         if let tray = StatusItemController.shared, tray.isTrayShown {
             tray.close()
         } else {
-            requestTrayReveal(key: rows.first(where: \.isBlocked)?.key)
+            requestTrayReveal(key: rows.first { $0.isBlocked || $0.isYourTurn }?.key)
         }
     }
 
@@ -274,8 +267,8 @@ final class StatusStore {
         settings.quietRemaining(at: Self.ms(date), lang: lang)
     }
 
-    /// Every finished turn in the tray, looked at: the same `pulse.seen` a
-    /// click on each would write.
+    /// Every result in the tray, looked at: the same `pulse.seen` a click on
+    /// each would write.
     func markAllSeen() {
         for row in rows where row.isYourTurn { markTurnSeen(row) }
     }
@@ -427,8 +420,8 @@ final class StatusStore {
         }
     }
 
-    /// Open Settings, optionally scrolled to a section — the hook connections
-    /// (how an agent gets a Waiting signal) or notifications.
+    /// Open Settings, optionally on a page — the agents' connections or
+    /// notifications.
     func openSettings(focus target: SettingsFocus.Target? = nil) {
         var next = settingsFocus
         next.target = target
@@ -469,28 +462,30 @@ final class StatusStore {
     func trayRowModel(
         _ row: AgentRow,
         at date: Date = Date(),
-        showBranch: Bool = false
+        showBranch: Bool = false,
+        expanded: Bool = false
     ) -> TrayRowModel {
         TrayRowModel.make(TrayRowModel.Input(
             row: row,
             facts: facts(for: row.key),
-            decision: pendingDecisions[row.key],
             actionNotice: rowActionNotices[row.key],
             showBranch: showBranch,
+            expanded: expanded,
             lang: lang,
             nowMs: Self.ms(date)
         ))
     }
 
-    /// Copy the blocked row's full request text to the clipboard.
-    func copyAsk(_ row: AgentRow) {
-        let text = pendingDecisions[row.key]?.fullText
-            ?? (row.wait?.ask ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+    /// Copy what the row says — a wait's ask, a result's last words.
+    func copyWords(_ row: AgentRow) {
+        let said = facts(for: row.key)
+        let text = row.wait?.ask ?? (row.isFailedTurn && !said.lastError.isEmpty ? said.lastError : said.lastWords)
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        DebugLog.write("ask copied")
+        pasteboard.setString(words, forType: .string)
+        DebugLog.write("words copied")
     }
 
     /// The agents whose config carries Pulse's hook, as last read.
@@ -500,7 +495,7 @@ final class StatusStore {
 
     private static func ms(_ date: Date) -> Int64 { Int64(date.timeIntervalSince1970 * 1000) }
 
-    /// The tray header — the why, in counts.
+    /// The tray header: what matters most, in words.
     var trayHeaderModel: TrayHeaderModel {
         TrayHeaderModel.make(counts: snapshot.counts, lang: lang)
     }
@@ -560,9 +555,6 @@ final class StatusStore {
     /// waits while macOS shows its Automation question. The menu bar and the
     /// tray never freeze behind it.
     func focusTerminal(_ row: AgentRow) {
-        // Yield `.pass` if a synchronous hook is waiting so Claude shows its
-        // native terminal prompt right as the terminal comes forward.
-        broker.passIfPending(key: row.key)
         Task { @MainActor [weak self] in
             _ = await self?.land(row)
         }
@@ -597,7 +589,6 @@ final class StatusStore {
             route(target: row?.key, focused: false)
             return
         }
-        broker.passIfPending(key: row.key)
         Task { @MainActor [weak self] in
             guard let self else { return }
             let focused = await self.land(row)
@@ -610,25 +601,22 @@ final class StatusStore {
         case .terminal:
             return
         case .tray:
-            requestTrayReveal(key: target ?? rows.first(where: \.isBlocked)?.key)
+            requestTrayReveal(key: target ?? rows.first { $0.isBlocked || $0.isYourTurn }?.key)
         }
     }
 
-    private func markTurnSeen(_ row: AgentRow) {
+    /// The row's "that's handled": a wait is ignored, a result was looked at.
+    func dismiss(_ row: AgentRow) {
+        if row.isBlocked { dismissWaiting(row) } else { markTurnSeen(row) }
+    }
+
+    func markTurnSeen(_ row: AgentRow) {
         guard row.isYourTurn, !row.session.isEmpty else { return }
         writeDismissal(row, event: AttentionRecord.seenEvent)
     }
 
-    /// The person answered the wait in Pulse and the agent got it: the
-    /// block is over now, not when the tool it allowed finishes.
-    func markAnswered(_ key: SessionKey) {
-        guard let row = rows.first(where: { $0.key == key }), row.isBlocked else { return }
-        writeDismissal(row, event: AttentionRecord.answeredEvent)
-    }
-
     func dismissWaiting(_ row: AgentRow) {
         guard row.isBlocked else { return }
-        broker.passIfPending(key: row.key)
         notifier.dismissed(row.key)
         writeDismissal(row, event: AttentionRecord.dismissEvent)
     }

@@ -45,21 +45,17 @@ enum PulseTheme {
         static var selected: HierarchicalShapeStyle { .quaternary }
         /// Machine text's well inside a card: a step deeper than the card.
         static var code: HierarchicalShapeStyle { .quaternary }
-        /// A waiting card's red wash, and the selected one's.
-        static let waitTint: Double = 0.07
-        static let waitTintSelected: Double = 0.13
     }
 
     // MARK: Type — the system's text styles, at the system's sizes
 
     enum Font {
-        /// The header's counts.
+        /// The header's sentence.
         static let heading: SwiftUI.Font = .headline
-        /// The line a glance lands on: a waiting card's project.
-        static let hero: SwiftUI.Font = .body.weight(.semibold)
-        /// Sentences and facts: a row, like a menu item.
+        /// The title of something nobody has looked at.
+        static let unread: SwiftUI.Font = .body.weight(.semibold)
+        /// Sentences and titles: a row, like a menu item.
         static let body: SwiftUI.Font = .body
-        static let bodyEmphasis: SwiftUI.Font = .body.weight(.medium)
         /// Times, sources, footnotes.
         static let caption: SwiftUI.Font = .subheadline
         /// Machine text: commands, paths, an agent's error in its own words.
@@ -85,7 +81,7 @@ enum PulseTheme {
 // MARK: - The lamp's colours and its menu-bar image
 
 extension Lamp {
-    /// The state colour: red, green, orange — a grey lamp is `.secondary`.
+    /// The state colour: red, blue, orange, green — a grey lamp is `.secondary`.
     var color: Color { isGrey ? Color.secondary : Color(nsColor: nsColor) }
 
     var nsColor: NSColor {
@@ -93,7 +89,8 @@ extension Lamp {
         case .waiting: return .systemRed
         case .running: return .systemGreen
         case .stalled: return .systemOrange
-        case .done, .idle, .processOnly: return .systemGray
+        case .done, .failed: return .systemBlue
+        case .idle, .processOnly: return .systemGray
         }
     }
 
@@ -145,17 +142,25 @@ extension Lamp {
             outline.stroke()
             color.setFill()
             NSBezierPath(ovalIn: NSRect(x: 6 * scale, y: 6 * scale, width: 4 * scale, height: 4 * scale)).fill()
-        case .done:
-            color.setStroke()
-            outline.stroke()
-            let check = NSBezierPath()
-            check.lineWidth = max(1.0, 1.45 * scale)
-            check.lineCapStyle = .round
-            check.lineJoinStyle = .round
-            check.move(to: NSPoint(x: 5.5 * scale, y: 8.1 * scale))
-            check.line(to: NSPoint(x: 7.3 * scale, y: 6.2 * scale))
-            check.line(to: NSPoint(x: 10.6 * scale, y: 9.8 * scale))
-            check.stroke()
+        case .done, .failed:
+            color.setFill()
+            NSBezierPath(ovalIn: circle).fill()
+            let mark = NSBezierPath()
+            mark.lineWidth = max(1.0, 1.6 * scale)
+            mark.lineCapStyle = .round
+            mark.lineJoinStyle = .round
+            if self == .done {
+                mark.move(to: NSPoint(x: 5.6 * scale, y: 7.9 * scale))
+                mark.line(to: NSPoint(x: 7.4 * scale, y: 6.1 * scale))
+                mark.line(to: NSPoint(x: 10.5 * scale, y: 9.7 * scale))
+            } else {
+                mark.move(to: NSPoint(x: 8 * scale, y: 10.7 * scale))
+                mark.line(to: NSPoint(x: 8 * scale, y: 7.6 * scale))
+                mark.move(to: NSPoint(x: 8 * scale, y: 5.4 * scale))
+                mark.line(to: NSPoint(x: 8 * scale, y: 5.4 * scale))
+            }
+            NSColor.white.setStroke()
+            mark.stroke()
         case .idle:
             color.setStroke()
             outline.stroke()

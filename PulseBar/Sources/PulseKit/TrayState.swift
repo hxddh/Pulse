@@ -36,6 +36,9 @@ import Foundation
 package struct TrayState: Equatable {
     package static let idleBoundMs: Int64 = 30 * 60 * 1000
     package static let recentWindowMs: Int64 = 15 * 60 * 1000
+    /// A result stays until it is looked at, continued or its session ends —
+    /// or, when none of that is heard, for this long: the book's own bound.
+    package static let resultBoundMs: Int64 = SessionBook.retentionMs
     /// A working session with no event for this long is recent, whatever
     /// its process: past the stall, Pulse has no word from it at all.
     package static let silentBoundMs: Int64 = 2 * 60 * 60 * 1000
@@ -214,7 +217,7 @@ package struct TrayState: Equatable {
         case .silent: return session.lastEventMs + silentBoundMs
         case .quiet: return session.lastEventMs + idleBoundMs
         case .atPrompt:
-            if case .yourTurn(let since) = session.state { return since + idleBoundMs }
+            if case .yourTurn(let since) = session.state { return since + resultBoundMs }
             return session.lastEventMs
         case .ended, .dismissedWait: return session.lastEventMs
         }
@@ -279,8 +282,8 @@ package struct TrayState: Equatable {
                 && AgentRow.stalled(lastActivityMs: session.lastEventMs, nowMs: nowMs, threshold: stalledSeconds)
             return .running(stalled: stalled)
         case .yourTurn(let since):
-            if nowMs - since > idleBoundMs { return .recent(.atPrompt) }
-            return .yourTurn(sinceMs: since)
+            if nowMs - since > resultBoundMs { return .recent(.atPrompt) }
+            return .yourTurn(sinceMs: since, failed: session.failedTurn)
         case .idle:
             return .recent(.atPrompt)
         case .ended(let at):
@@ -300,8 +303,8 @@ package struct TrayState: Equatable {
         activityMs: [SessionKey: Int64] = [:]
     ) -> TrayState {
         var state = TrayState()
-        // Waiting → active → stalled → recent; within Waiting the oldest
-        // first (unknown last); a real title, a live process and agent
+        // Waiting → results → stalled → running → quiet; within Waiting the
+        // oldest first (unknown last), within results the newest; a real title, a live process and agent
         // priority break ties; the key makes the order total, so the same
         // world always lists the same way.
         let all = input.sorted { a, b in
@@ -313,6 +316,7 @@ package struct TrayState: Equatable {
                 return wa < wb
             }
             if a.rank != b.rank { return a.rank < b.rank }
+            if let ra = a.turnSinceMs, let rb = b.turnSinceMs, ra != rb { return ra > rb }
             let ta = a.usefulTask != nil, tb = b.usefulTask != nil
             if ta != tb { return ta }
             if a.liveProcess != b.liveProcess { return a.liveProcess }
@@ -369,9 +373,12 @@ package struct TrayState: Equatable {
 
         var snap = PulseSnapshot(counts: counts, projected: true)
 
-        // Menu bar title: pure lamp when calm; compact "2 · 4m" only when blocked.
+        // Menu bar title: "2 · 4m" when something is blocked, the number of
+        // results when there are several; otherwise the lamp says it all.
         if counts.blocked > 0 {
             snap.title = blockedTitle(all: all, count: counts.blocked, nowMs: context.nowMs, lang: lang)
+        } else if counts.yourTurn > 1 {
+            snap.title = "\(counts.yourTurn)"
         }
 
         // The lamp, and one sentence for the tooltip: the rule that set it
@@ -403,32 +410,34 @@ package struct TrayState: Equatable {
     /// The rule that set the menu-bar lamp. The sentence names the rule;
     /// the tray names the sessions.
     package enum LampRule: String, Equatable, Sendable {
-        case blocked, stalled, running, processOnly, yourTurn, recent, idle
+        case blocked, failedTurn, yourTurn, stalled, running, processOnly, recent, idle
 
-        /// The state in a word, as VoiceOver says a grey lamp — your
-        /// turn, process only, idle — and a coloured one.
+        /// The state in a word, as VoiceOver says a grey lamp — process
+        /// only, idle — and a coloured one.
         package var accessibilityKey: L10n.Key {
             switch self {
             case .blocked: return .needsYou
             case .stalled: return .stalled
             case .running: return .running
             case .yourTurn: return .yourTurn
+            case .failedTurn: return .failedTurn
             case .processOnly: return .processOnly
             case .recent, .idle: return .a11yIdle
             }
         }
     }
 
-    /// Red when anything is blocked; orange only for a stalled session;
-    /// green for a running one; grey otherwise — and a grey lamp says the
-    /// most useful thing that is true: a finished turn (grey even while its
-    /// process lives), then a live process Pulse can only see from outside
+    /// Red when anything is blocked; blue when a result has not been looked
+    /// at (a failed one first); orange only for a stalled session; green for
+    /// a running one; grey otherwise — and a grey lamp says the most useful
+    /// thing that is true: a live process Pulse can only see from outside
     /// (never orange, never green), then recent sessions.
     package static func lampRule(counts: Counts) -> LampRule {
         if counts.blocked > 0 { return .blocked }
+        if counts.failed > 0 { return .failedTurn }
+        if counts.yourTurn > 0 { return .yourTurn }
         if counts.stalled > 0 { return .stalled }
         if counts.running > 0 { return .running }
-        if counts.yourTurn > 0 { return .yourTurn }
         if counts.processOnly > 0 { return .processOnly }
         if counts.recent > 0 { return .recent }
         return .idle
@@ -444,6 +453,7 @@ package struct TrayState: Equatable {
         case .running: return t(.lampRuleRunning)
         case .processOnly: return t(.lampRuleProcessOnly)
         case .yourTurn: return t(.lampRuleTurn)
+        case .failedTurn: return t(.lampRuleFailed)
         case .recent: return t(.lampRuleRecent)
         case .idle: return t(.lampRuleIdle)
         }
@@ -456,7 +466,9 @@ package struct TrayState: Equatable {
         package var blocked = 0
         package var running = 0
         package var stalled = 0
+        /// Results nobody has looked at, the failed ones among them.
         package var yourTurn = 0
+        package var failed = 0
         package var processOnly = 0
         package var recent = 0
 
@@ -465,7 +477,9 @@ package struct TrayState: Equatable {
                 switch row.status {
                 case .needsYou: blocked += 1
                 case .running(let isStalled): if isStalled { stalled += 1 } else { running += 1 }
-                case .yourTurn: yourTurn += 1
+                case .yourTurn(_, let isFailed):
+                    yourTurn += 1
+                    if isFailed { failed += 1 }
                 case .processOnly: processOnly += 1
                 case .recent: recent += 1
                 }

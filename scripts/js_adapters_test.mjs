@@ -35,18 +35,11 @@ const DRAIN_MS = 8000
 const SETTLE_MS = 400
 
 // The launcher: one JSON line per call, the argv after the program.
-// When invoked with `--decide`, if PULSE_TEST_DECIDE_VERDICT is set it prints
-// `{"decision":"<verdict>"}` so OpenCode's in-place reply path is exercised too.
 fs.writeFileSync(
   STUB,
   `#!${process.execPath}\n` +
     `const argv = process.argv.slice(2);\n` +
-    `if (argv[0] === "--decide") {\n` +
-    `  const v = process.env.PULSE_TEST_DECIDE_VERDICT;\n` +
-    `  if (v) process.stdout.write(JSON.stringify({ decision: v }) + "\\n");\n` +
-    `} else {\n` +
-    `  require("node:fs").appendFileSync(${JSON.stringify(CALLS)}, JSON.stringify(argv) + "\\n");\n` +
-    `}\n`,
+    `require("node:fs").appendFileSync(${JSON.stringify(CALLS)}, JSON.stringify(argv) + "\\n");\n`,
 )
 fs.chmodSync(STUB, 0o755)
 
@@ -396,15 +389,6 @@ scenario("opencode 1.x · parallel asks keep the lamp until the last answer", as
   ]
 })
 
-scenario("opencode 1.x · a cut request says so, so it is never quickly allowed", async () => {
-  await legacyRun([
-    ["permission.asked", { id: "per_t", sessionID: S1, permission: "bash", patterns: ["a", "b", "c", "d", "rm -rf ~"] }],
-  ])
-  return [
-    oc("permission.asked", S1, { permission: "bash", patterns: ["a", "b", "c", "d"], title: "", tool_name: "bash", truncated: true }),
-  ]
-})
-
 scenario("opencode 1.x · a subagent's asks go under the root, its steps are its own, the rest is dropped", async () => {
   await legacyRun([
     ["session.created", { info: { id: S1, directory: "/w", title: "Port" } }],
@@ -589,70 +573,17 @@ scenario("opencode 2.x · an archived session ends once, a child's says nothing"
   ]
 })
 
-scenario("opencode 1.x · in-place allow verdict calls client.permission.reply(once)", async () => {
-  const prev = process.env.PULSE_TEST_DECIDE_VERDICT
-  process.env.PULSE_TEST_DECIDE_VERDICT = "allow"
-  try {
-    const replies = []
-    const plugin = await load("opencode.js")
-    const hooks = await plugin.server({
-      directory: "/w",
-      client: {
-        permission: {
-          reply: async (args) => { replies.push(args) },
-        },
-      },
-    })
-    await hooks.event({
-      event: {
-        type: "permission.asked",
-        properties: { id: "req_allow_1", sessionID: S1, permission: "bash", patterns: ["swift test"] },
-      },
-    })
-    const deadline = Date.now() + 4000
-    while (replies.length === 0 && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 25))
-    }
-    assert.deepStrictEqual(replies, [{ requestID: "req_allow_1", directory: "/w", reply: "once" }])
-    return [oc("permission.asked", S1, { permission: "bash", tool_name: "bash", patterns: ["swift test"], title: "" })]
-  } finally {
-    if (prev === undefined) delete process.env.PULSE_TEST_DECIDE_VERDICT
-    else process.env.PULSE_TEST_DECIDE_VERDICT = prev
-  }
-})
-
-scenario("opencode 2.x · in-place deny verdict calls ctx.permission.reply(reject)", async () => {
-  const prev = process.env.PULSE_TEST_DECIDE_VERDICT
-  process.env.PULSE_TEST_DECIDE_VERDICT = "deny"
-  try {
-    const replies = []
-    const plugin = await load("opencode.js")
-    const stop = plugin.setup({
-      directory: "/w",
-      permission: {
-        reply: async (args) => { replies.push(args) },
-      },
-      event: {
-        subscribe: () => (async function* () {
-          yield ev("permission.asked", { id: "req_deny_2", sessionID: S2, action: "bash", resources: ["rm -rf build"] })
-          const deadline = Date.now() + 4000
-          while (replies.length === 0 && Date.now() < deadline) {
-            await new Promise((r) => setTimeout(r, 25))
-          }
-        })(),
-      },
-    })
-    const deadline = Date.now() + 4000
-    while (replies.length === 0 && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 25))
-    }
-    if (typeof stop === "function") stop()
-    assert.deepStrictEqual(replies, [{ sessionID: S2, requestID: "req_deny_2", decision: "reject" }])
-    return [oc("permission.asked", S2, { permission: "bash", tool_name: "bash", patterns: ["rm -rf build"], title: "" })]
-  } finally {
-    if (prev === undefined) delete process.env.PULSE_TEST_DECIDE_VERDICT
-    else process.env.PULSE_TEST_DECIDE_VERDICT = prev
-  }
+scenario("opencode · a permission is reported, never answered", async () => {
+  const replies = []
+  const permission = { reply: async (args) => { replies.push(args) } }
+  const plugin = await load("opencode.js")
+  const hooks = await plugin.server({ directory: "/w", client: { permission } })
+  await hooks.event({
+    event: { type: "permission.asked", properties: { id: "req_1", sessionID: S1, permission: "bash", patterns: ["swift test"] } },
+  })
+  await new Promise((r) => setTimeout(r, 300))
+  assert.deepStrictEqual(replies, [])
+  return [oc("permission.asked", S1, { permission: "bash", tool_name: "bash", patterns: ["swift test"], title: "" })]
 })
 
 // --- Run ----------------------------------------------------------------------

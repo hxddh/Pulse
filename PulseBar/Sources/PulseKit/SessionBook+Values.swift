@@ -15,7 +15,7 @@ extension SessionBook {
         /// The person ignored a wait in Pulse (`dismiss`): neither red nor
         /// faking green while the vendor's prompt may still be open.
         case dismissedWait(sinceMs: Int64)
-        /// It finished its turn and nobody has looked since — quiet.
+        /// It finished its turn and nobody has looked since: a result.
         case yourTurn(sinceMs: Int64)
         /// It ended, or its process exited.
         case ended(atMs: Int64)
@@ -28,6 +28,8 @@ extension SessionBook {
         package var front: Bool
         /// The vendor event of the held turn — the why's when it lands.
         package var event = ""
+        /// Work the turn handed off still runs: landing, it goes on working.
+        package var background = false
     }
 
     /// The state a block interrupted when no turn was live, with its clock,
@@ -46,6 +48,20 @@ extension SessionBook {
         package var ask: String
         package var sinceMs: Int64
         package var clearedMs: Int64
+    }
+
+    /// Another speaker's open block, behind the current one, and the vendor
+    /// event that raised it.
+    package struct WaitingBlock: Equatable, Sendable, Codable {
+        package var block: Block
+        package var event: String
+    }
+
+    /// One item of the agent's task list, as its own calls told it.
+    package struct TaskItem: Equatable, Sendable, Codable {
+        package var id: String
+        package var subject: String
+        package var status: LineMeta.TaskMark.Status
     }
 
     /// One tool step, as its `tool` line said it: the tool (`Bash`), its
@@ -318,6 +334,11 @@ extension SessionBook {
         /// turn was live (your turn, at its prompt): answered, it goes back
         /// there. Nil for a block raised during a turn.
         package var interrupted: Interrupted?
+        /// Other speakers' blocks still open behind the current one, oldest
+        /// first.
+        package var waiting: [WaitingBlock] = []
+        /// The agent's task list, where it is told one item at a time.
+        package var tasks: [TaskItem] = []
         /// The block the last dismissal in Pulse cleared: the same block
         /// said again right after (Claude's `Notification` about six seconds
         /// after its `PermissionRequest`) with no work since is not raised
@@ -327,7 +348,6 @@ extension SessionBook {
         /// What it said lately — its last words, step, clocks, events and
         /// timeline (`SessionFacts`).
         package var facts = SessionFacts()
-        /// The lines its facts and its open block came from.
 
         package subscript<T>(dynamicMember path: WritableKeyPath<SessionFacts, T>) -> T {
             get { facts[keyPath: path] }

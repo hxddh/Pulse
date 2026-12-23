@@ -1,20 +1,16 @@
 import Foundation
 
-/// Settings as a value: one page, three short groups, a footer.
+/// Settings as a value: three pages, as the system's own settings windows.
 ///
-/// General (open at login) · Notifications (whether macOS allows banners) ·
-/// Hooks — the diagnostics: Install all / Remove all, one line per agent on
-/// this Mac (its `Connection`: installed, needing an update or failed;
-/// whether it can report a wait; the vendor event heard last and when; why a whole install may not run; the last event not
-/// used and why), the agents that are not here collapsed into one line,
-/// and "Copy report". The
-/// version, the kind of build and "Releases…" are the footer. The language
-/// is the system's. `SettingsFace` renders this and sends `Action`s; the
-/// store builds it from `settings` and a few flags — never from a scan.
-/// Pure.
+/// General (open at login, the shortcut, notifications) · Agents (one switch
+/// per agent on this Mac, and the diagnostics folded under them) · About
+/// (the version, the kind of build, "Releases…", "Copy report"). The language
+/// is the system's. `SettingsFace` renders one page and sends `Action`s; the
+/// store builds the model from `settings` and a few flags — never from a
+/// scan. Pure.
 package struct SettingsModel: Equatable {
-    package enum Section: String, CaseIterable, Equatable {
-        case general, notifications, hooks
+    package enum Page: String, CaseIterable, Equatable {
+        case general, agents, about
     }
 
     /// Whether macOS lets Pulse post a banner.
@@ -44,6 +40,7 @@ package struct SettingsModel: Equatable {
         case testConnection
         case setShortcut(ShortcutChoice)
         case setQuiet(Int)
+        case setResultBanners(Bool)
         case resumeQuiet
         case openAutomationSettings
     }
@@ -80,8 +77,10 @@ package struct SettingsModel: Equatable {
     package var version: String
     /// Said in orange: a preview or unnotarized build, or a stale bundle.
     package var buildWarning: String?
-    /// Where a deep link asked the page to scroll.
-    package var focus: Section?
+    /// The page a deep link asked for.
+    package var focus: Page?
+    /// A banner when a long turn finishes or fails.
+    package var resultBanners = true
     /// The global shortcut's toggle.
     package var globalShortcut = true
     /// Said under it when macOS refused the chord.
@@ -109,7 +108,7 @@ package struct SettingsModel: Equatable {
         absentAgents: [AgentID] = [],
         version: String,
         buildWarning: String? = nil,
-        focus: Section? = nil
+        focus: Page? = nil
     ) {
         self.lang = lang
         self.launchAtLogin = launchAtLogin
@@ -351,7 +350,7 @@ package struct SettingsModel: Equatable {
             switch row.status {
             case .needsYou: state = "blocked"
             case .running(let stalled): state = stalled ? "stalled" : "running"
-            case .yourTurn: state = "your turn"
+            case .yourTurn(_, let failed): state = failed ? "failed, not looked at" : "done, not looked at"
             case .recent: state = "recent"
             case .processOnly: state = "process only"
             }
@@ -422,24 +421,35 @@ package struct SettingsModel: Equatable {
         }
     }
 
-    /// The page, top to bottom.
-    package static let sections: [Section] = [.general, .notifications, .hooks]
-
-    /// A deep link's target, as the section it scrolls to.
-    package static func section(for target: SettingsFocus.Target) -> Section {
+    /// A deep link's target, as the page it opens.
+    package static func page(for target: SettingsFocus.Target) -> Page {
         switch target {
-        case .waitingSignals: return .hooks
-        case .notifications: return .notifications
+        case .waitingSignals: return .agents
+        case .notifications: return .general
         }
     }
 
-    package static func title(_ section: Section, lang: ResolvedLanguage) -> String {
-        func t(_ key: L10n.Key) -> String { L10n.t(key, lang) }
-        switch section {
-        case .general: return t(.general)
-        case .notifications: return t(.notificationsSection)
-        case .hooks: return t(.settingsHooksSection)
+    package static func title(_ page: Page, lang: ResolvedLanguage) -> String {
+        switch page {
+        case .general: return L10n.t(.general, lang)
+        case .agents: return L10n.t(.agentsPage, lang)
+        case .about: return L10n.t(.aboutPage, lang)
         }
+    }
+
+    /// An SF Symbol for the page's toolbar button.
+    package static func symbol(_ page: Page) -> String {
+        switch page {
+        case .general: return "gearshape"
+        case .agents: return "powerplug"
+        case .about: return "info.circle"
+        }
+    }
+
+    /// An agent on this Mac without a whole install: "Connect all" has
+    /// something to do.
+    package var canConnectMore: Bool {
+        hookAgents.contains { !$0.installed || $0.connection.install.needsUpdate }
     }
 
     /// The login toggle and its line, from what was asked and what macOS
@@ -489,8 +499,8 @@ package enum LoginItemState: String, Equatable, Sendable {
     }
 }
 
-/// Where Settings scrolls when a deep link opens it. The token moves on
-/// every deep link, so a second link to the same place still scrolls there.
+/// Which page Settings opens on from a deep link. The token moves on every
+/// deep link, so a second link to the same page still goes there.
 package struct SettingsFocus: Equatable {
     package enum Target: Equatable {
         /// The hooks: how an agent gets a "needs you" signal.

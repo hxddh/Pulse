@@ -1,7 +1,7 @@
 import Foundation
 
 /// The lamp: one state, drawn the same way in the menu bar, beside a row,
-/// on the detail page, in the header's counts and on a notice. The shape
+/// and on a notice. The shape
 /// says what the session needs, the colour how it is going — so the state
 /// reads without colour too.
 ///
@@ -10,16 +10,18 @@ import Foundation
 /// | `waiting`     | filled               | red    |
 /// | `running`     | ring (circle + dot)  | green  |
 /// | `stalled`     | ring + a corner notch| orange |
-/// | `done`        | ring + check         | grey   |
+/// | `done`        | filled + check       | blue   |
+/// | `failed`      | filled + exclamation | blue   |
 /// | `idle`        | hollow               | grey   |
 /// | `processOnly` | dotted               | grey   |
 ///
-/// Orange is **only** a stall (an error is a detail-page fact); a process
-/// with no session is grey dotted — never orange, never green. The colours
+/// Blue is a result nobody has looked at yet, `failed` when its turn ended
+/// on an error — never red: nothing is blocked. Orange is **only** a stall;
+/// a process with no session is grey dotted — never orange, never green. The colours
 /// and the menu-bar image are `PulseTheme`'s (`Lamp.color`,
 /// `Lamp.statusBarImage`). Pure.
 package enum Lamp: String, CaseIterable, Equatable, Sendable {
-    case waiting, running, stalled, done, idle, processOnly
+    case waiting, running, stalled, done, failed, idle, processOnly
 
     /// The lamp of one row's status.
     package init(_ status: AgentRow.Status) {
@@ -27,7 +29,7 @@ package enum Lamp: String, CaseIterable, Equatable, Sendable {
         case .needsYou: self = .waiting
         case .processOnly: self = .processOnly
         case .running(let stalled): self = stalled ? .stalled : .running
-        case .yourTurn: self = .done
+        case .yourTurn(_, let failed): self = failed ? .failed : .done
         case .recent: self = .idle
         }
     }
@@ -40,12 +42,13 @@ package enum Lamp: String, CaseIterable, Equatable, Sendable {
         case .running: self = .running
         case .processOnly: self = .processOnly
         case .yourTurn: self = .done
+        case .failedTurn: self = .failed
         case .recent, .idle: self = .idle
         }
     }
 
     /// Grey: the menu bar draws it as a template, in its own colour.
-    package var isGrey: Bool { self == .done || self == .idle || self == .processOnly }
+    package var isGrey: Bool { self == .idle || self == .processOnly }
 
     /// What VoiceOver says for the state.
     package var accessibilityKey: L10n.Key {
@@ -54,6 +57,7 @@ package enum Lamp: String, CaseIterable, Equatable, Sendable {
         case .running: return .running
         case .stalled: return .stalled
         case .done: return .yourTurn
+        case .failed: return .failedTurn
         case .processOnly: return .processOnly
         case .idle: return .a11yIdle
         }
@@ -133,6 +137,13 @@ package struct SessionFacts: Equatable, Sendable, Codable {
     /// again.
     package var turnSteps = 0
     package var turnFailedSteps = 0
+    /// Calls auto mode refused this turn (`meta` `denied`).
+    package var turnDenied = 0
+    /// The distinct files this turn's edits changed, at most
+    /// `SessionBook.maxTurnFiles`.
+    package var turnFiles: [String] = []
+    /// The turn ended with work it handed off still running (`meta` `bg`).
+    package var background = false
     /// The latest turn ended on an error.
     package var failedTurn = false
     /// The person stopped the run, and nothing has moved it since.
@@ -208,8 +219,9 @@ package struct AgentRow: Identifiable, Hashable {
         /// start and end (`AgentID.silenceCanStall`) has said nothing, with
         /// no tool running, for `AgentRow.stalledSeconds`.
         case running(stalled: Bool)
-        /// It finished its turn and nobody has looked since. Never red.
-        case yourTurn(sinceMs: Int64)
+        /// A result: it finished its turn — `failed` when the turn ended on
+        /// an error — and nobody has looked since. Never red.
+        case yourTurn(sinceMs: Int64, failed: Bool = false)
         /// At its prompt with nothing owed, ended, or quiet past what Pulse
         /// can vouch for — and which.
         case recent(RecentReason)
@@ -297,11 +309,19 @@ package struct AgentRow: Identifiable, Hashable {
     package var isProcessOnly: Bool { status == .processOnly }
 
     package var turnSinceMs: Int64? {
-        if case .yourTurn(let since) = status { return since }
+        if case .yourTurn(let since, _) = status { return since }
         return nil
     }
 
     package var isYourTurn: Bool { turnSinceMs != nil }
+
+    package var isFailedTurn: Bool {
+        if case .yourTurn(_, true) = status { return true }
+        return false
+    }
+
+    /// Nothing to look at and nothing going on: the tray folds these.
+    package var isQuiet: Bool { isRecent || isProcessOnly }
 
     package var isRecent: Bool {
         if case .recent = status { return true }
@@ -317,15 +337,15 @@ package struct AgentRow: Identifiable, Hashable {
 
     package var lamp: Lamp { Lamp(status) }
 
-    /// Where the row sorts: waits, then work (a live process, a turn whose
-    /// CLI is still open), then stalls, then recent.
+    /// Where the row sorts, as the lamp ranks them: waits, results, stalls,
+    /// work, then the quiet ones.
     package var rank: Int {
         switch status {
         case .needsYou: return 0
-        case .running(let stalled): return stalled ? 2 : 1
-        case .processOnly: return 1
-        case .yourTurn: return liveProcess ? 1 : 3
-        case .recent: return 3
+        case .yourTurn: return 1
+        case .running(let stalled): return stalled ? 2 : 3
+        case .recent: return 4
+        case .processOnly: return 5
         }
     }
 

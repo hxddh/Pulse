@@ -48,7 +48,6 @@ struct ScanQuietTests {
             ("waitingBannerFailed", \StatusStore.waitingBannerFailed),
             ("shortcutRegistered", \StatusStore.shortcutRegistered),
             ("hookPing", \StatusStore.hookPing),
-            ("pendingDecisions", \StatusStore.pendingDecisions),
             ("automation", \StatusStore.automation),
         ]
     }
@@ -160,7 +159,7 @@ struct ScanQuietTests {
         #expect(step?.target == "file19.swift", "the newest step, read from the book")
         let row = store.rows.first
         let face = row.map { store.trayRowModel($0) }
-        #expect(face?.subtitle?.hasPrefix("Read · file19.swift") == true, "the row draws it")
+        #expect(face?.summary == .words("Read · file19.swift"), "the row draws it")
         store.engine.apply(records: [
             AttentionRecord(agent: .claude, kind: .permission, ms: t0 + 5_100, message: "Bash: make", session: "s-burst", cwd: "/w/app", tool: "Bash"),
         ], nowMs: t0 + 5_100)
