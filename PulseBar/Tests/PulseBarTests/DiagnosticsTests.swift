@@ -617,7 +617,7 @@ struct HooksSectionTests {
         let store = StatusStore(lang: .en)
         store.openSettings(focus: .waitingSignals)
         #expect(store.settingsFocus.target == .waitingSignals)
-        #expect(store.settingsModel.focus == .hooks)
+        #expect(store.settingsModel.focus == .agents)
     }
 }
 
