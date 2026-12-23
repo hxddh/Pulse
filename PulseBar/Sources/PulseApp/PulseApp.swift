@@ -151,7 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DistributedNotificationCenter.default().removeObserver(reopenObserver)
             self.reopenObserver = nil
         }
-        AppServices.store.broker.stop()
+        AppServices.store.socket.stop()
         // Any way out (the menu, a logout, a signal AppKit turns into a
         // terminate) writes the snapshot: the next launch replays less.
         AppServices.store.engine.stop()
