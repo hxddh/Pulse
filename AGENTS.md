@@ -35,8 +35,8 @@ switches on an agent or spells a vendor word (`catalog_check`).
   session's, is `ignored` too. Quiet mode stops banners, not the lamp.
 - **A finished turn is a result** (做完了 / 出错了): blue, never red, kept until
   somebody looked (at most a day). A silent banner only when the turn took
-  two minutes or failed (`ResultLedger`); one that background work
-  will wake again is not finished. A result says only what its events said.
+  two minutes or failed (`ResultLedger`); one that background work will
+  wake again is not finished. A result says only what its events said.
 - **A subagent is not the person.** In the reducer it is a `Speaker`: it
   never answers a block it did not raise, never revives an ended turn, and
   its prompt is never the person's.
@@ -82,9 +82,8 @@ switches on an agent or spells a vendor word (`catalog_check`).
 - **Observe-only hooks, reversibly.** Never a gating event
   (`gatingEvents`); decision-capable events are installed async. Three owner
   exceptions: Copilot's synchronous `agentStop` / `postToolUse` print
-  nothing. Second:
-  every Antigravity hook is synchronous
-  and decision-capable; the launcher discards its stdout and it exits 0, so
+  nothing. Second: every Antigravity hook is synchronous and
+  decision-capable; the launcher discards its stdout and it exits 0, so
   it never decides (its `PreToolUse` and `PostInvocation` are never
   installed). Third: Droid has no async hooks; the same launcher rule keeps
   every one silent (its `PreToolUse` and `PreCompact` are never installed). Owned plugins read the event stream only and never throw or

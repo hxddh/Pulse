@@ -787,7 +787,7 @@ struct ResultDeliveryTests {
     }
 
     @MainActor
-    private func store() -> (StatusStore, () -> [ResultBanner]) {
+    private func makeStore() -> (StatusStore, () -> [ResultBanner]) {
         let store = StatusStore(lang: .en)
         store.notifyAuthorized = true
         final class Box { var banners: [ResultBanner] = [] }
@@ -802,7 +802,7 @@ struct ResultDeliveryTests {
 
     @MainActor
     @Test func resultsShareOneBannerAndQuietHoldsIt() {
-        let (store, banners) = store()
+        let (store, banners) = makeStore()
         store.settings.quietUntilMs = now + 600_000
         store.engine.apply(records: turn(.claude, "r1") + turn(.codex, "r2"), nowMs: now)
         store.notifier.postResults(nowMs: now)
@@ -816,7 +816,7 @@ struct ResultDeliveryTests {
 
     @MainActor
     @Test func turnedOffMeansNone() {
-        let (store, banners) = store()
+        let (store, banners) = makeStore()
         store.settings.resultBanners = false
         store.engine.apply(records: turn(.claude, "r1"), nowMs: now)
         store.notifier.postResults(nowMs: now)
