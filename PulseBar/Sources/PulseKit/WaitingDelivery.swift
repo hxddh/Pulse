@@ -110,17 +110,16 @@ package struct WaitingBanner: Equatable {
 
     package static func make(
         _ row: AgentRow,
-        decision: PendingDecision? = nil,
         lang: ResolvedLanguage
     ) -> WaitingBanner {
         let project = row.project
         let title = project.isEmpty ? row.agent.displayName : "\(row.agent.displayName) · \(project)"
-        let task = row.usefulTask.map { clip($0) } ?? ""
-        if let decision, decision.canBannerAllow {
-            // Untruncated short command: show the exact text the user is approving.
-            return WaitingBanner(title: title, subtitle: task, body: decision.fullText, threadID: thread(row.key))
-        }
-        return WaitingBanner(title: title, subtitle: task, body: body(row, lang: lang), threadID: thread(row.key))
+        return WaitingBanner(
+            title: title,
+            subtitle: row.usefulTask.map { clip($0) } ?? "",
+            body: body(row, lang: lang),
+            threadID: thread(row.key)
+        )
     }
 
     /// `Asked permission · Bash: npm test` — the wait and the ask; the reason

@@ -126,6 +126,7 @@ enum ProofDriver {
                 "running": counts.running,
                 "stalled": counts.stalled,
                 "yourTurn": counts.yourTurn,
+                "failed": counts.failed,
                 "processOnly": counts.processOnly,
                 "recent": counts.recent,
             ],

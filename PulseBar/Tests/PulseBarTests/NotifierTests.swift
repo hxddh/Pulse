@@ -621,7 +621,9 @@ struct BannerIntentTests {
         #expect(click == .go, "a click on the banner itself goes")
         let closed = BannerIntent.decide(actionID: dismissID, dismissActionID: dismissID)
         #expect(closed == .nothing, "closing the banner dismisses nothing")
-        #expect(BannerIntent.goActionID != BannerIntent.ignoreActionID)
+        let seen = BannerIntent.decide(actionID: BannerIntent.seenActionID, dismissActionID: dismissID)
+        #expect(seen == .seen)
+        #expect(Set([BannerIntent.goActionID, BannerIntent.ignoreActionID, BannerIntent.seenActionID]).count == 3)
     }
 
     @Test func ignoreDismissesOnlyTheOpenWaitItNames() {
@@ -652,7 +654,7 @@ struct QuietModeCatchUpTests {
         let store = StatusStore()
         store.notifyAuthorized = true
         var posted: [SessionKey] = []
-        store.notifier.deliverWaitingBanner = { _, _, waiting, _, completion in
+        store.notifier.deliverWaitingBanner = { _, _, waiting, completion in
             posted.append(waiting.key)
             completion(true)
         }
@@ -682,5 +684,142 @@ struct QuietModeCatchUpTests {
         // Resume quiet mode -> still-open qw1 catches up automatically; resolved qw2 never fires.
         store.resumeQuiet()
         #expect(posted == [k1], "still-open wait catches up when quiet mode ends and resolved wait never ghost-notifies")
+    }
+}
+
+/// Which finished turns are worth a banner, when it goes out and when it is
+/// taken back.
+@Suite("Result banners")
+struct ResultLedgerTests {
+    let now: Int64 = 1_800_000_000_000
+    let minute: Int64 = 60_000
+
+    private func result(_ key: SessionKey, agoMs: Int64 = 1_000, failed: Bool = false) -> AgentRow {
+        var row = AgentRow(key: key, status: .yourTurn(sinceMs: now - agoMs, failed: failed))
+        row.cwd = "/Users/me/code/app"
+        return row
+    }
+
+    private func took(_ minutes: Int64, words: String = "Fixed.") -> (SessionKey) -> SessionFacts {
+        let start = now - 1_000 - minutes * minute
+        return { _ in SessionFacts(lastWords: words, turnStartMs: start) }
+    }
+
+    @Test func aLongTurnIsOwedABannerAndAShortOneIsNot() {
+        var ledger = ResultLedger()
+        _ = ledger.reconcile(rows: [result("claude|a")], nowMs: now, facts: took(1))
+        #expect(ledger.owed.isEmpty, "the person sat through a one-minute turn")
+        ledger = ResultLedger()
+        _ = ledger.reconcile(rows: [result("claude|a")], nowMs: now, facts: took(12))
+        #expect(ledger.owed == ["claude|a"])
+        ledger = ResultLedger()
+        _ = ledger.reconcile(rows: [result("claude|a")], nowMs: now, facts: { _ in SessionFacts() })
+        #expect(ledger.owed.isEmpty, "an unknown start is not a long turn")
+        _ = ledger.reconcile(rows: [result("claude|b", failed: true)], nowMs: now, facts: took(0))
+        #expect(ledger.owed == ["claude|b"], "an error is news however short")
+    }
+
+    @Test func aResultAlreadyThereIsNeverNews() {
+        var ledger = ResultLedger()
+        _ = ledger.reconcile(rows: [result("claude|a")], nowMs: now, silent: true, facts: took(12))
+        _ = ledger.reconcile(rows: [result("claude|a")], nowMs: now + minute, facts: took(12))
+        #expect(ledger.owed.isEmpty)
+        #expect(ledger.dueInMs(nowMs: now + minute) == nil)
+    }
+
+    @Test func resultsThatLandTogetherShareOneBanner() throws {
+        var ledger = ResultLedger()
+        let a = result("claude|a", agoMs: 3_000), b = result("codex|b")
+        _ = ledger.reconcile(rows: [a], nowMs: now, facts: took(12))
+        _ = ledger.reconcile(rows: [a, b], nowMs: now + 2_000, facts: took(12))
+        #expect(ledger.dueInMs(nowMs: now + 2_000) == ResultLedger.settleMs - 2_000, "the first one's clock")
+        #expect(ledger.dueInMs(nowMs: now + 60_000) == 0)
+        #expect(ledger.owed == ["claude|a", "codex|b"])
+        let banner = try #require(ResultBanner.make([a, b], facts: took(12), lang: .en))
+        #expect(banner.title == "2 new results")
+        #expect(banner.target == nil)
+        ledger.posted(ledger.owed, bannerID: banner.id)
+        #expect(ledger.owed.isEmpty)
+        #expect(ledger.keys(bannerID: banner.id) == ["claude|a", "codex|b"])
+        #expect(ledger.reconcile(rows: [b], nowMs: now + 9_000, facts: took(12)).isEmpty, "one of the two is still open")
+        #expect(ledger.reconcile(rows: [], nowMs: now + 9_000, facts: took(12)) == [banner.id], "both looked at: withdrawn")
+        #expect(!ledger.isOpen(bannerID: banner.id))
+    }
+
+    @Test func theNextResultOnTheSameRowIsNews() {
+        var ledger = ResultLedger()
+        _ = ledger.reconcile(rows: [result("claude|a", agoMs: 60_000)], nowMs: now, facts: took(12))
+        ledger.posted(["claude|a"], bannerID: "first")
+        let gone = ledger.reconcile(rows: [result("claude|a")], nowMs: now, facts: took(12))
+        #expect(gone == ["first"])
+        #expect(ledger.owed == ["claude|a"])
+        ledger.silence(["claude|a"])
+        #expect(ledger.owed.isEmpty, "its terminal is in front")
+    }
+
+    @Test func aBannerSaysWhoWhatAndHow() throws {
+        var row = result("claude|a")
+        row.task = "Fix the login redirect"
+        let banner = try #require(ResultBanner.make([row], facts: took(12), lang: .en))
+        #expect(banner.title == "Claude is done · app")
+        #expect(banner.subtitle == "Fix the login redirect")
+        #expect(banner.body == "Fixed.\nTook 12m")
+        #expect(banner.target == "claude|a")
+        let failed = try #require(ResultBanner.make(
+            [result("codex|b", failed: true)], facts: { _ in SessionFacts(lastError: "overloaded") }, lang: .zh
+        ))
+        #expect(failed.title == "Codex 出错了 · app")
+        #expect(failed.body == "overloaded")
+        #expect(ResultBanner.make([], facts: took(1), lang: .en) == nil)
+    }
+}
+
+/// The same through the store: from the log's lines to one banner.
+@Suite("Result banner delivery")
+struct ResultDeliveryTests {
+    let now = Int64(Date().timeIntervalSince1970 * 1000)
+
+    private func turn(_ agent: AgentID, _ session: String) -> [AttentionRecord] {
+        [
+            AttentionRecord(agent: agent, kind: .working, ms: now - 20 * 60_000, message: "Fix it", session: session, cwd: "/tmp/p", event: "UserPromptSubmit"),
+            AttentionRecord(agent: agent, kind: .turn, ms: now - 1_000, message: "Fixed.", session: session, cwd: "/tmp/p", event: "Stop"),
+        ]
+    }
+
+    @MainActor
+    private func store() -> (StatusStore, () -> [ResultBanner]) {
+        let store = StatusStore(lang: .en)
+        store.notifyAuthorized = true
+        final class Box { var banners: [ResultBanner] = [] }
+        let box = Box()
+        store.notifier.deliverResultBanner = { banner, completion in
+            box.banners.append(banner)
+            completion(true)
+        }
+        store.engine.landLog(EventLog.Chunk.empty, nowMs: now - 30 * 60_000)
+        return (store, { box.banners })
+    }
+
+    @MainActor
+    @Test func resultsShareOneBannerAndQuietHoldsIt() {
+        let (store, banners) = store()
+        store.settings.quietUntilMs = now + 600_000
+        store.engine.apply(records: turn(.claude, "r1") + turn(.codex, "r2"), nowMs: now)
+        store.notifier.postResults(nowMs: now)
+        #expect(banners().isEmpty, "quiet")
+        store.settings.quietUntilMs = 0
+        store.notifier.postResults(nowMs: now)
+        #expect(banners().map(\.title) == ["2 new results"])
+        store.notifier.postResults(nowMs: now)
+        #expect(banners().count == 1, "told once")
+    }
+
+    @MainActor
+    @Test func turnedOffMeansNone() {
+        let (store, banners) = store()
+        store.settings.resultBanners = false
+        store.engine.apply(records: turn(.claude, "r1"), nowMs: now)
+        store.notifier.postResults(nowMs: now)
+        #expect(banners().isEmpty)
     }
 }

@@ -48,7 +48,6 @@ struct ScanQuietTests {
             ("waitingBannerFailed", \StatusStore.waitingBannerFailed),
             ("shortcutRegistered", \StatusStore.shortcutRegistered),
             ("hookPing", \StatusStore.hookPing),
-            ("pendingDecisions", \StatusStore.pendingDecisions),
             ("automation", \StatusStore.automation),
         ]
     }

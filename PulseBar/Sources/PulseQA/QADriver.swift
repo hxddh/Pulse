@@ -156,7 +156,7 @@ extension StatusItemController {
         button.layoutSubtreeIfNeeded()
         let bounds = button.bounds
         guard bounds.width > 0, bounds.height > 0,
-              let bitmap = button.bitmapImageRepForCachingDisplay(in: bounds) else {
+              let bitmap = SurfaceCapture.retinaBitmap(size: bounds.size) else {
             DebugLog.write("status item capture failed — no bitmap")
             return
         }
@@ -184,7 +184,7 @@ extension SettingsWindowController {
             guard let self, let view = self.window?.contentView else { return }
             view.layoutSubtreeIfNeeded()
             let bounds = view.bounds
-            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: bounds) else { return }
+            guard let bitmap = SurfaceCapture.retinaBitmap(size: bounds.size) else { return }
             view.cacheDisplay(in: bounds, to: bitmap)
             guard let data = bitmap.representation(using: .png, properties: [:]) else { return }
             do {

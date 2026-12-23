@@ -1,7 +1,8 @@
 import AppKit
 import Foundation
 
-/// The "needs you" banner: what to post and when. Not observed — no view reads it.
+/// The banners: "needs you" (`WaitLedger`) and results (`ResultLedger`) —
+/// what to post and when. Not observed — no view reads it.
 @MainActor
 final class WaitNotifier {
     weak var model: StatusStore?
@@ -9,7 +10,10 @@ final class WaitNotifier {
     static let minimumIntervalMs: Int64 = 3_000
 
     private(set) var ledger = WaitLedger()
+    private(set) var results = ResultLedger()
     private var deliveryTask: Task<Void, Never>?
+    private var resultTask: Task<Void, Never>?
+    private var activation: NSObjectProtocol?
     private(set) var inFlight: Set<SessionKey> = []
     private(set) var bannersPosted = 0
     private(set) var bannersRefused = 0
@@ -31,13 +35,24 @@ final class WaitNotifier {
                 DebugLog.write("notify authorization granted=\(String(describing: granted))")
             }
         }
+        guard activation == nil else { return }
+        activation = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.appCameForward() }
+        }
     }
 
     func scanLanded(_ state: TrayState, nowMs: Int64, baseline: Bool) {
         withdraw(ledger.reconcile(
             rows: state.rows, edges: Set(state.newlyBlocked.map(\.key)), nowMs: nowMs, baseline: baseline
         ))
-        guard !baseline, let model else { return }
+        guard let model else { return }
+        // A result on a tray that is open is being looked at.
+        let silent = baseline || !model.settings.resultBanners || StatusItemController.shared?.isTrayShown == true
+        withdraw(results.reconcile(rows: state.rows, nowMs: nowMs, silent: silent) { model.facts(for: $0) })
+        scheduleResults(nowMs: nowMs)
+        guard !baseline else { return }
         let escalated = WaitingDelivery.escalatedFront(rows: state.rows, ledger: ledger, nowMs: nowMs)
         let escalatedKeys = Set(escalated.map(\.key))
         let leftFront = WaitingDelivery.deferred(rows: state.rows, ledger: ledger, nowMs: nowMs)
@@ -68,16 +83,14 @@ final class WaitNotifier {
         _ id: String,
         _ banner: WaitingBanner,
         _ waiting: AgentRow,
-        _ allowDecisionID: String?,
         _ completion: @escaping (Bool) -> Void
-    ) -> Void = { id, banner, waiting, allowDecisionID, completion in
+    ) -> Void = { id, banner, waiting, completion in
         PulseNotify.postWaiting(
             id: id,
             banner: banner,
             agent: waiting.agent.rawValue,
             session: waiting.session,
             rowKey: waiting.key.description,
-            allowDecisionID: allowDecisionID,
             completion: completion
         )
     }
@@ -86,7 +99,7 @@ final class WaitNotifier {
         guard !ids.isEmpty else { return }
         withdrawBanners(ids.sorted())
         bannersWithdrawn += ids.count
-        DebugLog.write("waiting banners withdrawn n=\(ids.count)")
+        DebugLog.write("banners withdrawn n=\(ids.count)")
     }
 
     private var lastPostMs: Int64 = 0
@@ -122,15 +135,10 @@ final class WaitNotifier {
         for waiting in candidates {
             inFlight.insert(waiting.key)
             let id = WaitLedger.bannerID(waiting.key)
-            let decision = model.pendingDecisions[waiting.key]
-            // The banner's Allow/Deny names this one request: a later request
-            // on the same session must never be answered by an older banner.
-            let allowDecisionID = decision?.canBannerAllow == true ? decision?.id : nil
             deliverWaitingBanner(
                 id,
-                WaitingBanner.make(waiting, decision: decision, lang: model.lang),
-                waiting,
-                allowDecisionID
+                WaitingBanner.make(waiting, lang: model.lang),
+                waiting
             ) { [weak self] success in
                 self?.finishDelivery(key: waiting.key, bannerID: id, success: success)
             }
@@ -164,9 +172,68 @@ final class WaitNotifier {
 
     func deliverPendingIfPossible() {
         guard let model, model.notifyAuthorized == true else { return }
+        scheduleResults(nowMs: ScanEngine.nowMs())
         let rows = Self.queuedDeliveryRows(queued: ledger.queuedKeys, rows: model.rows)
         guard !rows.isEmpty else { return }
         post(rows)
+    }
+
+    // MARK: - Results
+
+    var deliverResultBanner: (_ banner: ResultBanner, _ completion: @escaping (Bool) -> Void) -> Void = { banner, completion in
+        PulseNotify.postResult(banner, completion: completion)
+    }
+
+    /// Arms the one timer that lets results landing together share a banner.
+    private func scheduleResults(nowMs: Int64) {
+        guard resultTask == nil, let model, model.notifyAuthorized == true,
+              !model.settings.isQuiet(at: nowMs), let wait = results.dueInMs(nowMs: nowMs)
+        else { return }
+        resultTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(max(50, wait)))
+            guard !Task.isCancelled, let self else { return }
+            self.resultTask = nil
+            self.postResults(nowMs: ScanEngine.nowMs())
+        }
+    }
+
+    /// One banner for every result owed one, but for those whose terminal
+    /// came to the front meanwhile.
+    func postResults(nowMs: Int64) {
+        guard let model, model.notifyAuthorized == true, !model.settings.isQuiet(at: nowMs) else { return }
+        let byKey = Self.byRowKey(model.rows)
+        var rows = results.owed.compactMap { byKey[$0] }
+        let watched = rows.filter { promptInFront($0) == true }
+        results.silence(watched.map(\.key))
+        rows.removeAll { row in watched.contains { $0.key == row.key } }
+        guard let banner = ResultBanner.make(rows, facts: { model.facts(for: $0) }, lang: model.lang) else { return }
+        results.posted(rows.map(\.key), bannerID: banner.id)
+        deliverResultBanner(banner) { [weak self] success in
+            guard let self else { return }
+            if success { self.bannersPosted += 1 } else { self.bannersRefused += 1 }
+            // Looked at while it was on its way.
+            if success, !self.results.isOpen(bannerID: banner.id) { self.withdraw([banner.id]) }
+        }
+    }
+
+    /// An app came to the front. When it holds exactly one listed session,
+    /// that session's result is in front of the person — the same evidence
+    /// a hook's own `front` is. With several (tabs), nothing is assumed.
+    private func appCameForward() {
+        guard let model, !model.previewFixtureActive, model.rows.contains(where: \.isYourTurn) else { return }
+        Task { @MainActor [weak self] in
+            // Passing through (⌘Tab) is not looking.
+            try? await Task.sleep(for: .seconds(2))
+            self?.markFrontResultSeen()
+        }
+    }
+
+    func markFrontResultSeen() {
+        guard let model else { return }
+        let front = model.rows.filter { promptInFront($0) == true }
+        guard front.count == 1, let row = front.first, row.isYourTurn else { return }
+        model.markTurnSeen(row)
+        DebugLog.write("result seen in its terminal")
     }
 
     nonisolated static func byRowKey(_ rows: [AgentRow]) -> [SessionKey: AgentRow] {
@@ -199,41 +266,19 @@ final class WaitNotifier {
 
     func handleBannerClick(agent: String, session: String, rowKey: String) {
         guard let model else { return }
-        if let row = model.rows.first(where: { $0.key.description == rowKey }),
-           model.pendingDecisions[row.key] != nil {
-            // Live in-place decision: open the popover to inspect the full command
-            // instead of yanking focus to the terminal.
-            model.requestTrayReveal(key: row.key)
-            return
-        }
-        if ledger.isOpen(rowKey: rowKey) {
+        let isResult = model.rows.contains { $0.key.description == rowKey && $0.isYourTurn }
+        if isResult || ledger.isOpen(rowKey: rowKey) {
             model.focusAgent(idRaw: agent, session: session, rowKey: rowKey)
         } else {
             model.requestTrayReveal()
         }
     }
 
-    /// A banner's Allow/Deny answers only the request it showed, and only
-    /// while that request still qualifies; otherwise the tray opens on the
-    /// session so the person sees what is pending now.
-    func handleBannerDecision(rowKey: String, decisionID: String, verdict: DecisionVerdict) {
+    /// "Looked at" on a result's banner; one naming several marks them all.
+    func handleBannerSeen(bannerID: String) {
         guard let model else { return }
-        guard let entry = model.pendingDecisions.first(where: { $0.key.description == rowKey }) else {
-            // The request was handed back to the terminal (a timeout, the
-            // terminal came to the front): the answer belongs there now —
-            // show the person where, never a button that does nothing.
-            DebugLog.write("banner decision with nothing pending; tray opened")
-            model.requestTrayReveal(key: model.rows.first(where: { $0.key.description == rowKey })?.key)
-            return
-        }
-        let key = entry.key
-        let pending = entry.value
-        guard !decisionID.isEmpty, pending.id == decisionID, pending.canBannerAllow else {
-            DebugLog.write("banner decision stale; tray opened")
-            model.requestTrayReveal(key: key)
-            return
-        }
-        model.resolveDecision(for: key, id: decisionID, verdict: verdict)
+        let named = results.keys(bannerID: bannerID)
+        for row in model.rows where named.contains(row.key) { model.markTurnSeen(row) }
     }
 
     func handleBannerIgnore(rowKey: String) {

@@ -2,7 +2,7 @@ import Foundation
 
 /// User settings as a value, saved as `settings.json` (0600, `PrivateFile`).
 ///
-/// Four crisp settings — launch at login, global shortcut (+ chord), quiet
+/// Launch at login, global shortcut (+ chord), banners for results, quiet
 /// mode snooze, and hooks connection (`hooksNudgeOff` remembers if the person
 /// explicitly removed hooks). Decoding is tolerant so older v40 keys are
 /// safely ignored without breaking existing installs.
@@ -15,6 +15,8 @@ package struct PulseSettings: Equatable, Codable, Sendable {
     package var globalShortcut = true
     /// The chord the global shortcut uses.
     package var shortcut: ShortcutChoice = .default
+    /// A banner when a long turn finishes or fails. A wait always has one.
+    package var resultBanners = true
     /// Epoch ms until which all notification banners are snoozed (0 = off).
     /// The menu-bar lamp still lights red honestly.
     package var quietUntilMs: Int64 = 0
@@ -22,7 +24,7 @@ package struct PulseSettings: Equatable, Codable, Sendable {
     package init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case launchAtLogin, hooksNudgeOff, globalShortcut, shortcut, quietUntilMs
+        case launchAtLogin, hooksNudgeOff, globalShortcut, shortcut, resultBanners, quietUntilMs
     }
 
     package init(from decoder: any Decoder) throws {
@@ -32,6 +34,7 @@ package struct PulseSettings: Equatable, Codable, Sendable {
         globalShortcut = (try? c.decodeIfPresent(Bool.self, forKey: .globalShortcut)) ?? true
         let chord = (try? c.decodeIfPresent(String.self, forKey: .shortcut)) ?? nil
         shortcut = chord.flatMap(ShortcutChoice.init(rawValue:)) ?? .default
+        resultBanners = (try? c.decodeIfPresent(Bool.self, forKey: .resultBanners)) ?? true
         let quiet = (try? c.decodeIfPresent(Int64.self, forKey: .quietUntilMs)) ?? 0
         quietUntilMs = max(0, quiet)
     }
@@ -42,6 +45,7 @@ package struct PulseSettings: Equatable, Codable, Sendable {
         try c.encode(hooksNudgeOff, forKey: .hooksNudgeOff)
         try c.encode(globalShortcut, forKey: .globalShortcut)
         try c.encode(shortcut.rawValue, forKey: .shortcut)
+        try c.encode(resultBanners, forKey: .resultBanners)
         try c.encode(quietUntilMs, forKey: .quietUntilMs)
     }
 
@@ -59,7 +63,7 @@ package struct PulseSettings: Equatable, Codable, Sendable {
 
     /// One-line summary for the debug log.
     package var debugDescription: String {
-        "login=\(launchAtLogin) hooksNudgeOff=\(hooksNudgeOff) shortcut=\(globalShortcut ? shortcut.display : "off") quiet=\(quietUntilMs)"
+        "login=\(launchAtLogin) hooksNudgeOff=\(hooksNudgeOff) shortcut=\(globalShortcut ? shortcut.display : "off") results=\(resultBanners) quiet=\(quietUntilMs)"
     }
 
     // MARK: - On disk

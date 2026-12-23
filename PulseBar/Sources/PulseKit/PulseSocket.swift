@@ -6,7 +6,9 @@ import Foundation
 ///
 /// Uses POSIX sockets directly (zero `CFSocket`/`NWConnection`, zero network
 /// access, zero AppKit). If Pulse is not running, connecting fails in under
-/// 1 ms and `pulse-hook` falls back cleanly to passive observation.
+/// 1 ms and the hook goes on without it. Two frames exist: a `ping` ("the
+/// log has a new line") and `front` ("is my prompt's window in front?").
+/// Nothing an agent waits on goes through here.
 package enum PulseSocket {
     package static let fileName = "pulse.sock"
 
@@ -145,63 +147,42 @@ package enum PulseSocketClient {
         return reply.front
     }
 
-    /// Sends a `DecisionRequest` to the running Pulse app and waits up to
-    /// `request.timeoutSeconds` for the user's explicit verdict.
-    /// Returns `.pass` immediately if Pulse is closed, crashes, or times out.
-    package static func requestDecision(
-        _ request: DecisionRequest,
-        socketPath: String = PulseSocket.path()
-    ) -> DecisionVerdict {
-        guard let fd = connect(socketPath: socketPath) else { return .pass }
-        defer { Darwin.close(fd) }
-        guard var payload = try? JSONEncoder().encode(SocketFrame.decide(request)) else {
-            return .pass
-        }
-        payload.append(0x0A)
-        guard PulseSocket.writeAll(fd, data: payload) else { return .pass }
-        let waitMs = Int32(min(max(request.timeoutSeconds, 1), 600) * 1000)
-        guard let line = PulseSocket.readLine(fd, timeoutMs: waitMs),
-              let reply = try? JSONDecoder().decode(DecisionReply.self, from: line) else {
-            return .pass
-        }
-        return reply.decision
-    }
 }
 
-/// Local Unix domain socket server owned by the running Pulse app.
-///
-/// Holds each pending `DecisionRequest`'s client fd open until resolved by
-/// `resolve(id:verdict:)`, cancelled by client disconnect (EOF — e.g. user
-/// answered directly in OpenCode's TUI), timed out, or stopped on app quit.
-package final class PulseSocketServer: @unchecked Sendable {
-    private struct Connection {
-        let fd: Int32
-        let requestID: String
-        let eofSource: DispatchSourceRead
-        let timeout: DispatchWorkItem
-    }
+/// One frame, as a line of JSON.
+package struct SocketFrame: Codable, Equatable, Sendable {
+    package enum Op: String, Codable, Sendable { case ping, front }
 
+    package var op: Op
+    package var pid: Int32?
+
+    package static let ping = SocketFrame(op: .ping)
+    package static func front(pid: Int32) -> SocketFrame { SocketFrame(op: .front, pid: pid) }
+}
+
+/// Whether the asking hook's prompt is frontmost; nil unknown.
+package struct FrontReply: Codable, Equatable, Sendable {
+    package var front: Bool?
+
+    package init(front: Bool?) { self.front = front }
+}
+
+/// Local Unix domain socket server owned by the running Pulse app. Every
+/// client is answered at once and closed.
+package final class PulseSocketServer: @unchecked Sendable {
     private let socketPath: String
     private let queue = DispatchQueue(label: "pulse.socket.server", qos: .userInteractive)
     private let callbackQueue = DispatchQueue(label: "pulse.socket.callbacks", qos: .userInteractive)
     /// Reads each client's first frame off `queue`: a connected-but-silent
-    /// client must never hold `queue`, which `resolve` / `stop` / `start`
-    /// enter synchronously from the main actor.
+    /// client must never hold `queue`, which `stop` / `start` enter synchronously from the main actor.
     private let readQueue = DispatchQueue(
         label: "pulse.socket.read", qos: .userInteractive, attributes: .concurrent
     )
     private var listenFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
-    private var pending: [String: Connection] = [:]
 
     /// Called on `callbackQueue` when a fire-and-forget ping arrives.
     package var onPing: (@Sendable () -> Void)?
-    /// Called on `callbackQueue` when a `DecisionRequest` arrives. The server holds
-    /// the connection until `resolve(id:verdict:)` is called (or timeout/EOF).
-    package var onDecisionRequest: (@Sendable (DecisionRequest) -> Void)?
-    /// Called on `callbackQueue` when a pending client disconnects or times out before
-    /// `resolve(id:verdict:)` was called.
-    package var onDecisionCancelled: (@Sendable (String) -> Void)?
     /// Called on the server queue for a `front` frame; must answer at once
     /// (no main-actor hop). Unset → unknown.
     package var onFrontQuery: (@Sendable (Int32) -> Bool?)?
@@ -264,37 +245,9 @@ package final class PulseSocketServer: @unchecked Sendable {
         return ok
     }
 
-    /// Resolves a pending request and sends the verdict back to `pulse-hook`.
-    /// Returns true only when a live client was waiting for `id` and the
-    /// whole verdict was written to it.
-    @discardableResult
-    package func resolve(id: String, verdict: DecisionVerdict) -> Bool {
-        var delivered = false
-        queue.sync {
-            guard let conn = pending.removeValue(forKey: id) else { return }
-            conn.timeout.cancel()
-            if var data = try? JSONEncoder().encode(DecisionReply(verdict)) {
-                data.append(0x0A)
-                delivered = PulseSocket.writeAll(conn.fd, data: data)
-            }
-            conn.eofSource.cancel()
-        }
-        return delivered
-    }
-
-    /// Resolves every pending request with `.pass` and closes the listening
-    /// socket so no agent is ever left waiting when Pulse quits.
+    /// Closes the listening socket and removes its file.
     package func stop() {
         queue.sync {
-            for (_, conn) in pending {
-                conn.timeout.cancel()
-                if var data = try? JSONEncoder().encode(DecisionReply(.pass)) {
-                    data.append(0x0A)
-                    _ = PulseSocket.writeAll(conn.fd, data: data)
-                }
-                conn.eofSource.cancel()
-            }
-            pending.removeAll()
             if let source = acceptSource {
                 acceptSource = nil
                 listenFD = -1
@@ -325,8 +278,7 @@ package final class PulseSocketServer: @unchecked Sendable {
         }
     }
 
-    /// Runs on `readQueue`. Touches no server state but the callbacks; a
-    /// `decide` frame hops onto `queue` to be registered.
+    /// Runs on `readQueue`. Touches no server state but the callbacks.
     private func handleClient(_ fd: Int32) {
         // Initial frame must arrive promptly (< 1 s) since the client writes it
         // immediately after connect().
@@ -348,66 +300,6 @@ package final class PulseSocketServer: @unchecked Sendable {
                 _ = PulseSocket.writeAll(fd, data: data)
             }
             Darwin.close(fd)
-        case .decide:
-            guard let req = frame.request else {
-                Darwin.close(fd)
-                return
-            }
-            queue.async { [weak self] in
-                guard let self, self.listenFD >= 0 else {
-                    // Stopped meanwhile: never leave the agent waiting.
-                    if var data = try? JSONEncoder().encode(DecisionReply(.pass)) {
-                        data.append(0x0A)
-                        _ = PulseSocket.writeAll(fd, data: data)
-                    }
-                    Darwin.close(fd)
-                    return
-                }
-                self.registerPending(fd: fd, request: req)
-            }
-        }
-    }
-
-    /// Runs on `queue`, which owns `pending` and `listenFD`.
-    private func registerPending(fd: Int32, request: DecisionRequest) {
-        // Watch client socket for premature disconnect (EOF — e.g. user
-        // answered directly in OpenCode's TUI and the plugin killed pulse-hook).
-        let flags = Darwin.fcntl(fd, F_GETFL, 0)
-        if flags >= 0 { _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK) }
-        let eofSource = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        let id = request.id
-        let timeout = DispatchWorkItem { [weak self] in
-            self?.cancelPending(id: id, sendPass: true)
-        }
-        eofSource.setEventHandler { [weak self] in
-            var probe: UInt8 = 0
-            let n = Darwin.read(fd, &probe, 1)
-            if n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-                self?.cancelPending(id: id, sendPass: false)
-            }
-        }
-        eofSource.setCancelHandler {
-            Darwin.close(fd)
-        }
-        pending[id] = Connection(fd: fd, requestID: id, eofSource: eofSource, timeout: timeout)
-        eofSource.resume()
-        let seconds = Double(min(max(request.timeoutSeconds, 1), 600))
-        queue.asyncAfter(deadline: .now() + seconds, execute: timeout)
-        if let handler = onDecisionRequest {
-            callbackQueue.async { handler(request) }
-        }
-    }
-
-    private func cancelPending(id: String, sendPass: Bool) {
-        guard let conn = pending.removeValue(forKey: id) else { return }
-        conn.timeout.cancel()
-        if sendPass, var data = try? JSONEncoder().encode(DecisionReply(.pass)) {
-            data.append(0x0A)
-            _ = PulseSocket.writeAll(conn.fd, data: data)
-        }
-        conn.eofSource.cancel()
-        if let handler = onDecisionCancelled {
-            callbackQueue.async { handler(id) }
         }
     }
 }

@@ -56,19 +56,9 @@ extension StatusStore {
             case "status-waiting":
                 fixtureRow.status = .needsYou(Block(
                     kind: .permission,
-                    ask: "Bash: ./scripts/release.sh 41.0.0 --commit",
+                    ask: "Bash: ./scripts/release.sh --dry-run",
                     sinceMs: now - 8 * 60 * 1000
                 ))
-                pendingDecisions[fixtureRow.key] = PendingDecision(
-                    id: "fixture-wait",
-                    key: fixtureRow.key,
-                    agent: .claude,
-                    tool: "Bash",
-                    fullText: "./scripts/release.sh 41.0.0 --commit",
-                    dangerous: false,
-                    canBannerAllow: true,
-                    createdAtMs: now - 8 * 60 * 1000
-                )
             case "status-stalled":
                 fixtureRow.status = .running(stalled: true)
                 facts[fixtureRow.key]?.lastEventMs = now - 25 * 60 * 1000
@@ -80,13 +70,50 @@ extension StatusStore {
                     lastEventMs: now - 60 * 1000
                 )
             case "status-turn":
-                // Finished, unseen — a quiet count, not the red lamp.
+                // A result nobody has looked at: the blue lamp.
+                facts[fixtureRow.key] = SessionFacts(
+                    lastWords: "The release script now checks the signature before it uploads.",
+                    turnStartMs: now - 21 * 60 * 1000,
+                    lastEventMs: now - 3 * 60 * 1000,
+                    turnFiles: ["a", "b"]
+                )
                 fixtureRow.status = .yourTurn(sinceMs: now - 3 * 60 * 1000)
             default:
                 fixtureRow.liveProcess = false
                 fixtureRow.status = .recent(.atPrompt)
             }
             landFixture([fixtureRow], facts: facts, title: name == "status-waiting" ? "1 · 8m" : "")
+            return
+        }
+
+        if name == "results" {
+            // A morning's worth: two results, one failed, work going on, and
+            // the quiet ones folded.
+            var done = row("claude-result", .claude, task: "Fix the login redirect loop", cwd: "/Users/me/code/Client")
+            done.status = .yourTurn(sinceMs: now - 3 * 60 * 1000)
+            done.landingPlan = LandingPlan(steps: [.activateApp(bundleIDs: ["com.apple.Terminal"])])
+            facts[done.key] = SessionFacts(
+                lastWords: "Fixed. The callback kept the old state token, so every sign-in started over. Three tests cover it.",
+                turnStartMs: now - 17 * 60 * 1000, lastEventMs: now - 3 * 60 * 1000,
+                turnDenied: 1, turnFiles: ["a", "b", "c"]
+            )
+            var failed = row("codex-failed", .codex, task: "Upgrade the image pipeline", cwd: "/Users/me/code/Studio")
+            failed.status = .yourTurn(sinceMs: now - 12 * 60 * 1000, failed: true)
+            facts[failed.key] = SessionFacts(
+                lastError: "stream disconnected before completion", lastEventMs: now - 12 * 60 * 1000, failedTurn: true
+            )
+            let working = row("claude-plan", .claude, task: "Add offline sync", cwd: "/Users/me/code/Notes")
+            facts[working.key] = SessionFacts(
+                turnStartMs: now - 22 * 60 * 1000, lastEventMs: now - 5_000,
+                plan: SessionBook.PlanProgress(done: 3, total: 7, now: "Write the conflict tests", ms: now - 60_000)
+            )
+            let edit = row("cursor-edit", .cursor, task: "Refine the empty states")
+            facts[edit.key] = SessionFacts(
+                lastStep: SessionBook.Step(tool: "Edit", target: "TrayView.swift", ms: now - 9_000),
+                turnStartMs: now - 6 * 60 * 1000, lastEventMs: now - 9_000
+            )
+            let idle = row("opencode-idle", .opencode, task: "Audit the settings copy", live: false, ageMinutes: 9)
+            landFixture([done, failed, edit, working, idle, process(.copilot, pid: 4103)], facts: facts, title: "2")
             return
         }
 

@@ -38,7 +38,10 @@ import Foundation
 /// - **Red only from a blocked event** (`permission`, `question`,
 ///   `waiting`), and never for an agent whose hook cannot say it is blocked
 ///   (Codex, Cursor: `waiting: .none`).
-/// - **Your turn is quiet**: a `turn` is a count, never red, never a banner.
+/// - **A finished turn is a result**: never red; it stays until it is seen,
+///   the next prompt or the session's end (`TrayState`, `ResultLedger`). A
+///   turn that ended while work it handed off still runs (`meta` `bg` on a
+///   `status` line) is no result: the agent goes on when that work reports.
 ///   A turn within `stopGraceMs` of a block does not clear it at once (the
 ///   vendors' event order is not ours): it is held, and applies when the
 ///   grace ends (`settleHeldTurns`, the next event, the tick) or as soon as
@@ -59,6 +62,11 @@ import Foundation
 /// - **A block raised while no turn was live** (a background subagent's
 ///   ask after the turn ended) is answered back to where the session was —
 ///   your turn, or at its prompt — never into a turn nobody started.
+/// - **Two speakers can wait at once**: a block raised over another
+///   speaker's leaves that one open behind it (`Session.waiting`); when the
+///   newer is answered the older is the block again, on its own clock. The
+///   same speaker's next ask replaces its last one — a refusal sends no
+///   event, so nothing says the earlier ask is still open.
 /// - **`done`** (the vendor's "resolved") and **`dismiss`** (Pulse's own)
 ///   clear the session they name; an empty session clears only the agent's
 ///   session-less session in the folder it names (every session-less one of
@@ -114,6 +122,12 @@ package struct SessionBook: Equatable, Codable {
     package static let maxSessions = 256
     /// Running tools kept per session.
     package static let maxRunning = 8
+    /// Other speakers' open blocks kept behind the current one.
+    package static let maxWaiting = 8
+    /// Distinct files a turn's edits are counted over.
+    package static let maxTurnFiles = 200
+    /// Task-list items kept per session.
+    package static let maxTasks = 200
     /// A step's target is at most this many characters.
     package static let stepTargetLimit = 120
     /// Heard lines kept per session — the detail page's timeline.
@@ -365,7 +379,7 @@ package struct SessionBook: Equatable, Codable {
             prompt(record, at: ms, into: &session)
             // A prompt stamped no later than the session's end is from
             // before it: it revives nothing.
-            if !endedBefore(session, ms) { answer(&session, at: ms, event: event) }
+            if !endedBefore(session, ms) { answer(&session, at: ms, event: event, prompted: true) }
 
         case .activity:
             if case .sub = speaker {
@@ -374,12 +388,15 @@ package struct SessionBook: Equatable, Codable {
                 guard live || new else { return }
                 session.activityMs = max(session.activityMs, ms)
                 session.toolMs = max(session.toolMs, ms)
+                if record.meta.denied { session.turnDenied += 1 }
                 progress(record, at: ms, into: &session)
                 guard ms > session.stateSinceMs || new else { return }
                 if new, !live {
                     set(&session, .working, at: ms, event: event)
                 } else if let owned, answers(record, owned) {
                     answer(&session, at: ms, event: event, restoring: true)
+                } else {
+                    dropWaiting(answeredBy: record, in: &session)
                 }
                 return
             }
@@ -387,7 +404,7 @@ package struct SessionBook: Equatable, Codable {
 
         case .stopped:
             if case .sub = speaker {
-                answerOwned(owned, record: record, in: &session)
+                answerOwned(owned, speaker, record: record, in: &session)
                 return
             }
             stop(&session, at: ms, event: event)
@@ -401,7 +418,7 @@ package struct SessionBook: Equatable, Codable {
             if case .sub = speaker {
                 // The subagent is done: its own ask is over; the session's
                 // turn goes on — or, raised after it ended, stays over.
-                answerOwned(owned, record: record, in: &session)
+                answerOwned(owned, speaker, record: record, in: &session)
                 return
             }
             // A turn stamped no later than the session's end is from before
@@ -412,17 +429,21 @@ package struct SessionBook: Equatable, Codable {
                 if kind == .failed { session.lastError = message } else { session.lastWords = message }
             }
             session.failedTurn = kind == .failed
+            session.background = record.meta.background
             turn(&session, at: ms, front: record.front == true, event: event)
 
         case .atPrompt:
             if case .sub = speaker {
-                answerOwned(owned, record: record, in: &session)
+                answerOwned(owned, speaker, record: record, in: &session)
                 return
             }
             // Sat at its prompt a while: news only if Pulse had not seen the
             // turn end (still working or blocked — an Esc on a prompt fires
             // no Stop — or a session met just now).
             switch session.state {
+            // At its prompt, waiting for work it handed off to report.
+            case .working where session.background:
+                break
             case .working, .blocked, .dismissedWait:
                 session.failedTurn = false
                 turn(&session, at: ms, front: record.front == true, event: event)
@@ -436,14 +457,14 @@ package struct SessionBook: Equatable, Codable {
             if case .sub = speaker {
                 // Its own prompt closed; a dismissal is Pulse's, never a
                 // subagent's.
-                if kind == .done { answerOwned(owned, record: record, in: &session) }
+                if kind == .done { answerOwned(owned, speaker, record: record, in: &session) }
                 return
             }
-            _ = clear(&session, at: ms, dismissal: record.isSetAside, event: event)
+            _ = clear(&session, at: ms, dismissal: kind == .dismiss, event: event)
 
         case .ended:
             if case .sub = speaker {
-                answerOwned(owned, record: record, in: &session)
+                answerOwned(owned, speaker, record: record, in: &session)
                 return
             }
             set(&session, .ended(atMs: ms), at: ms, event: event)
@@ -452,9 +473,21 @@ package struct SessionBook: Equatable, Codable {
 
     /// A subagent's own block is over: answered, restoring where the
     /// session was when it was raised.
-    private static func answerOwned(_ owned: Block?, record: AttentionRecord, in session: inout Session) {
-        guard let owned, record.ms >= owned.sinceMs else { return }
+    private static func answerOwned(_ owned: Block?, _ speaker: Speaker, record: AttentionRecord, in session: inout Session) {
+        guard let owned else {
+            if case .sub(let id) = speaker {
+                session.waiting.removeAll { $0.block.sub == id && record.ms >= $0.block.sinceMs }
+            }
+            return
+        }
+        guard record.ms >= owned.sinceMs else { return }
         answer(&session, at: record.ms, event: record.event, restoring: true)
+    }
+
+    /// A step that answers a block waiting behind the current one.
+    private static func dropWaiting(answeredBy record: AttentionRecord, in session: inout Session) {
+        guard !session.waiting.isEmpty else { return }
+        session.waiting.removeAll { record.ms > $0.block.sinceMs && answers(record, $0.block) }
     }
 
     /// The main agent's work: a step finished (`tool`) or work goes on
@@ -477,6 +510,10 @@ package struct SessionBook: Equatable, Codable {
         session.activityMs = max(session.activityMs, ms)
         session.toolMs = max(session.toolMs, ms)
         progress(record, at: ms, into: &session)
+        if record.meta.denied { session.turnDenied += 1 }
+        // Its turn ended with handed-off work still running (`bg`), or it is
+        // at work itself again.
+        session.background = kind == .status && record.meta.background
         // A reply that names no tool (Cursor's `afterAgentResponse`): its
         // words are the turn's last words so far — a turn line that carries
         // none keeps them.
@@ -491,7 +528,21 @@ package struct SessionBook: Equatable, Codable {
         case .working:
             break
         case .blocked(let block):
-            if answers(record, block) { answer(&session, at: ms, event: event) }
+            if answers(record, block) {
+                answer(&session, at: ms, event: event)
+            } else if session.background, block.sub.isEmpty {
+                // The main agent ended its turn, so its own ask is over (a
+                // refusal sends no event) — inside the grace it is held, as
+                // any turn is.
+                let handedOff = HeldTurn(ms: ms, front: false, event: event, background: true)
+                if ms - block.sinceMs < stopGraceMs {
+                    session.heldTurn = handedOff
+                } else {
+                    endTurn(&session, held: handedOff)
+                }
+            } else {
+                dropWaiting(answeredBy: record, in: &session)
+            }
         case .dismissedWait:
             // Work resumed after the person ignored a wait — keep this turn's
             // clock intact rather than starting a fresh turn.
@@ -506,6 +557,9 @@ package struct SessionBook: Equatable, Codable {
             let step = kind == .tool ? stepOf(record) : nil
             session.turnSteps = step == nil ? 0 : 1
             session.turnFailedSteps = step?.failed == true ? 1 : 0
+            session.turnDenied = record.meta.denied ? 1 : 0
+            session.turnFiles = []
+            if let step { countFile(step, into: &session) }
             set(&session, .working, at: ms, event: event)
         }
     }
@@ -612,6 +666,9 @@ package struct SessionBook: Equatable, Codable {
             if let plan = meta.plan, ms >= (session.plan?.ms ?? .min) {
                 session.plan = PlanProgress(done: plan.done, total: plan.total, now: meta.planNow, ms: ms)
             }
+            if let mark = meta.task {
+                Self.mark(mark, subject: TitleHeuristics.firstLine(record.message, limit: LineMeta.planNowLimit), at: ms, in: &session)
+            }
             if record.kind == .start, !meta.src.isEmpty { session.startSource = meta.src }
             if record.kind == .end, !meta.why.isEmpty { session.endReason = meta.why }
         } else if !meta.agentType.isEmpty {
@@ -624,6 +681,31 @@ package struct SessionBook: Equatable, Codable {
         if !meta.files.isEmpty { session.changedFiles = meta.files }
     }
 
+    /// One item of the agent's task list moved: the list is told one call at
+    /// a time, so the plan is counted here. An update that names no subject
+    /// keeps the item's.
+    private static func mark(_ mark: LineMeta.TaskMark, subject: String, at ms: Int64, in session: inout Session) {
+        let index = session.tasks.firstIndex { $0.id == mark.id }
+        if mark.status == .deleted {
+            if let index { session.tasks.remove(at: index) }
+        } else if let index {
+            if let status = mark.status { session.tasks[index].status = status }
+            if !subject.isEmpty { session.tasks[index].subject = subject }
+        } else if session.tasks.count < maxTasks {
+            session.tasks.append(TaskItem(id: mark.id, subject: subject, status: mark.status ?? .pending))
+        }
+        guard !session.tasks.isEmpty else {
+            session.plan = nil
+            return
+        }
+        session.plan = PlanProgress(
+            done: session.tasks.filter { $0.status == .completed }.count,
+            total: session.tasks.count,
+            now: session.tasks.first { $0.status == .inProgress }?.subject ?? "",
+            ms: ms
+        )
+    }
+
     /// A prompt: a new turn. Its text is the latest prompt, and the title
     /// when the session has none yet and it says something. The error of
     /// the last turn is over.
@@ -633,8 +715,13 @@ package struct SessionBook: Equatable, Codable {
         session.failedTurn = false
         session.turnSteps = 0
         session.turnFailedSteps = 0
+        session.turnDenied = 0
+        session.turnFiles = []
+        session.background = false
         session.runningSteps = []
         session.changedFiles = []
+        // What was finished before this turn is not this turn's progress.
+        session.tasks.removeAll { $0.status == .completed }
         let text = TitleHeuristics.promptTitle(record.message)
         guard !text.isEmpty else { return }
         session.lastPrompt = text
@@ -674,7 +761,20 @@ package struct SessionBook: Equatable, Codable {
         guard let step else { return }
         session.turnSteps += 1
         if step.failed { session.turnFailedSteps += 1 }
+        countFile(step, into: &session)
+        for file in record.meta.files { countFile(file, into: &session) }
         session.lastStep = step
+    }
+
+    /// A file an edit step changed, counted once a turn.
+    private static func countFile(_ step: Step, into session: inout Session) {
+        guard step.category == .edit, !step.failed else { return }
+        countFile(step.target, into: &session)
+    }
+
+    private static func countFile(_ file: String, into session: inout Session) {
+        guard !file.isEmpty, session.turnFiles.count < maxTurnFiles, !session.turnFiles.contains(file) else { return }
+        session.turnFiles.append(file)
     }
 
     /// The step a `tool` (or `status`) line names; nil when it names no tool.
@@ -757,6 +857,12 @@ package struct SessionBook: Equatable, Codable {
                 }
                 block.sinceMs = min(open.sinceMs, ms)
                 block.inFront = open.inFront
+            } else if open.sub != block.sub {
+                // Another speaker's ask is still open: it waits behind this
+                // one. (This speaker's own earlier one is replaced.)
+                session.waiting.removeAll { $0.block.sub == block.sub || $0.block.sub == open.sub }
+                session.waiting.append(WaitingBlock(block: open, event: session.stateEvent))
+                if session.waiting.count > maxWaiting { session.waiting.removeFirst(session.waiting.count - maxWaiting) }
             } else if block.ask.isEmpty {
                 block.ask = open.ask
                 block.tool = open.tool
@@ -808,6 +914,16 @@ package struct SessionBook: Equatable, Codable {
         }
         session.heldTurn = nil
         session.interrupted = nil
+        session.waiting = []
+    }
+
+    /// The current block is over and another speaker's is still open: that
+    /// one is the block again, on its own clock and event. False when none
+    /// waits, or a held turn ends them all.
+    private static func surfaceWaiting(_ session: inout Session) -> Bool {
+        guard session.heldTurn == nil, let next = session.waiting.popLast() else { return false }
+        set(&session, .blocked(next.block), at: next.block.sinceMs, event: next.event)
+        return true
     }
 
     /// A turn event: held while a block is inside its grace, else the turn
@@ -831,6 +947,12 @@ package struct SessionBook: Equatable, Codable {
 
     /// A held turn lands.
     private static func endTurn(_ session: inout Session, held: HeldTurn) {
+        if held.background {
+            // Not over: the work it handed off goes on.
+            session.heldTurn = nil
+            if !surfaceWaiting(&session) { set(&session, .working, at: held.ms, event: held.event) }
+            return
+        }
         endTurn(&session, at: held.ms, front: held.front, event: held.event)
     }
 
@@ -838,8 +960,10 @@ package struct SessionBook: Equatable, Codable {
     /// for the block that ended no earlier than this still ends it. A
     /// subagent's own answer (`restoring`) to a block raised while no turn
     /// was live puts the session back where it was: its work is not a turn.
-    private static func answer(_ session: inout Session, at ms: Int64, event: String, restoring: Bool = false) {
+    private static func answer(_ session: inout Session, at ms: Int64, event: String, restoring: Bool = false, prompted: Bool = false) {
         let held = session.heldTurn
+        // A prompt is the person at the keyboard: it answers every ask.
+        if !prompted, surfaceWaiting(&session) { return }
         if restoring, held == nil, let back = session.interrupted {
             restore(&session, back)
             return
@@ -894,11 +1018,10 @@ package struct SessionBook: Equatable, Codable {
             // `Notification` after the `PermissionRequest` the person
             // dismissed). After the vendor's own "resolved" the same ask
             // again is a new ask, and is raised.
-            // An answer given in Pulse shows no vendor prompt, so nothing
-            // echoes it: the same ask right after is a new ask.
             session.clearedBlock = dismissal
                 ? ClearedBlock(kind: block.kind, ask: block.ask, sinceMs: block.sinceMs, clearedMs: ms)
                 : nil
+            if surfaceWaiting(&session) { return true }
             if let held = session.heldTurn {
                 endTurn(&session, held: held)
             } else if let back = session.interrupted {
@@ -924,11 +1047,11 @@ package struct SessionBook: Equatable, Codable {
     private mutating func resolve(_ key: SessionKey, record: AttentionRecord) -> Bool {
         let ms = record.ms
         guard var session = sessions[key],
-              Self.clear(&session, at: ms, dismissal: record.isSetAside, event: record.event)
+              Self.clear(&session, at: ms, dismissal: record.kind == .dismiss, event: record.event)
         else { return false }
         if ms >= session.lastEventMs { session.lastEvent = record.event }
         session.lastEventMs = max(session.lastEventMs, ms)
-        let effect: Effect = record.kind == .done || record.event == AttentionRecord.answeredEvent ? .resolved
+        let effect: Effect = record.kind == .done ? .resolved
             : record.event == AttentionRecord.seenEvent ? .seen : .dismissed
         Self.hear(&session, Heard(ms: ms, event: record.event, effect: effect))
         sessions[key] = session

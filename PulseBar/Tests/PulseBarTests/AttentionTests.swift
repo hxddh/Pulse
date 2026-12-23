@@ -1620,7 +1620,7 @@ final class HooksInstallerTests: XCTestCase {
     func testClaudeAndCodexEntriesAreAsync() throws {
         try seedVendors()
         try HooksInstaller.install()
-        let files: [(String, Set<String>)] = [(".claude/settings.json", ["PermissionRequest"]), (".codex/hooks.json", ["SessionEnd"])]
+        let files: [(String, Set<String>)] = [(".claude/settings.json", []), (".codex/hooks.json", ["SessionEnd"])]
         for (path, exempt) in files {
             let text = try XCTUnwrap(read(path))
             let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
@@ -1737,7 +1737,7 @@ final class HooksInstallerTests: XCTestCase {
         )
         XCTAssertTrue(plugin.contains("export default {"))
         XCTAssertTrue(plugin.contains(#"id: "pulse","#))
-        XCTAssertTrue(plugin.contains("server: async ({ directory, client }) => ({"))
+        XCTAssertTrue(plugin.contains("server: async ({ directory }) => ({"))
         XCTAssertTrue(plugin.contains("setup: (ctx) => {"))
         XCTAssertTrue(plugin.contains("ctx.event.subscribe({ signal: controller.signal })"))
         XCTAssertTrue(plugin.contains("controller.abort()"), "the subscription ends when the plugin unloads")
@@ -2206,6 +2206,73 @@ final class HooksInstallerTests: XCTestCase {
         XCTAssertEqual(HooksSupport.inspect(.codex), .complete)
         HooksInstaller.uninstall()
         XCTAssertEqual(HooksSupport.inspect(.claude), .notInstalled)
+    }
+
+    /// What the person added after the install is theirs: installing again
+    /// and then removing never puts the first install's original back over
+    /// it.
+    func testAnEditBetweenTwoInstallsSurvivesTheUninstall() throws {
+        try write(".claude/settings.json", "{\n    \"model\": \"opus\"\n}\n")
+        try HooksInstaller.install(agents: [.claude])
+        let installed = try XCTUnwrap(read(".claude/settings.json"))
+        try write(".claude/settings.json", installed.replacingOccurrences(of: "\"opus\"", with: "\"sonnet\""))
+        try HooksInstaller.install(agents: [.claude])
+        XCTAssertEqual(HooksSupport.inspect(.claude), .complete)
+        HooksInstaller.uninstall(agents: [.claude])
+        let left = try XCTUnwrap(read(".claude/settings.json"))
+        XCTAssertTrue(left.contains("sonnet"), left)
+        XCTAssertFalse(HooksInstaller.containsPulseMarker(left), left)
+    }
+
+    /// A removal that could not write keeps its record: the next try still
+    /// knows the original.
+    func testARefusedRemovalKeepsItsRecord() throws {
+        let original = "{\n    \"model\": \"opus\"\n}\n"
+        try write(".claude/settings.json", original)
+        try HooksInstaller.install(agents: [.claude])
+        let installed = try XCTUnwrap(read(".claude/settings.json"))
+        try write(".claude/settings.json", installed + "}")
+        HooksInstaller.uninstall(agents: [.claude])
+        XCTAssertEqual(read(".claude/settings.json"), installed + "}", "broken JSON is left alone")
+        try write(".claude/settings.json", installed)
+        HooksInstaller.uninstall(agents: [.claude])
+        XCTAssertEqual(read(".claude/settings.json"), original)
+    }
+
+    /// Pulse 41 to 43 held Claude's `PermissionRequest` open for an answer.
+    /// That entry reads as needing an update, and an install puts it in the
+    /// background.
+    func testAHookThatStillHoldsAPermissionNeedsAnUpdate() throws {
+        try write(".claude/settings.json", "{}\n")
+        try HooksInstaller.install(agents: [.claude])
+        let text = try XCTUnwrap(read(".claude/settings.json"))
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        var hooks = try XCTUnwrap(root["hooks"] as? [String: Any])
+        var groups = try XCTUnwrap(hooks["PermissionRequest"] as? [[String: Any]])
+        var body = try XCTUnwrap((groups[0]["hooks"] as? [[String: Any]])?.first)
+        XCTAssertEqual(body["async"] as? Bool, true)
+        body["async"] = nil
+        body["timeout"] = 120
+        groups[0]["hooks"] = [body]
+        hooks["PermissionRequest"] = groups
+        root["hooks"] = hooks
+        try write(".claude/settings.json", String(decoding: try JSONSerialization.data(withJSONObject: root), as: UTF8.self))
+        XCTAssertTrue(HooksSupport.inspect(.claude).needsUpdate)
+        try HooksInstaller.install(agents: [.claude])
+        XCTAssertEqual(HooksSupport.inspect(.claude), .complete)
+        XCTAssertFalse(try XCTUnwrap(read(".claude/settings.json")).contains("120"))
+    }
+
+    /// The launcher prints for a person asking `--status` and for no hook:
+    /// nothing Pulse says can decide anything.
+    func testTheLauncherPrintsForNoHook() throws {
+        try write(".claude/settings.json", "{}\n")
+        try HooksInstaller.install(agents: [.claude])
+        let script = try String(contentsOf: HooksInstaller.launcherURL, encoding: .utf8)
+        XCTAssertTrue(script.contains("--decide) exit 0"), "an older module's question gets silence")
+        for name in AgentID.allCases.flatMap({ $0.spec.hooks.events.map(\.name) }) {
+            XCTAssertFalse(script.contains(name), "\(name) is special to the launcher")
+        }
     }
 
     func testOwnedModuleDriftIsDetectedAndAutoSyncedOnlyWhenUntouched() throws {

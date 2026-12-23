@@ -121,7 +121,7 @@ package enum Antigravity {
             // `fullyIdle: false`: the loop stopped but background tasks it
             // started still run — work going on, not the person's turn.
             if payload["fullyIdle"] as? Bool == false {
-                return HookReading(action: .status, sub: sub, note: "background tasks running")
+                return HookReading(action: .status, sub: sub, note: "background tasks running", meta: LineMeta(background: true))
             }
             return HookReading(action: .turn, sub: sub)
         default:

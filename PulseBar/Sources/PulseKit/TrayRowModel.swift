@@ -1,60 +1,71 @@
 import Foundation
 
-/// One session row as a pure value rendered directly inside the single flat
-/// popover (`TrayRowFace`). No separate detail screen, no 40-row timeline, no
-/// digest metadata, no conflict radar.
+/// One session row as a pure value (`TrayRowFace` draws it).
 ///
-/// - **Blocked row with a live `PendingDecision`**: renders an inline decision
-///   card showing the complete, untruncated command/request (with a red danger
-///   warning when `dangerous` is true) plus Allow / Deny / Terminal buttons.
-/// - **Blocked row without a live decision** (e.g. `AskUserQuestion`, Copilot,
-///   Pi, or after fallback): shows the full ask text + Terminal / Ignore.
-/// - **Running / Stalled / Done / Process-only row**: clean scannable row with
-///   1-line task/status/result and one-click terminal focus.
+/// The title is the job — the task's own words, else the project, else the
+/// agent — never a state word: the icon's lamp badge says the state. The
+/// place (agent · project · branch) and what it said last come under it.
+///
+/// A row that wants the person is a **card**: every wait, and the first
+/// result (`expanded`). A card shows the ask or the outcome whole, what the
+/// turn did, and its buttons. Every other row is two lines.
 package struct TrayRowModel: Equatable {
     package enum Action: Equatable {
-        case allow
-        case deny
         case focusTerminal
+        /// Ignore a wait; a result was looked at.
         case dismiss
-        case copyAsk
+        case copy
     }
 
-    package struct DecisionCard: Equatable {
-        /// Non-nil when a live UDS channel is waiting for Allow/Deny.
-        package var decisionID: String?
-        package var tool: String
-        /// Complete, untruncated command or question text.
-        package var fullText: String
-        package var dangerous: Bool
-        /// Return allows it, and Allow is the prominent button.
-        package var quickAllow: Bool = false
-        package var canDecideInPlace: Bool { decisionID != nil }
+    /// What the row says under its place.
+    package enum Summary: Equatable {
+        /// The agent's words, a step, a state.
+        case words(String)
+        /// Machine text: the command or question a wait is about.
+        case ask(String)
+        /// What a failed turn ended on.
+        case error(String)
+
+        package var text: String {
+            switch self {
+            case .words(let text), .ask(let text), .error(let text): return text
+            }
+        }
+    }
+
+    /// The agent's own plan, as a bar.
+    package struct Progress: Equatable {
+        package var done: Int
+        package var total: Int
+        package var fraction: Double { total > 0 ? min(1, max(0, Double(done) / Double(total))) : 0 }
     }
 
     package var key: SessionKey
     package var agent: AgentID
     package var lamp: Lamp
-    package var project: String
-    /// Non-empty when the working tree has a meaningful Git branch to distinguish
-    /// parallel worktrees (`main`/`master` omitted unless multiple branches exist).
-    package var branch: String?
-    package var headline: String
-    /// Secondary line for running/stalled/done/process-only rows; nil when empty.
-    package var subtitle: String?
-    package var subtitleIsError: Bool
-    /// Wait age for blocked rows ("12s"), elapsed time for running/done.
+    package var title: String
+    /// "Claude · Pulse · fix-login"; what the title already says is left out.
+    package var place: String
+    /// A two-line row's second line: the project, then the summary. The
+    /// icon already says the agent.
+    package var detail: String
+    package var summary: Summary?
+    /// "12m · 3 files changed · 2 calls refused"; nil when none is known.
+    package var facts: String?
+    package var progress: Progress?
+    /// How long it has waited or run; how long ago it finished or was heard.
     package var ageText: String
-    package var canFocus: Bool
+    package var isCard: Bool
     package var isBlocked: Bool
     package var isYourTurn: Bool
-    package var isProcessOnly: Bool
-    package var isRecent: Bool
-    /// Populated for every blocked row so the request is always readable inline.
-    package var decision: DecisionCard?
-    /// Transient feedback after a failed terminal-focus attempt.
+    package var isQuiet: Bool
+    package var canFocus: Bool
+    /// Said briefly after a click that did not land on the exact tab.
     package var actionNotice: RowNotice?
     package var accessibilityLabel: String
+
+    /// Something for the person to look at: its title is heavier.
+    package var isUnread: Bool { isBlocked || isYourTurn }
 
     package static func truncate(_ text: String, _ limit: Int) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,161 +75,134 @@ package struct TrayRowModel: Equatable {
 
     package struct Input {
         package var row: AgentRow
-        package var facts: SessionFacts = SessionFacts()
-        package var decision: PendingDecision? = nil
-        package var actionNotice: RowNotice? = nil
-        package var showBranch: Bool = false
+        package var facts: SessionFacts
+        package var actionNotice: RowNotice?
+        package var showBranch: Bool
+        /// The first result: drawn as a card.
+        package var expanded: Bool
         package var lang: ResolvedLanguage
         package var nowMs: Int64
 
         package init(
             row: AgentRow,
             facts: SessionFacts = SessionFacts(),
-            decision: PendingDecision? = nil,
             actionNotice: RowNotice? = nil,
             showBranch: Bool = false,
+            expanded: Bool = false,
             lang: ResolvedLanguage,
             nowMs: Int64
         ) {
             self.row = row
             self.facts = facts
-            self.decision = decision
             self.actionNotice = actionNotice
             self.showBranch = showBranch
+            self.expanded = expanded
             self.lang = lang
             self.nowMs = nowMs
         }
     }
 
     package static func make(_ input: Input) -> TrayRowModel {
-        let row = input.row
-        let facts = input.facts
-        let lang = input.lang
-        let nowMs = input.nowMs
+        let row = input.row, facts = input.facts, lang = input.lang
+        let title = row.usefulTask.map { truncate($0, 80) } ?? (row.project.isEmpty ? row.agent.displayName : row.project)
+        let place = [row.agent.displayName, row.project, input.showBranch ? row.branch : ""]
+            .filter { !$0.isEmpty && $0 != title }
+            .joined(separator: " · ")
+        let spot = [row.project, input.showBranch ? row.branch : ""].filter { !$0.isEmpty && $0 != title }
+        let isCard = row.isBlocked || (row.isYourTurn && input.expanded)
 
-        let project = row.project.isEmpty ? row.agent.displayName : row.project
-        let branch: String? = input.showBranch && !row.branch.isEmpty ? row.branch : nil
-        let headline = rowHeadline(row: row, facts: facts, project: project, lang: lang)
-
-        var decisionCard: DecisionCard?
-        var subtitle: String?
-        var subtitleIsError = false
-
-        if row.isBlocked {
-            let ask = (row.wait?.ask ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if let live = input.decision {
-                decisionCard = DecisionCard(
-                    decisionID: live.id,
-                    tool: live.tool,
-                    fullText: live.fullText,
-                    dangerous: live.dangerous,
-                    quickAllow: live.quickAllow
-                )
-            } else {
-                let kindLabel = row.wait.map { L10n.waitKind($0.kind, lang) } ?? L10n.t(.needsYou, lang)
-                let text = ask.isEmpty ? kindLabel : ask
-                let dangerous = DecisionSafety.isDangerous(text: text)
-                decisionCard = DecisionCard(
-                    decisionID: nil,
-                    tool: "",
-                    fullText: text,
-                    dangerous: dangerous
-                )
-            }
-        } else if row.isYourTurn {
-            if facts.failedTurn, !facts.lastError.isEmpty {
-                subtitle = truncate(String(format: L10n.t(.failedTurnLine, lang), facts.lastError), 110)
-                subtitleIsError = true
-            } else if !facts.lastWords.isEmpty {
-                subtitle = truncate(facts.lastWords, 110)
-            } else {
-                subtitle = L10n.t(.yourTurn, lang)
-            }
-        } else if row.isStalled {
-            subtitle = stepSubtitle(facts: facts, lang: lang) ?? L10n.t(.stalledQuiet, lang)
-        } else if row.isRunning {
-            subtitle = stepSubtitle(facts: facts, lang: lang)
-        } else if row.isProcessOnly {
-            subtitle = L10n.t(.processOnlyN, lang)
-        } else if case .recent(let reason) = row.status {
-            // What it last said, when it said something; else why it is
-            // quiet.
-            switch reason {
-            case .dismissedWait:
-                subtitle = row.usefulTask == nil ? nil : L10n.t(.recentDismissed, lang)
-            case .silent, .quiet:
-                subtitle = stepSubtitle(facts: facts, lang: lang)
-            case .atPrompt, .ended:
-                subtitle = facts.lastWords.isEmpty ? nil : truncate(facts.lastWords, 110)
-            }
-        }
-
-        // One fact once: a second line that says what the first does goes.
-        if subtitle == headline { subtitle = nil }
-        let ageText = rowAge(row: row, facts: facts, nowMs: nowMs, lang: lang)
-        let a11y = [row.agent.displayName, project, headline, subtitle ?? decisionCard?.fullText ?? "", ageText]
-            .filter { !$0.isEmpty }
-            .joined(separator: ", ")
+        var summary = Self.summary(row: row, facts: facts, limit: isCard ? 600 : 110, lang: lang)
+        if summary?.text == title { summary = nil }
+        let outcome = row.isYourTurn ? turnFacts(row: row, facts: facts, lang: lang) : ""
+        let progress = row.isRunning ? facts.turnPlan.map { Progress(done: $0.done, total: $0.total) } : nil
+        let age = rowAge(row: row, facts: facts, nowMs: input.nowMs, lang: lang)
+        let state = L10n.t(row.lamp.accessibilityKey, lang)
+        let spoken = [state, title, place, summary?.text ?? "", outcome, age]
+        var said: [String] = []
+        for part in spoken where !part.isEmpty && !said.contains(part) { said.append(part) }
 
         return TrayRowModel(
             key: row.key,
             agent: row.agent,
             lamp: row.lamp,
-            project: project,
-            branch: branch,
-            headline: headline,
-            subtitle: subtitle,
-            subtitleIsError: subtitleIsError,
-            ageText: ageText,
-            canFocus: row.canFocusTerminal,
+            title: title,
+            place: place,
+            detail: (spot + [summary?.text ?? ""]).filter { !$0.isEmpty }.joined(separator: " · "),
+            summary: summary,
+            facts: outcome.isEmpty ? nil : outcome,
+            progress: progress,
+            ageText: age,
+            isCard: isCard,
             isBlocked: row.isBlocked,
             isYourTurn: row.isYourTurn,
-            isProcessOnly: row.isProcessOnly,
-            isRecent: row.isRecent,
-            decision: decisionCard,
+            isQuiet: row.isQuiet,
+            canFocus: row.canFocusTerminal,
             actionNotice: input.actionNotice,
-            accessibilityLabel: a11y
+            accessibilityLabel: said.joined(separator: ", ")
         )
     }
 
-    private static func rowHeadline(row: AgentRow, facts: SessionFacts, project: String, lang: ResolvedLanguage) -> String {
-        if let task = row.usefulTask {
-            return truncate(task, 56)
-        }
-        if row.isBlocked {
-            return row.wait.map { L10n.waitKind($0.kind, lang) } ?? L10n.t(.needsYou, lang)
-        }
-        // Its last words are the subtitle: never said twice.
-        if row.isYourTurn {
-            return L10n.t(.yourTurn, lang)
-        }
-        if case .recent(let reason) = row.status {
-            switch reason {
-            case .dismissedWait: return L10n.t(.recentDismissed, lang)
-            case .silent, .quiet: return L10n.t(.stalledQuiet, lang)
-            case .atPrompt, .ended: return L10n.t(.timelineAtPrompt, lang)
+    private static func summary(row: AgentRow, facts: SessionFacts, limit: Int, lang: ResolvedLanguage) -> Summary? {
+        func t(_ key: L10n.Key) -> String { L10n.t(key, lang) }
+        switch row.status {
+        case .needsYou(let block):
+            let ask = block.ask.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ask.isEmpty ? .words(L10n.waitKind(block.kind, lang)) : .ask(ask)
+        case .yourTurn(_, let failed):
+            if failed {
+                guard !facts.lastError.isEmpty else { return .error(t(.failedTurn)) }
+                return .error(truncate(String(format: t(.failedTurnLine), facts.lastError), limit))
             }
+            return .words(facts.lastWords.isEmpty ? t(.yourTurn) : truncate(facts.lastWords, limit))
+        case .running(let stalled):
+            if let plan = facts.turnPlan { return .words(truncate(planLine(plan, lang: lang), limit)) }
+            if let step = stepLine(facts) { return .words(step) }
+            return stalled ? .words(t(.stalledQuiet)) : nil
+        case .processOnly:
+            return .words(t(.processOnlyN))
+        case .recent(.dismissedWait):
+            return .words(t(.recentDismissed))
+        case .recent(.silent), .recent(.quiet):
+            return .words(stepLine(facts) ?? t(.stalledQuiet))
+        case .recent(.atPrompt), .recent(.ended):
+            return facts.lastWords.isEmpty ? nil : .words(truncate(facts.lastWords, limit))
         }
-        return L10n.t(row.isProcessOnly ? .processOnly : .running, lang)
     }
 
-    private static func stepSubtitle(facts: SessionFacts, lang: ResolvedLanguage) -> String? {
-        if let live = facts.runningSteps.last {
-            let label = live.target.isEmpty ? live.tool : "\(live.tool) · \(live.target)"
-            return truncate(label, 88)
+    /// "Step 4 of 7 · Write the tests" — the item being done, counted from
+    /// one; all done reads as the last.
+    package static func planLine(_ plan: SessionBook.PlanProgress, lang: ResolvedLanguage) -> String {
+        let at = min(plan.total, plan.done + 1)
+        let line = String(format: L10n.t(.planLine, lang), at, plan.total)
+        return plan.now.isEmpty ? line : line + " · " + plan.now
+    }
+
+    /// What the finished turn did, only as far as its own events said.
+    package static func turnFacts(row: AgentRow, facts: SessionFacts, lang: ResolvedLanguage) -> String {
+        func t(_ key: L10n.Key) -> String { L10n.t(key, lang) }
+        var bits: [String] = []
+        if let since = row.turnSinceMs, facts.turnStartMs > 0, since - facts.turnStartMs >= 60_000 {
+            bits.append(String(format: t(.factTook), L10n.duration(Double(since - facts.turnStartMs) / 1000, lang)))
         }
-        if let step = facts.lastStep {
-            let label = step.target.isEmpty ? step.tool : "\(step.tool) · \(step.target)"
-            return truncate(label, 88)
+        let files = facts.turnFiles.count
+        if files > 0 { bits.append(String(format: t(files == 1 ? .factFile : .factFiles), files)) }
+        if facts.turnDenied > 0 {
+            bits.append(String(format: t(facts.turnDenied == 1 ? .factDenied1 : .factDenied), facts.turnDenied))
         }
-        return nil
+        if facts.background { bits.append(t(.factBackground)) }
+        return bits.joined(separator: " · ")
+    }
+
+    private static func stepLine(_ facts: SessionFacts) -> String? {
+        guard let step = facts.runningSteps.last ?? facts.lastStep else { return nil }
+        return truncate(step.target.isEmpty ? step.tool : "\(step.tool) · \(step.target)", 88)
     }
 
     private static func rowAge(row: AgentRow, facts: SessionFacts, nowMs: Int64, lang: ResolvedLanguage) -> String {
         if let since = row.wait?.sinceMs, since > 0 {
             return L10n.duration(max(0, Double(nowMs - since) / 1000.0), lang)
         }
-        if case .yourTurn(let since) = row.status, since > 0 {
+        if let since = row.turnSinceMs, since > 0 {
             return L10n.ago(min(since, nowMs), nowMs: nowMs, lang)
         }
         if facts.turnStartMs > 0, row.isRunning {

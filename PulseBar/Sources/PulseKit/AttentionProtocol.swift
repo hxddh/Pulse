@@ -157,15 +157,6 @@ package struct AttentionRecord: Equatable, Sendable {
     /// The `event` of the app's own "your turn, seen" (the person went to a
     /// finished session).
     package static let seenEvent = "pulse.seen"
-    /// The `event` of an answer the person gave in Pulse (Allow / Deny,
-    /// delivered to the agent's hook): the vendor's prompt is closed, so it
-    /// clears the block as the vendor's own `done` would — never "ignored".
-    package static let answeredEvent = "pulse.answered"
-
-    /// A `dismiss` line that sets a wait aside without answering it — the
-    /// vendor's prompt may still be open (⌘D, a banner's "Ignore").
-    package var isSetAside: Bool { kind == .dismiss && event != Self.answeredEvent }
-
     /// The app's own `dismiss`: under exactly the session the row carried —
     /// an empty one, with its folder, clears only that agent's session-less
     /// entry there — so the vendor's echo of the same ask stays cleared.
@@ -431,7 +422,9 @@ package enum StepCategory: String, Sendable, CaseIterable, Hashable, Codable {
 
 /// The `meta` column: small structured facts a line carries, `k=v` pairs
 /// separated by `;`, in a fixed order — `plan=<done>/<total>`,
-/// `planNow=<the item in progress>`, `err=<a failed tool's first error
+/// `planNow=<the item in progress>`, `task=<id>:<status>` (one item of a
+/// task list told a call at a time), `bg=1` (the turn ended, handed-off work
+/// still runs), `denied=1` (auto mode refused the call), `err=<a failed tool's first error
 /// line>`, `src=<why the session started>`, `why=<why it ended>`,
 /// `type=<the subagent's type>`, `files=<path|path…>` (a batch of changed
 /// files), `name=<the vendor's name for the session>`. Every value is one
@@ -453,7 +446,31 @@ package struct LineMeta: Hashable, Sendable, Codable {
         }
     }
 
+    /// One item of an agent's task list, told by the call that made or moved
+    /// it; `status` nil when the call said none.
+    package struct TaskMark: Hashable, Sendable, Codable {
+        package enum Status: String, Sendable, Codable {
+            case pending, inProgress = "in_progress", completed, deleted
+        }
+
+        package var id: String
+        package var status: Status?
+
+        package init?(id: String, status: Status?) {
+            let clean = id.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" }
+            guard !clean.isEmpty, clean.count == id.unicodeScalars.count, clean.count <= 40 else { return nil }
+            self.id = id
+            self.status = status
+        }
+    }
+
     package var plan: Plan?
+    /// The task-list item this call made or moved.
+    package var task: TaskMark?
+    /// The turn ended, and work the agent handed off still runs.
+    package var background = false
+    /// The vendor's auto mode refused this call.
+    package var denied = false
     /// The plan item in progress, its first line.
     package var planNow: String
     /// A failed tool's (or a session's) error, its first line.
@@ -486,9 +503,13 @@ package struct LineMeta: Hashable, Sendable, Codable {
 
     package init(
         plan: Plan? = nil, planNow: String = "", err: String = "", src: String = "", why: String = "",
-        agentType: String = "", files: [String] = [], name: String = "", branch: String = ""
+        agentType: String = "", files: [String] = [], name: String = "", branch: String = "",
+        task: TaskMark? = nil, background: Bool = false, denied: Bool = false
     ) {
         self.plan = plan
+        self.task = task
+        self.background = background
+        self.denied = denied
         self.planNow = planNow
         self.err = err
         self.src = src
@@ -512,6 +533,9 @@ package struct LineMeta: Hashable, Sendable, Codable {
             if !clean.isEmpty { pairs.append(key + "=" + Self.escape(clean)) }
         }
         add("planNow", planNow, Self.planNowLimit)
+        if let task { pairs.append("task=\(task.id)" + (task.status.map { ":" + $0.rawValue } ?? "")) }
+        if background { pairs.append("bg=1") }
+        if denied { pairs.append("denied=1") }
         add("err", err, Self.errLimit)
         add("src", Self.token(src), Self.tokenLimit)
         add("why", Self.token(why), Self.tokenLimit)
@@ -544,6 +568,13 @@ package struct LineMeta: Hashable, Sendable, Codable {
                 if parts.count == 2, let done = Int(parts[0]), let total = Int(parts[1]) {
                     plan = Plan(done: done, total: total)
                 }
+            case "task":
+                let parts = raw.split(separator: ":", maxSplits: 1).map(String.init)
+                if let id = parts.first {
+                    task = TaskMark(id: id, status: parts.count > 1 ? TaskMark.Status(rawValue: parts[1]) : nil)
+                }
+            case "bg": background = raw == "1"
+            case "denied": denied = raw == "1"
             case "planNow": planNow = Self.clean(Self.unescape(raw), limit: Self.planNowLimit)
             case "err": err = Self.clean(Self.unescape(raw), limit: Self.errLimit)
             case "src": src = Self.token(Self.unescape(raw))

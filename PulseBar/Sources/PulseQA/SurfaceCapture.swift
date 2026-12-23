@@ -59,8 +59,11 @@ enum SurfaceCapture {
             return AnyView(TrayHeaderFace(model: model) { _ in })
         case .notice(let model):
             return AnyView(TrayNoticeFace(model: model) { _ in })
-        case .settings(let model):
-            return AnyView(SettingsFace(model: model) { _ in }.frame(height: 760))
+        case .settings(let model, let page, let diagnostics):
+            return AnyView(
+                SettingsFace(model: model, page: page, diagnosticsOpen: diagnostics) { _ in }
+                    .frame(height: diagnostics ? 760 : SettingsWindowController.size.height)
+            )
         }
     }
 
@@ -71,6 +74,8 @@ enum SurfaceCapture {
                 .frame(width: width)
                 .padding(16)
                 .background(Color(nsColor: .windowBackgroundColor))
+                // As the person sees it: in the key window, not a dimmed one.
+                .environment(\.controlActiveState, .key)
         )
         let host = NSHostingView(rootView: framed)
         host.appearance = appearance
@@ -90,11 +95,22 @@ enum SurfaceCapture {
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         host.displayIfNeeded()
         defer { window.orderOut(nil) }
-        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
+        guard let bitmap = retinaBitmap(size: host.bounds.size) else { return nil }
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let image = NSImage(size: host.bounds.size)
         image.addRepresentation(bitmap)
         return image
+    }
+
+    /// Two pixels a point, whatever screen the runner has.
+    static func retinaBitmap(size: NSSize) -> NSBitmapImageRep? {
+        let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        )
+        bitmap?.size = size
+        return bitmap
     }
 
     /// Every fixture stacked with its name above it.

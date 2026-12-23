@@ -23,7 +23,7 @@ final class PulseNotifyDelegate: NSObject, UNUserNotificationCenterDelegate {
         let agent = info["agent"] as? String ?? ""
         let session = info["session"] as? String ?? ""
         let rowKey = info["rowKey"] as? String ?? ""
-        let decisionID = info["decisionID"] as? String ?? ""
+        let bannerID = response.notification.request.identifier
         let intent = BannerIntent.decide(
             actionID: response.actionIdentifier,
             dismissActionID: UNNotificationDismissActionIdentifier
@@ -31,14 +31,12 @@ final class PulseNotifyDelegate: NSObject, UNUserNotificationCenterDelegate {
         DispatchQueue.main.async {
             let notifier = AppServices.store.notifier
             switch intent {
-            case .allow:
-                notifier.handleBannerDecision(rowKey: rowKey, decisionID: decisionID, verdict: .allow)
-            case .deny:
-                notifier.handleBannerDecision(rowKey: rowKey, decisionID: decisionID, verdict: .deny)
             case .go:
                 notifier.handleBannerClick(agent: agent, session: session, rowKey: rowKey)
             case .ignore:
                 notifier.handleBannerIgnore(rowKey: rowKey)
+            case .seen:
+                notifier.handleBannerSeen(bannerID: bannerID)
             case .nothing:
                 break
             }
@@ -55,28 +53,10 @@ enum PulseNotify {
     nonisolated(unsafe) private static let delegate = PulseNotifyDelegate()
 
     static let waitingCategoryID = "pulse.waiting"
-    /// Used ONLY when a live pending decision fits completely untruncated on
-    /// one line and is not dangerous (`DecisionSafety.canApproveFromBanner`).
-    static let decisionCategoryID = "pulse.decision"
+    static let resultCategoryID = "pulse.result"
 
     static func registerCategories(lang: ResolvedLanguage) {
         guard let center else { return }
-        let allow = UNNotificationAction(
-            identifier: BannerIntent.allowActionID,
-            title: L10n.t(.decisionAllow, lang),
-            // Never from a locked screen.
-            options: [.authenticationRequired]
-        )
-        let deny = UNNotificationAction(
-            identifier: BannerIntent.denyActionID,
-            title: L10n.t(.decisionDeny, lang),
-            options: [.destructive]
-        )
-        let review = UNNotificationAction(
-            identifier: BannerIntent.goActionID,
-            title: L10n.t(.decisionViewInPulse, lang),
-            options: [.foreground]
-        )
         let focus = UNNotificationAction(
             identifier: BannerIntent.goActionID,
             title: L10n.t(.notifFocus, lang),
@@ -87,9 +67,14 @@ enum PulseNotify {
             title: L10n.t(.ignoreWait, lang),
             options: []
         )
-        let decisionCategory = UNNotificationCategory(
-            identifier: decisionCategoryID,
-            actions: [allow, deny, review],
+        let seen = UNNotificationAction(
+            identifier: BannerIntent.seenActionID,
+            title: L10n.t(.markSeen, lang),
+            options: []
+        )
+        let resultCategory = UNNotificationCategory(
+            identifier: resultCategoryID,
+            actions: [focus, seen],
             intentIdentifiers: [],
             options: []
         )
@@ -99,7 +84,7 @@ enum PulseNotify {
             intentIdentifiers: [],
             options: []
         )
-        center.setNotificationCategories([decisionCategory, waitingCategory])
+        center.setNotificationCategories([resultCategory, waitingCategory])
     }
 
     static func configure(onAuthorization: @escaping (Bool?) -> Void) {
@@ -165,7 +150,6 @@ enum PulseNotify {
         agent: String,
         session: String = "",
         rowKey: String = "",
-        allowDecisionID: String? = nil,
         completion: @escaping (Bool) -> Void = { _ in }
     ) {
         guard let center else {
@@ -184,14 +168,38 @@ enum PulseNotify {
             content.interruptionLevel = .timeSensitive
         }
         if !rowKey.isEmpty || !agent.isEmpty {
-            content.categoryIdentifier = allowDecisionID != nil ? decisionCategoryID : waitingCategoryID
+            content.categoryIdentifier = waitingCategoryID
         }
         var info: [String: Any] = [:]
         if !agent.isEmpty { info["agent"] = agent }
         if !session.isEmpty { info["session"] = session }
         if !rowKey.isEmpty { info["rowKey"] = rowKey }
-        if let allowDecisionID { info["decisionID"] = allowDecisionID }
         content.userInfo = info
+        add(content, id: id, to: center, completion: completion)
+    }
+
+    /// A result is news, not a question: no sound, and never time sensitive.
+    static func postResult(_ banner: ResultBanner, completion: @escaping (Bool) -> Void = { _ in }) {
+        guard let center else {
+            completion(false)
+            return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = ContentSanitizer.redact(banner.title)
+        if !banner.subtitle.isEmpty { content.subtitle = ContentSanitizer.redact(banner.subtitle) }
+        content.body = ContentSanitizer.redact(banner.body)
+        content.threadIdentifier = "pulse.results"
+        content.categoryIdentifier = resultCategoryID
+        if let target = banner.target {
+            content.userInfo = ["agent": target.agent.rawValue, "rowKey": target.description]
+        }
+        add(content, id: banner.id, to: center, completion: completion)
+    }
+
+    private static func add(
+        _ content: UNMutableNotificationContent, id: String, to center: UNUserNotificationCenter,
+        completion: @escaping (Bool) -> Void
+    ) {
         let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         let deliver = Unchecked(completion)
         center.add(req) { error in

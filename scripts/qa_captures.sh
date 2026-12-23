@@ -3,7 +3,7 @@
 #
 #   ./scripts/qa_captures.sh            # both modes
 #   ./scripts/qa_captures.sh surfaces   # every surface fixture (tray rows, the
-#                                       # header, the notice, the detail page,
+#                                       # header, the notice, each page of
 #                                       # Settings) in zh/en × light/dark, with
 #                                       # a contact sheet and a manifest per pass
 #   ./scripts/qa_captures.sh status     # the tray and the menu-bar lamp
@@ -157,7 +157,7 @@ status_captures() {
   mkdir -p "$out"
   for pass in "zh light" "en dark"; do
     local language="${pass% *}" appearance="${pass#* }"
-    for fixture in status-waiting status-running status-stalled status-turn; do
+    for fixture in results status-waiting status-running status-stalled status-turn; do
       local suffix="$fixture-$language-$appearance"
       local tray="$out/$suffix-tray.png" lamp="$out/$suffix-lamp.png"
       echo "--- status $suffix ---"

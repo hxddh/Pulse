@@ -48,7 +48,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         self.ui = ui
         hosting = NSHostingController(rootView: TrayView(store: store, ui: ui))
         // The popover takes the tray's ideal size, and follows it as rows
-        // come and go or a decision card opens.
+        // come and go or a card opens.
         hosting.sizingOptions = [.preferredContentSize]
         super.init()
         popover.behavior = .transient
@@ -187,7 +187,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     func show() {
         // Already open: a reveal (a banner, a jump) is applied in place —
-        // even over an open decision card — and nothing else resets.
+        // even over an open card — and nothing else resets.
         if popover.isShown {
             ui.applyPendingReveal()
             return
@@ -296,10 +296,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             let chars = event.charactersIgnoringModifiers ?? ""
             if command, chars.lowercased() == "c",
                let selected = self.ui.selectedRow,
-               selected.isBlocked {
+               selected.isBlocked || selected.isYourTurn {
                 let hasSelection = (event.window?.firstResponder as? NSTextView)?.selectedRange().length ?? 0 > 0
                 if !hasSelection {
-                    self.store.copyAsk(selected)
+                    self.store.copyWords(selected)
                     return nil
                 }
             }
@@ -326,8 +326,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         // `contentTintColor` stays nil so AppKit keeps the adjacent title
         // readable against the actual menu bar appearance.
         button.contentTintColor = nil
-        // The icon alone unless something is blocked; then how many and how
-        // long the oldest has waited ("2 · 4m").
+        // The icon alone, unless something is blocked — how many and how
+        // long the oldest has waited ("2 · 4m") — or several results are in.
         if button.title != snapshot.title { button.title = snapshot.title }
         // One line: the rule that set the lamp.
         button.toolTip = snapshot.tooltip

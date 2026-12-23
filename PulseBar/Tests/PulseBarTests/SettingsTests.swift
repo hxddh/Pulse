@@ -38,6 +38,7 @@ struct PulseSettingsTests {
         original.hooksNudgeOff = true
         original.globalShortcut = false
         original.shortcut = .optionCommandP
+        original.resultBanners = false
         original.quietUntilMs = 1_700_000_000_000
         #expect(original.isQuiet(at: 1_699_999_000_000))
         #expect(!original.isQuiet(at: 1_700_000_000_000))
@@ -52,6 +53,7 @@ struct PulseSettingsTests {
         #expect(!d.launchAtLogin)
         #expect(!d.hooksNudgeOff)
         #expect(d.globalShortcut, "the shortcut is on until turned off")
+        #expect(d.resultBanners, "a long turn that finished is told")
         #expect(d.quietUntilMs == 0)
         let reparsed = try roundTrip(d)
         #expect(reparsed == d)
@@ -63,7 +65,7 @@ struct PulseSettingsTests {
         let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let keys = Set(object?.keys.map { $0 } ?? [])
         #expect(keys == [
-            "launchAtLogin", "hooksNudgeOff", "globalShortcut", "shortcut", "quietUntilMs",
+            "launchAtLogin", "hooksNudgeOff", "globalShortcut", "shortcut", "resultBanners", "quietUntilMs",
         ])
     }
 
@@ -125,19 +127,21 @@ struct PulseSettingsTests {
     }
 }
 
-/// The Settings page as a value: one page of three sections, deep links,
-/// Install all / Remove all.
+/// Settings as a value: three pages, deep links, connect and disconnect.
 @Suite("Settings model")
 struct SettingsModelTests {
-    @Test func settingsIsOnePageOfThreeSections() {
-        #expect(SettingsModel.sections == [.general, .notifications, .hooks])
-        let titles = SettingsModel.sections.map { SettingsModel.title($0, lang: .zh) }
-        #expect(Set(titles).count == titles.count, "every section has its own name")
+    @Test func settingsIsThreePagesWithTheirOwnNames() {
+        #expect(SettingsModel.Page.allCases == [.general, .agents, .about])
+        for lang in [ResolvedLanguage.en, .zh] {
+            let titles = SettingsModel.Page.allCases.map { SettingsModel.title($0, lang: lang) }
+            #expect(Set(titles).count == titles.count)
+        }
+        #expect(Set(SettingsModel.Page.allCases.map(SettingsModel.symbol)).count == 3)
     }
 
-    @Test func deepLinksLandOnTheirSection() {
-        #expect(SettingsModel.section(for: .waitingSignals) == .hooks)
-        #expect(SettingsModel.section(for: .notifications) == .notifications)
+    @Test func deepLinksLandOnTheirPage() {
+        #expect(SettingsModel.page(for: .waitingSignals) == .agents)
+        #expect(SettingsModel.page(for: .notifications) == .general)
     }
 
     @Test func notificationsSayWhatMacOSAllows() {
@@ -155,8 +159,7 @@ struct SettingsModelTests {
         #expect(model.lang == .en)
     }
 
-    /// Hooks are installed and removed for every agent at once; a line per
-    /// agent says its state, never offers its own button.
+    /// The two buttons that act on every agent at once.
     @Test func theHookButtonsAreInstallAllAndRemoveAll() {
         #expect(SettingsModel.hooksJob(.installHooks) == .install)
         #expect(SettingsModel.hooksJob(.uninstallHooks) == .uninstall)

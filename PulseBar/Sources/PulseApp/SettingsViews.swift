@@ -1,6 +1,6 @@
-// Settings: four clean controls on one page — Launch at login, Global
-// shortcut, Quiet / Notifications, and Hooks connection — plus a minimal
-// footer. `SettingsFace` renders a pure `SettingsModel` value.
+// Settings: three pages behind a toolbar, as the system's own apps have —
+// General, Agents, About. `SettingsFace` renders one page of a pure
+// `SettingsModel`.
 
 import AppKit
 import SwiftUI
@@ -8,18 +8,13 @@ import SwiftUI
 @MainActor
 struct SettingsView: View {
     let store: StatusStore
-
-    init(store: StatusStore) {
-        self.store = store
-    }
+    let page: SettingsModel.Page
 
     var body: some View {
-        SettingsFace(
-            model: store.settingsModel,
-            focusToken: store.settingsFocus.token
-        ) { action in
+        SettingsFace(model: store.settingsModel, page: page) { action in
             store.performSettings(action)
         }
+        .frame(width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
         .onAppear {
             store.probeHooks()
             store.refreshPresentAgents()
@@ -60,9 +55,10 @@ extension StatusStore {
             absentAgents: SettingsModel.absentAgents(connections: connections, present: presentAgents),
             version: build.isEmpty ? PulseVersion.about : "\(PulseVersion.about) · \(build)",
             buildWarning: warning,
-            focus: settingsFocus.target.map(SettingsModel.section(for:))
+            focus: settingsFocus.target.map(SettingsModel.page(for:))
         )
         model.globalShortcut = settings.globalShortcut
+        model.resultBanners = settings.resultBanners
         model.shortcutNote = SettingsModel.shortcutNote(
             on: settings.globalShortcut, registered: shortcutRegistered, choice: settings.shortcut, lang: lang
         )
@@ -117,6 +113,7 @@ extension StatusStore {
         case .setShortcut(let choice): setShortcut(choice)
         case .setQuiet(let minutes): setQuiet(minutes: minutes)
         case .resumeQuiet: resumeQuiet()
+        case .setResultBanners(let on): set(\.resultBanners, on)
         case .openAutomationSettings: AutomationCheck.openSystemSettings()
         }
     }
@@ -126,31 +123,30 @@ extension StatusStore {
 
 struct SettingsFace: View {
     let model: SettingsModel
-    var focusToken: Int = 0
+    let page: SettingsModel.Page
+    @State var diagnosticsOpen = false
     let onAction: (SettingsModel.Action) -> Void
 
     private func t(_ key: L10n.Key) -> String { L10n.t(key, model.lang) }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            Form {
-                generalSection.id(SettingsModel.Section.general)
-                notificationsSection.id(SettingsModel.Section.notifications)
-                hooksSection.id(SettingsModel.Section.hooks)
+        Form {
+            switch page {
+            case .general:
+                generalSection
+                notificationsSection
+            case .agents:
+                agentsSection
+                diagnosticsSection
+            case .about:
                 aboutSection
             }
-            .formStyle(.grouped)
-            // `initial`: a window opened for one section scrolls to it on
-            // its first appearance too.
-            .onChange(of: focusToken, initial: true) { _, _ in
-                guard let focus = model.focus else { return }
-                withAnimation(PulseTheme.motion) { proxy.scrollTo(focus, anchor: .top) }
-            }
         }
+        .formStyle(.grouped)
     }
 
     private var generalSection: some View {
-        Section(t(.general)) {
+        Section {
             Toggle(t(.launchAtLogin), isOn: Binding(
                 get: { model.launchAtLogin },
                 set: { onAction(.setLaunchAtLogin($0)) }
@@ -213,6 +209,13 @@ struct SettingsFace: View {
                     Text(t(.notifyNotConfigured)).foregroundStyle(.secondary)
                 }
             }
+            Toggle(isOn: Binding(
+                get: { model.resultBanners },
+                set: { onAction(.setResultBanners($0)) }
+            )) {
+                Text(t(.resultBanners))
+                Text(t(.resultBannersHint))
+            }
             if let remaining = model.quietRemaining {
                 LabeledContent {
                     Button(t(.quietResume)) { onAction(.resumeQuiet) }
@@ -235,130 +238,123 @@ struct SettingsFace: View {
         }
     }
 
-    private var hooksSection: some View {
+    private var agentsSection: some View {
         Section {
-            HStack(spacing: PulseTheme.Space.s) {
-                Button(t(.installHooks)) { onAction(.installHooks) }
-                    .buttonStyle(.borderedProminent)
-                Spacer()
-                Button(t(.settingsTestConnection)) { onAction(.testConnection) }
-                if model.hooksInstalled {
-                    // The destructive "all" lives one click away, never
-                    // beside the default button.
-                    moreMenu {
-                        Button(t(.uninstallHooks), role: .destructive) { onAction(.uninstallHooks) }
-                    }
-                }
-            }
-            .disabled(model.hooksBusy)
-            Text(model.hooksStatus)
-                .font(PulseTheme.Font.caption)
-                .foregroundStyle(.secondary)
-            if let pingLine = model.pingLine {
-                Text(pingLine)
-                    .font(PulseTheme.Font.caption)
-                    .foregroundStyle(model.pingWarning ? PulseTheme.warning : .secondary)
-            }
             ForEach(model.hookAgents) { item in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: PulseTheme.Space.s) {
-                        AgentIconView(id: item.agent)
-                        Text(item.agent.displayName)
-                        Spacer()
-                        Text(item.state)
-                            .font(PulseTheme.Font.caption)
-                            .foregroundStyle(item.tone == .warning ? PulseTheme.warning : .secondary)
-                        // A row shows only the button it needs; removing is
-                        // in its menu, as a list in System Settings does.
-                        if item.installed {
-                            if item.connection.install.needsUpdate {
-                                Button(t(.updateOne)) { onAction(.installAgent(item.agent)) }
-                            }
-                            moreMenu {
-                                Button(t(.removeOne), role: .destructive) { onAction(.uninstallAgent(item.agent)) }
-                            }
-                        } else {
-                            Button(t(.installOne)) { onAction(.installAgent(item.agent)) }
+                Toggle(isOn: Binding(
+                    get: { item.installed },
+                    set: { onAction($0 ? .installAgent(item.agent) : .uninstallAgent(item.agent)) }
+                )) {
+                    HStack(spacing: PulseTheme.Space.m) {
+                        AgentIconView(id: item.agent, size: 20)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.agent.displayName)
+                            Text(item.state)
+                                .font(PulseTheme.Font.caption)
+                                .foregroundStyle(item.tone == .warning ? PulseTheme.warning : .secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if item.connection.install.needsUpdate {
+                            Spacer()
+                            Button(t(.updateOne)) { onAction(.installAgent(item.agent)) }
                         }
                     }
-                    .disabled(model.hooksBusy)
-                    if let noWaits = item.noWaits {
-                        Text(noWaits)
-                            .font(PulseTheme.Font.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if !item.detail.isEmpty {
-                        Text(item.detail)
-                            .font(PulseTheme.Font.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if let notUsed = item.notUsed {
-                        Text(notUsed)
-                            .font(PulseTheme.Font.caption)
-                            .foregroundStyle(.tertiary)
-                    }
                 }
-                .padding(.vertical, 2)
+                .toggleStyle(.switch)
             }
-            if let absent = SettingsModel.absentLine(model.absentAgents, lang: model.lang) {
-                Text(absent)
-                    .font(PulseTheme.Font.caption)
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(model.automation) { line in
-                HStack {
-                    Text(line.name)
-                        .font(PulseTheme.Font.caption)
-                    Spacer()
-                    Text(line.text)
-                        .font(PulseTheme.Font.caption)
-                        .foregroundStyle(line.warning ? PulseTheme.warning : .secondary)
-                    if line.warning {
-                        Button(t(.openAutomationSettings)) { onAction(.openAutomationSettings) }
-                    }
-                }
-            }
+            .disabled(model.hooksBusy)
         } header: {
-            Text(t(.settingsHooksSection))
+            HStack {
+                Text(t(.agentsSection))
+                Spacer()
+                if model.canConnectMore {
+                    Button(t(.installHooks)) { onAction(.installHooks) }
+                        .controlSize(.small)
+                        .disabled(model.hooksBusy)
+                }
+            }
         } footer: {
-            Text(t(.hooksHint))
-                .font(PulseTheme.Font.caption)
-                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: PulseTheme.Space.xs) {
+                Text(t(.hooksHint))
+                if let absent = SettingsModel.absentLine(model.absentAgents, lang: model.lang) {
+                    Text(absent)
+                }
+            }
+            .font(PulseTheme.Font.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    /// A borderless ellipsis pop-up for a row's secondary actions.
-    private func moreMenu<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        Menu(content: content) {
-            Image(systemName: "ellipsis.circle")
-                .foregroundStyle(.secondary)
+    /// What was heard and why something was not: only when it is looked for.
+    private var diagnosticsSection: some View {
+        Section {
+            DisclosureGroup(t(.diagnostics), isExpanded: $diagnosticsOpen) {
+                LabeledContent {
+                    Button(t(.settingsTestConnection)) { onAction(.testConnection) }
+                } label: {
+                    Text(model.hooksStatus)
+                    if let pingLine = model.pingLine {
+                        Text(pingLine)
+                            .foregroundStyle(model.pingWarning ? PulseTheme.warning : .secondary)
+                    }
+                }
+                ForEach(model.hookAgents) { item in
+                    let lines = [item.noWaits, item.detail, item.notUsed].compactMap { $0 }.filter { !$0.isEmpty }
+                    if !lines.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.agent.displayName)
+                            Text(lines.joined(separator: "\n"))
+                                .font(PulseTheme.Font.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                ForEach(model.automation) { line in
+                    LabeledContent {
+                        if line.warning {
+                            Button(t(.openAutomationSettings)) { onAction(.openAutomationSettings) }
+                        }
+                    } label: {
+                        Text(line.name)
+                        Text(line.text).foregroundStyle(line.warning ? PulseTheme.warning : .secondary)
+                    }
+                }
+                HStack {
+                    Button(t(.copyReport)) { onAction(.copyReport) }
+                    Spacer()
+                    if model.hooksInstalled {
+                        Button(t(.uninstallHooks), role: .destructive) { onAction(.uninstallHooks) }
+                            .disabled(model.hooksBusy)
+                    }
+                }
+            }
         }
-        .menuStyle(.button)
-        .buttonStyle(.borderless)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(t(.moreActions))
-        .accessibilityLabel(t(.moreActions))
     }
 
     private var aboutSection: some View {
         Section {
-            HStack {
-                VStack(alignment: .leading, spacing: PulseTheme.Space.xs) {
-                    Text(model.version)
+            VStack(spacing: PulseTheme.Space.s) {
+                Image(nsImage: NSApp?.applicationIconImage ?? NSImage())
+                    .resizable()
+                    .frame(width: 72, height: 72)
+                    .accessibilityHidden(true)
+                Text(model.version)
+                    .font(PulseTheme.Font.heading)
+                    .textSelection(.enabled)
+                    .multilineTextAlignment(.center)
+                if let warning = model.buildWarning {
+                    Text(warning)
                         .font(PulseTheme.Font.caption)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                    if let warning = model.buildWarning {
-                        Text(warning)
-                            .font(PulseTheme.Font.caption)
-                            .foregroundStyle(PulseTheme.warning)
-                    }
+                        .foregroundStyle(PulseTheme.warning)
+                        .multilineTextAlignment(.center)
                 }
-                Spacer()
-                Button(t(.copyReport)) { onAction(.copyReport) }
                 Button(t(.releases)) { onAction(.openReleases) }
+                    .padding(.top, PulseTheme.Space.xs)
             }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, PulseTheme.Space.m)
         }
     }
 }
@@ -368,32 +364,51 @@ struct SettingsFace: View {
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     static let shared = SettingsWindowController()
 
+    static let size = NSSize(width: 480, height: 460)
+
     private(set) var window: NSWindow?
-    private var hosting: NSHostingController<SettingsView>?
+    private let tabs = NSTabViewController()
+    /// The deep link last followed: a plain ⌘, stays on the page it was on.
+    private var followed = 0
     private(set) var isOpen = false
 
     func show(store: StatusStore) {
-        if let window, let hosting {
-            hosting.rootView = SettingsView(store: store)
-            window.title = store.tr(.settingsTitle)
-            present(window)
-            return
+        let window = self.window ?? make(store: store)
+        let focus = store.settingsFocus
+        if focus.token != followed, let target = focus.target {
+            followed = focus.token
+            select(SettingsModel.page(for: target))
         }
+        present(window)
+    }
 
-        let root = SettingsView(store: store)
-        let host = NSHostingController(rootView: root)
-        let win = NSWindow(contentViewController: host)
-        win.title = store.tr(.settingsTitle)
+    func select(_ page: SettingsModel.Page) {
+        guard let index = SettingsModel.Page.allCases.firstIndex(of: page), index < tabs.tabViewItems.count else { return }
+        tabs.selectedTabViewItemIndex = index
+    }
+
+    private func make(store: StatusStore) -> NSWindow {
+        // The system's own toolbar tabs; the window's title follows the page.
+        tabs.tabStyle = .toolbar
+        for page in SettingsModel.Page.allCases {
+            let host = NSHostingController(rootView: SettingsView(store: store, page: page))
+            host.sizingOptions = [.preferredContentSize]
+            host.title = SettingsModel.title(page, lang: store.lang)
+            let item = NSTabViewItem(viewController: host)
+            item.label = SettingsModel.title(page, lang: store.lang)
+            item.image = NSImage(systemSymbolName: SettingsModel.symbol(page), accessibilityDescription: nil)
+            tabs.addTabViewItem(item)
+        }
+        let win = NSWindow(contentViewController: tabs)
         win.identifier = NSUserInterfaceItemIdentifier("pulse-settings")
         win.styleMask = [.titled, .closable, .miniaturizable]
-        win.setContentSize(NSSize(width: 480, height: 540))
-        win.contentMinSize = NSSize(width: 440, height: 380)
+        win.toolbarStyle = .preference
+        win.setContentSize(Self.size)
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        hosting = host
         window = win
-        present(win)
+        return win
     }
 
     private func present(_ window: NSWindow) {
