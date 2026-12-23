@@ -1,6 +1,7 @@
 # Agent handoff — Pulse
 
-macOS menu-bar status lamp for coding agents: idle / running / needs you.
+macOS menu-bar lamp for coding agents: a result is in / needs you / running.
+Agents run to the end on their own now; people come back for results.
 This file says what is true now; a sentence with a version number belongs in
 CHANGELOG. Tests are the spec's proof — a behaviour is pinned by a test in
 its component's file, not by a document.
@@ -31,8 +32,11 @@ switches on an agent or spells a vendor word (`catalog_check`).
   `waiting`), and only from the vendor's own blocking event. Codex,
   Cursor and Antigravity cannot report one (`waiting: .none`): their blocked lines are
   `ignored`. A request nobody can be shown, or a notice that may be another
-  session's, is `ignored` too. A finished turn is "done" (好了): a quiet
-  count, never red, never a banner. Quiet mode stops banners, not the lamp.
+  session's, is `ignored` too. Quiet mode stops banners, not the lamp.
+- **A finished turn is a result** (做完了 / 出错了): blue, never red, kept until
+  somebody looked (at most a day). A silent banner only when the turn took
+  two minutes or failed (`ResultLedger`); one that background work
+  will wake again is not finished. A result says only what its events said.
 - **A subagent is not the person.** In the reducer it is a `Speaker`: it
   never answers a block it did not raise, never revives an ended turn, and
   its prompt is never the person's.
@@ -40,18 +44,10 @@ switches on an agent or spells a vendor word (`catalog_check`).
   `token_count` / `rate_limits` / `cost`. Pulse reads no vendor session
   file — only the hook configs it edits and, read-only, the settings that
   silence hooks (`offSwitches`).
-- **No judgment transfer, explicit human decisions only.** Pulse has no rules
-  engine and no auto-approve. Only Claude Code (`PermissionRequest`, sync hook
-  with 120s timeout, returning `hookSpecificOutput.decision`) and OpenCode
-  (1.x `client.permission.reply` / 2.x `ctx.permission.reply` via background
-  `pulse-hook --decide`) support explicit in-place Allow/Deny over the local
-  `0600` Unix domain socket (`pulse.sock`). Timeout, frontmost terminal, or
-  Pulse quit returns `.pass` (empty stdout, exit 0) so the agent falls back
-  cleanly to its native prompt. Dangerous commands are flagged red. Return
-  and a banner's Allow take only `quickAllow` — not dangerous, shown whole,
-  and a shell command that is one plain command (`isPlainCommand`); banners
-  also need one line `<= 96 chars`. Every answer names its request id.
-  All other agents remain strictly observe-only.
+- **Pulse never answers for the person.** Every agent is observe-only: no
+  allow, no deny, no rules engine. A wait shows the ask and takes the person
+  to the agent's own prompt; "ignore" and "looked at" write only Pulse's own
+  `dismiss` line.
 - **A lamp, not an orchestrator.** No dispatching, worktrees, checks or
   typing into terminals. A subprocess runs only on a click (`TerminalFocus`,
   `ConnectionTest`).
@@ -84,14 +80,13 @@ switches on an agent or spells a vendor word (`catalog_check`).
   (`ScanQuietTests`). Side effects live in `ScanEngine`, `WaitNotifier`,
   `StatusStore`.
 - **Observe-only hooks, reversibly.** Never a gating event
-  (`gatingEvents`); decision-capable events are installed async. Four owner
+  (`gatingEvents`); decision-capable events are installed async. Three owner
   exceptions: Copilot's synchronous `agentStop` / `postToolUse` print
-  nothing; Claude's `PermissionRequest` is synchronous (a contract's
-  `interactive` event) and is the only hook the launcher lets print — its
-  explicit verdict, or nothing. Third: every Antigravity hook is synchronous
+  nothing. Second:
+  every Antigravity hook is synchronous
   and decision-capable; the launcher discards its stdout and it exits 0, so
   it never decides (its `PreToolUse` and `PostInvocation` are never
-  installed). Fourth: Droid has no async hooks; the same launcher rule keeps
+  installed). Third: Droid has no async hooks; the same launcher rule keeps
   every one silent (its `PreToolUse` and `PreCompact` are never installed). Owned plugins read the event stream only and never throw or
   block. Every install reverts byte-for-byte; Codex's `config.toml` is never
   read. No environment variable is followed for a vendor's config folder —
@@ -104,19 +99,16 @@ switches on an agent or spells a vendor word (`catalog_check`).
 
 | Target | Holds |
 | --- | --- |
-| `PulseKit` (Foundation only) | adapters (with real JS templates in `Agents/JS/` synced via `scripts/sync_js_modules.py`), protocol, `EventLog`, `BookSnapshot`, `Decision` + `PulseSocket` (0600 POSIX `AF_UNIX`), receiver + installer, libproc, `SessionBook` → `TrayState`, every surface model, `L10n` |
+| `PulseKit` (Foundation only) | adapters (with real JS templates in `Agents/JS/` synced via `scripts/sync_js_modules.py`), protocol, `EventLog`, `BookSnapshot`, `PulseSocket` (0600 POSIX `AF_UNIX`: a ping and the front question), receiver + installer, libproc, `SessionBook` → `TrayState`, every surface model, `L10n` |
 | `PulseHook` | lightweight native hook receiver (`Contents/MacOS/pulse-hook`, links only `PulseKit` + `Foundation` + `Darwin` — zero AppKit) |
-| `PulseApp` | `DecisionBroker`, `ScanEngine`, `StatusStore`, `WaitNotifier`, `TerminalFocus`, `GlobalShortcut`, `AutomationCheck`, single flat 408pt `TrayView` + 4-control `SettingsViews`, resources (`PulseResources`, never `Bundle.module`) |
+| `PulseApp` | `SocketBridge`, `ScanEngine`, `StatusStore`, `WaitNotifier`, `TerminalFocus`, `GlobalShortcut`, `AutomationCheck`, single flat 408pt `TrayView` + three-page `SettingsViews`, resources (`PulseResources`, never `Bundle.module`) |
 | `PulseBar` | the shipping app executable |
 | `PulseQA` | fixtures, captures, preview, `QADriver` |
 
 Flow: hook line → `pulse.sock` ping + `AttentionWatcher` → `ScanEngine` applies
 lines past its cursor → `TrayState.project` → `StatusStore.land` (only changed
-values) → `WaitNotifier` (one banner per wait, withdrawn when it ends; Allow/Deny
-actions only when `decision.canBannerAllow`). Live permission requests for Claude
-Code & OpenCode connect over `pulse.sock` → `DecisionBroker` (frontmost check →
-immediate `.pass` if user is already in the terminal; else inline card in
-`TrayView`). Every key is a `SessionKey`; its `description` is the only string
+values) → `WaitNotifier` (one banner per wait and one per batch of results,
+withdrawn when they end). Every key is a `SessionKey`; its `description` is the only string
 that leaves the process.
 
 ```bash
@@ -128,7 +120,7 @@ node scripts/js_adapters_test.mjs
 
 Tests: one file per component (`CoreTests`, `VendorFormatTests`,
 `AttentionTests`, `SessionTests`, `NotifierTests`, `TrayTests`,
-`SettingsTests`, `DiagnosticsTests`, `EngineTests`, `DecisionTests`). A wrong state is fixed
+`SettingsTests`, `DiagnosticsTests`, `EngineTests`, `SocketTests`). A wrong state is fixed
 with a failing test, not a source gate. Copy rules are string tests
 (`CopyRuleTests`). A gate earns its place by guarding a real fact.
 A new surface comes with a pure model, a fixture and a capture.

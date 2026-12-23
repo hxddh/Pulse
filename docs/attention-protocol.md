@@ -97,7 +97,7 @@ record.
 | `ms` | Integer milliseconds since epoch, stamped by the writer |
 | `agent` | One of the nine `AgentID` raw values: `claude`, `codex`, `cursor`, `pi`, `copilot`, `opencode`, `antigravity`, `qwen`, `droid` (`cursor-agent` / `cursor_agent` read as `cursor`; `qwen-code` as `qwen`; `factory` / `factory-droid` as `droid`) |
 | `kind` | One of the kinds below, spelled exactly as listed |
-| `event` | The vendor's own name of the hook event that wrote the line (`PermissionRequest`, `tool_execution_end`, `session.status`); `pulse.dismiss` / `pulse.seen` / `pulse.answered` for the app's own `dismiss`. ≤64 chars. Read by nobody's state — it says where a line came from: Settings' "heard" and the report cite it (only when it is a name: letters, digits, `_ . : -`) |
+| `event` | The vendor's own name of the hook event that wrote the line (`PermissionRequest`, `tool_execution_end`, `session.status`); `pulse.dismiss` / `pulse.seen` for the app's own `dismiss`. ≤64 chars. Read by nobody's state — it says where a line came from: Settings' "heard" and the report cite it (only when it is a name: letters, digits, `_ . : -`) |
 | `session` | The vendor's session id; empty allowed (not for `tool`, `status`, `working`, `title`) |
 | `sub` | The vendor's id of the subagent (child agent) the event came from — Claude's and Codex's `agent_id`, Copilot's `agentId`, the OpenCode plugin's `subagent_id` (a child session's id; each adapter's `subagentKeys`); empty for the main agent. A subagent's line belongs to its session, but it is not the person: see the reader rules |
 | `cwd` | Absolute project path; empty allowed |
@@ -123,7 +123,10 @@ no value can end a pair, a list item or a column (`LineMeta`).
 | Key | Value | Written by |
 | --- | --- | --- |
 | `plan` | `<done>/<total>`: how many of the agent's plan items are completed, of how many (`0 ≤ done ≤ total`, `0 < total ≤ 9999`) | Claude's `TodoWrite` step, Codex's `update_plan` step, OpenCode 1.x `todo.updated` |
+| `task` | `<id>:<status>`: one plan item's move (`pending`, `in_progress`, `completed`, `deleted`); the reader counts them into the turn's plan | Claude's `TaskCreate` / `TaskUpdate` step |
 | `planNow` | The item in progress (`in_progress`), its first line, ≤120 chars | the same |
+| `bg` | `1`: the vendor says background work is still open | Claude's `Stop` |
+| `denied` | `1`: the agent's own auto mode refused a call | Claude's `PermissionDenied` |
 | `err` | An error's first line, ≤160 chars: a failed step's (Claude's `PostToolUseFailure` `error`, Copilot's `error`, Cursor's `failure_type`), a recoverable error's name (Copilot's `error.name`), an end's (Cursor's `error_message`) | the adapters |
 | `src` | Why the session started — Pulse's word (`resume`, `clear`, `compact`, `fork`; `StartSource`) or, unknown, the vendor's; a plain start writes none; ≤40 chars | a `start` line's `source` (Claude, Codex, Copilot; Pi's forwarded `reason`) |
 | `why` | Why it ended — Pulse's word (`clear`, `logout`, `exitAtPrompt`, `quit`, `closed`, `archived`, `error`; `EndReason`, mapped from the vendor's by the adapter) or, unknown, the vendor's, ≤40 chars | an `end` line's `reason` |
@@ -143,9 +146,10 @@ Examples:
 No fact moves a state: the reader keeps them (the main agent's latest plan,
 why the session started and ended, each subagent's type, the latest batch of
 files, a step's category and error) and the timeline keeps each heard line's.
-The tray shows a step's tool and target and a failed turn's error; the plan,
-the files and the subagent types are kept, written by the hooks, and shown
-nowhere today.
+The tray shows a step's tool and target, a failed turn's error, the plan's
+progress, how many files a finished turn changed, how many calls were
+refused and whether background work is open; the subagent types are kept
+and shown nowhere today.
 
 ## Kinds
 
@@ -158,7 +162,7 @@ nowhere today.
 | | `failed` | The turn ended on an error (message = the error): your turn, and the session's last error until the next turn starts |
 | | `idle` | It has sat at its prompt a while (Claude's `idle_prompt`, ~60 s after a turn): your turn only if the session was still working or blocked (an Esc on a prompt fires no Stop) or is new to Pulse — never revives a turn already seen |
 | Resolved | `done` | The vendor said its prompt closed (OpenCode `permission.replied`, Pi `ui_prompt_end`, Claude `elicitation_complete`): nothing is owed |
-| | `dismiss` | Pulse's own: the person set the wait aside (`pulse.dismiss`), looked at a finished turn (`pulse.seen`), or answered the wait in Pulse and the agent received it (`pulse.answered` — clears the block as the vendor's `done` would, back to work). Written by the app alone |
+| | `dismiss` | Pulse's own: the person set the wait aside (`pulse.dismiss`) or looked at a finished turn (`pulse.seen`). Written by the app alone |
 | Lifecycle | `start` | The session started or resumed (message = the vendor's name for it, when it has one — or the prompt a one-shot run was started with, Copilot's `initialPrompt`) |
 | | `working` | The user submitted a prompt (message = its text: the title's source) |
 | | `stopped` | The person stopped the run at the agent's own prompt (Pi's aborted `agent_settled`, Codex's `Interrupt`, Claude's `PostToolUseFailure` with `is_interrupt`, OpenCode's `MessageAbortedError` / `session.execution.interrupted` by the user, Cursor's aborted `stop`): the turn is over and nothing is owed — no last words, never "your turn" |

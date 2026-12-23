@@ -58,7 +58,9 @@ timeline's grouping is `SessionBook+Timeline.swift`. Property tests
   no UI state.
 - **`WaitNotifier`** (`@MainActor`, not observed): banner planning
   (`WaitingDelivery`), posting (`PulseNotify`), rate limiting, withdrawal and
-  clicks. Its bookkeeping is the pure `WaitLedger`, in memory only.
+  clicks. Its bookkeeping is the pure `WaitLedger` and `ResultLedger` (which
+  results earn a banner, and the few seconds in which they share one), in
+  memory only.
 - **`StatusStore`** (`@Observable`): only what views read — the snapshot,
   rows, settings, a few flags — and the intents views send; every decision
   is a pure model's (`TrayNoticeModel`, `BannerRoute`, `TrayRowModel`).
@@ -179,13 +181,14 @@ its pid (Pi), takes that pid when it is the hook's own parent.
 VoiceOver announcement of a new wait — and the tray: an `NSPopover`
 (`.transient`) anchored to the button whose content is the SwiftUI
 `TrayView` in an `NSHostingController` sized by its ideal size (rows, the
-header, at most one notice; a blocked row with a live decision is its
-inline card). Opening activates
+header, at most one notice, the fold of quiet rows, the Settings line; a
+blocked row and the first result are cards). Opening activates
 the app so the popover's window takes keys; a local key monitor, live while
 the popover is shown, hands every key to the pure `TrayKeys.reduce`
 (`TrayUI.handle`); closing with Esc, ⌘W or the button hands the keyboard
 back to the app that had it. The row's context menu shows each item's key.
-Settings is `SettingsWindowController` rendering `SettingsFace` from
+Settings is `SettingsWindowController`: an `NSTabViewController` with the
+system's toolbar tabs, each page a `SettingsFace` of the one
 `SettingsModel`.
 A row redraws on the tray's clock (`TimelineView`,
 every `TrayChrome.clock` seconds while the tray is open): their relative
