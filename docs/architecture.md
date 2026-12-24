@@ -156,7 +156,8 @@ Node's `process.title = "pi"` overwrites argv in place on macOS, leaving
 `node` with `["pi", "", …]`), on path-segment boundaries, deny lists first (`pi` is not `pip`,
 `pinentry-mac` is not Pi, Cursor's worker daemon is not a session). A
 wrapper and its child are one family; a service that serves many
-sessions (`AgentProcesses.isService`) is not a session and gets no row. It
+sessions (`AgentProcesses.isService`) is not a session and gets no row,
+nor does one started ahead of any (`unclaimedArguments`). It
 never runs `ps` or `lsof`. A
 `DispatchSource` exit source per session pid and per process-only row's
 pid (`ProcessExitWatch`) ends a session — and drops the row — the moment its
@@ -164,7 +165,8 @@ process exits; `AgentProcesses.stillRuns` catches a reused pid, asked off
 the main thread with each scan (`ScanEngine.goneSessions`).
 
 The projection lists one row per live conversation (`TrayState
-.sessionRows`): an ended session is not listed; of an agent that runs one
+.sessionRows`): an ended session is not listed, except for a result nobody
+has looked at (`Session.closed`: kept with no pid, claiming no process); of an agent that runs one
 session per process only the current session on a live pid is — the one
 that started or worked last (`currentOnProcess`); an older one only while it
 waits — and it stays, whatever its quiet reason, while its process lives;
@@ -200,7 +202,8 @@ every surface is a value with a fixture in
 
 The hook records where its session lives (the `landing` column, most
 specific first, whole fields within the column's 240 characters):
-`detached:1;tmux:%3;tmuxsock:<socket>;zellij:<ZELLIJ_PANE_ID>;zellijsession:<ZELLIJ_SESSION_NAME>;wezterm:<WEZTERM_PANE>;weztermsock:<WEZTERM_UNIX_SOCKET>;kitty:<KITTY_WINDOW_ID>;kittysock:<KITTY_LISTEN_ON>;iterm:w0t1p0:<uuid>;warpurl:<WARP_FOCUS_URL>;tty:/dev/ttys004;term:<TERM_PROGRAM>;app:<__CFBundleIdentifier>;host:<HostAppKind | other>`
+`detached:1;tmux:%3;tmuxsock:<socket>;zellij:<ZELLIJ_PANE_ID>;zellijsession:<ZELLIJ_SESSION_NAME>;wezterm:<WEZTERM_PANE>;weztermsock:<WEZTERM_UNIX_SOCKET>;kitty:<KITTY_WINDOW_ID>;kittysock:<KITTY_LISTEN_ON>;iterm:w0t1p0:<uuid>;warpurl:<WARP_FOCUS_URL>;tty:/dev/ttys004;term:<TERM_PROGRAM>;app:<__CFBundleIdentifier>;host:<HostAppKind | other>`,
+or `detached:1;attach:<id>` for a background session
 (an unknown key is ignored). `host:` is the nearest app on the hook's
 parent chain, by executable path: a `HostAppKind`, or `other` for an app
 bundle no host names. `LandingPlan.make(handle:cwd:pid:hostApp:)` (pure,
@@ -226,6 +229,8 @@ fallback.
 | none, live pid | activate the first regular app on the pid's parent chain | app |
 | `detached:1` + an editor `host:` / `app:` | `open -b <bundle> <cwd>`, then activate | window |
 | `detached:1` + an agent app `host:` (Codex / ChatGPT, Claude, OpenCode, GitHub Copilot) | activate that app | app |
+| the same, Codex's desktop app and a session id that is a UUID | first `codex://threads/<id>` (`ConversationLink`), opened in the running app by its bundle, never by the scheme alone; the app does not say whether it found the thread | exact |
+| `attach:` | nothing to run: the row copies the attach command (`AgentRow.attachCommand`, `BackgroundSessions.isID`) | — |
 | `detached:1` + `host:other`, live pid | activate the pid's owner app | app |
 | `detached:1` alone, or none | no Go; ↩ and banners open the tray at the row | — |
 

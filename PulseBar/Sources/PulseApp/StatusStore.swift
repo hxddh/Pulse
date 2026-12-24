@@ -463,7 +463,8 @@ final class StatusStore {
         _ row: AgentRow,
         at date: Date = Date(),
         showBranch: Bool = false,
-        expanded: Bool = false
+        expanded: Bool = false,
+        wordsOpen: Bool = false
     ) -> TrayRowModel {
         TrayRowModel.make(TrayRowModel.Input(
             row: row,
@@ -471,6 +472,7 @@ final class StatusStore {
             actionNotice: rowActionNotices[row.key],
             showBranch: showBranch,
             expanded: expanded,
+            wordsOpen: wordsOpen,
             lang: lang,
             nowMs: Self.ms(date)
         ))
@@ -486,6 +488,18 @@ final class StatusStore {
         pasteboard.clearContents()
         pasteboard.setString(words, forType: .string)
         DebugLog.write("words copied")
+    }
+
+    /// The command that attaches a terminal to a background session, on the
+    /// pasteboard. Pulse opens no terminal and types nothing; the result
+    /// stays until the person has been there.
+    func copyAttach(_ row: AgentRow) {
+        guard row.isBackground else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(row.attachCommand, forType: .string)
+        noteRowAction(row.key, RowNotice(text: tr(.attachCopied), confirms: true))
+        DebugLog.write("attach command copied")
     }
 
     /// The agents whose config carries Pulse's hook, as last read.
@@ -563,9 +577,11 @@ final class StatusStore {
     /// Runs the row's plan off the main actor; reports on it.
     @discardableResult
     func land(_ row: AgentRow) async -> Bool {
-        markTurnSeen(row)
         let plan = row.landingPlan
         let outcome = await Task.detached(priority: .userInitiated) { TerminalFocus.land(plan) }.value
+        // Seen once the person is there: a click that reached nothing leaves
+        // the result where it was, and its row says why.
+        if outcome != .failed { markTurnSeen(row) }
         switch outcome {
         case .exact:
             return true
@@ -585,7 +601,8 @@ final class StatusStore {
     func focusAgent(idRaw: String, session: String = "", rowKey: String = "") {
         let row = BannerRoute.target(in: rows, idRaw: idRaw, session: session, rowKey: rowKey)
         guard let row, row.canFocusTerminal else {
-            if let row { markTurnSeen(row) }
+            // Nowhere to go: the tray opens on the row, its result still on
+            // the card.
             route(target: row?.key, focused: false)
             return
         }

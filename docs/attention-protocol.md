@@ -1,4 +1,4 @@
-# Attention Protocol v10
+# Attention Protocol v11
 
 The contract between each supported agent's hook and Pulse's lamp: one
 append-only event log of numbered lines.
@@ -26,21 +26,21 @@ UTF-8 TSV, one event per line, numbered in the order the append lock was
 granted. The first line is the header:
 
 ```text
-# pulse-events v10 next=<seq> gen=<gen> (seq\tms\tagent\tkind\tevent\tsession\tsub\tcwd\tpid\tfront\tlanding\ttool\terr\ttook\tcat\tmeta\tmessage)
+# pulse-events v11 next=<seq> gen=<gen> (seq\tms\tagent\tkind\tevent\tsession\tsub\tcwd\tpid\tfront\tlanding\ttool\terr\ttook\tcat\tmeta\tmessage)
 <seq>\t<unix_ms>\t<agent>\t<kind>\t<event>\t<session>\t<sub>\t<cwd>\t<pid>\t<front>\t<landing>\t<tool>\t<err>\t<took>\t<cat>\t<meta>\t<message>
 ```
 
 - **`gen`** names the log. It is chosen when the log is started — the file
-  is created, or a file that is not a v10 log is started over — and every
+  is created, or a file that is not a v11 log is started over — and every
   rotation keeps it. A reader that finds another `gen` is reading another
   log.
 - **`next`** is the `seq` the next line gets when no line in the file has a
   larger one: 1 for an empty log, one past the line that started the live
   file after a rotation.
-- **Only a v10 log is read.** A file whose first line is not a v10 header (a
-  v9 log or any older protocol, or no header) is treated as absent: a read
+- **Only a v11 log is read.** A file whose first line is not a v11 header (a
+  v10 log or any older protocol, or no header) is treated as absent: a read
   finds it empty, and the next writer — the app's `ensureExists` at launch,
-  or a hook's append — empties it under its lock and starts a fresh v10 log
+  or a hook's append — empties it under its lock and starts a fresh v11 log
   (a new `gen`, numbering from 1). It is never read and never migrated.
 - **Append only, numbered under the lock.** A writer opens the file
   `O_APPEND`, takes an exclusive `flock`, gives the line the next `seq` —
@@ -103,13 +103,13 @@ record.
 | `cwd` | Absolute project path; empty allowed |
 | `pid` | The agent process the hook ran under: the first ancestor of the hook whose argv matches the agent's catalog process rule. Never the hook's direct parent (usually a `sh -c` that exits with the hook) and never `1` — empty when unknown. The one exception is a module that spawns the hook itself and says its own pid (Pi's extension sends `process.pid`, `AgentSpec.reportsOwnPID`): that pid is taken only when it is the hook's own parent |
 | `front` | `1` when the prompt's own window was frontmost as the event was raised, `0` when not, empty when unknown. Only written for blocked kinds, `turn`, `failed` and `idle` |
-| `landing` | Where the session can be reached, most specific first, `;`-separated, whole fields within 240 characters: `detached:1` (no controlling terminal anywhere on the chain), `tmux:%3`, `tmuxsock:<TMUX socket path>`, `zellij:<ZELLIJ_PANE_ID>`, `zellijsession:<ZELLIJ_SESSION_NAME>`, `wezterm:<WEZTERM_PANE>`, `weztermsock:<WEZTERM_UNIX_SOCKET>`, `kitty:<KITTY_WINDOW_ID>`, `kittysock:<KITTY_LISTEN_ON, unix: only>`, `iterm:<ITERM_SESSION_ID>`, `warpurl:<WARP_FOCUS_URL, warp://session/<uuid> only>`, `tty:/dev/ttys004`, `term:<TERM_PROGRAM>`, `app:<__CFBundleIdentifier>`, `host:<HostAppKind or other>`; unknown keys are ignored (`architecture.md`, "Landing") |
+| `landing` | Where the session can be reached, most specific first, `;`-separated, whole fields within 240 characters: `detached:1` (no controlling terminal anywhere on the chain), `tmux:%3`, `tmuxsock:<TMUX socket path>`, `zellij:<ZELLIJ_PANE_ID>`, `zellijsession:<ZELLIJ_SESSION_NAME>`, `wezterm:<WEZTERM_PANE>`, `weztermsock:<WEZTERM_UNIX_SOCKET>`, `kitty:<KITTY_WINDOW_ID>`, `kittysock:<KITTY_LISTEN_ON, unix: only>`, `iterm:<ITERM_SESSION_ID>`, `warpurl:<WARP_FOCUS_URL, warp://session/<uuid> only>`, `tty:/dev/ttys004`, `term:<TERM_PROGRAM>`, `app:<__CFBundleIdentifier>`, `host:<HostAppKind or other>`; for a session its agent runs in the background only `detached:1;attach:<id>`, the id a terminal attaches with (`AgentSpec.background`: Claude's, from `CLAUDE_JOB_DIR`); unknown keys are ignored (`architecture.md`, "Landing") |
 | `tool` | The tool a `tool` line ran, the tool a `status` line says has started (Pi's `tool_execution_start`), or the tool a block is about (`Bash`, `AskUserQuestion`); empty when the event names none. A tool name only — no column but `kind` says what a line means |
 | `err` | `1` when the tool a `tool` line reports failed (Claude's `PostToolUseFailure`, Copilot's `postToolUseFailure`, Pi's `isError`); empty otherwise. Anything but `1` is not a failure |
 | `took` | How long the tool a `tool` line reports ran, in integer milliseconds, when the vendor said (Pi's `durationMs`, Claude's `duration_ms`, Cursor's `duration`); empty when unknown. Anything but a positive integer is unknown |
 | `cat` | What kind of step a line that names a tool is — `edit`, `read`, `shell`, `search`, `web`, `mcp`, `agent`, `skill`, `plan` or `other` — as the agent's own adapter names its tool (`StepCategory`; each adapter's table of its vendor's tool names, an MCP prefix such as `mcp__` is `mcp`); empty on any line that names no tool. A word not in the list reads as none |
 | `meta` | Small structured facts the line carries, `key=value` pairs separated by `;` (below); empty when it carries none |
-| `message` | What is asked, the turn's last words, a `failed` turn's error, the prompt's text on a `working` line, a tool or `status` line's target, the reply's words on a `tool` line that names no tool (Cursor's `afterAgentResponse`: the turn's last words so far), the vendor's name for the session on a `title` line (or a `start`, when the session already has one), or why a line was `ignored`; tabs and every kind of line break (`\n`, `\r`, VT, FF, NEL, U+2028, U+2029) made spaces; ≤200 chars; credentials redacted from the whole value before it is shortened. Last, so free text never shifts a column |
+| `message` | What is asked, the turn's last words, a `failed` turn's error, the prompt's text on a `working` line, a tool or `status` line's target, the reply's words on a `tool` line that names no tool (Cursor's `afterAgentResponse`: the turn's last words so far), the vendor's name for the session on a `title` line (or a `start`, when the session already has one), or why a line was `ignored`; a line break is written `\n` and a backslash `\\`, and read back. The agent's own words — a `turn` line's, a Cursor reply's — keep their lines, at most 2 KiB (`TurnWords`): a longer one keeps its start and its end, `…` between. Every other message is one line (tabs and every kind of line break made spaces), ≤200 chars. Credentials are redacted from the whole value before it is shortened. Last, so free text never shifts a column |
 
 Readers skip blank lines and `#` comments.
 
@@ -287,12 +287,23 @@ as spelled in the table — no alias, no vendor word, no guess from free text.
 - A blocked line with `front` = `1` lights the lamp but raises no banner.
 - A session whose recorded pid is dead — or now runs another agent, or
   started after the first line that named it (a reused pid) — has ended.
+- An `end`, a process exit or a dead pid takes everything with it but a
+  result nobody has looked at: that session is `closed` — no pid, no claim
+  on a process, a tty no longer its own — and stays until a `dismiss`, a
+  new line of its own from a live process, or its day is over. Two things
+  take the result too: an `end` whose `why` is the person's own
+  (`EndReason.isPersons`: a clear, a quit, a logout, a switch, an
+  archive), and the next session of a one-session process whose agent
+  ended this one.
+- A `start` in a background session (`landing` `attach:`) leaves its result:
+  its supervisor restarts it with nobody there.
 
 ## Versioning
 
-The protocol is v10: v9's seventeen numbered columns and kinds, bounded by
-rotation (`events.1.tsv`) instead of compaction, with lines of at most
-8 KiB and the app's snapshot beside the log. A log whose header is not v10
+The protocol is v11: seventeen numbered columns, bounded by rotation
+(`events.1.tsv`), lines of at most 8 KiB and the app's snapshot beside the
+log; the `message` column is escaped, so a turn's last words keep their
+lines. A log whose header is not v11
 is treated as absent (emptied, started over, never read). A change to the
 columns, the kinds or how the log is bounded is a new protocol version and
 a major release.

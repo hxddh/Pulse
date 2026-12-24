@@ -7,7 +7,7 @@ import Foundation
 /// for the two modules, as the last argument). Each agent's adapter
 /// (`Agents/`) maps its own event names and payload onto a `HookAction`;
 /// nothing else is read — not the protocol's kind words, not plain text.
-/// Every event it hears is one v10 line in the event log (`EventLog` — the
+/// Every event it hears is one v11 line in the event log (`EventLog` — the
 /// only file it writes), and it exits 0 at once. An event it does not turn
 /// into state — one Pulse does not install, a payload that is not a JSON
 /// object, a blocked event from an agent whose hooks cannot report one
@@ -152,7 +152,7 @@ package enum PulseHookReceiver {
         return claimed == parent ? claimed : 0
     }
 
-    /// The v10 line one vendor event becomes, before the hook's own facts
+    /// The v11 line one vendor event becomes, before the hook's own facts
     /// (front, pid, landing) and its `seq` are added — a state, or an
     /// `ignored` line saying why not. Pure.
     package static func record(agent: AgentID, event rawEvent: String, payload: [String: Any], nowMs: Int64) -> AttentionRecord {
@@ -183,6 +183,9 @@ package enum PulseHookReceiver {
         var toolColumn = ""
         var failed = false
         var tookMs: Int64 = 0
+        /// The message is the agent's own last words: cleaned and bounded by
+        /// `TurnWords`, line breaks kept.
+        var said = false
         /// The adapter's raw name for the tool — what its category is read
         /// from (`AgentSpec.category(ofTool:)`).
         let rawTool = reading.tool ?? string(payload, keys: ["tool_name", "toolName"])
@@ -209,7 +212,8 @@ package enum PulseHookReceiver {
             toolColumn = tool
             // A reply that names no tool (Cursor's `afterAgentResponse`):
             // its words are the turn's last words so far.
-            message = tool.isEmpty && !reading.words.isEmpty ? condenseOneLine(reading.words, limit: 200) : target()
+            said = tool.isEmpty && !reading.words.isEmpty
+            message = said ? TurnWords.clean(reading.words) : target()
             failed = reading.failed
             tookMs = max(0, reading.tookMs)
         case .status:
@@ -257,7 +261,9 @@ package enum PulseHookReceiver {
             toolColumn = tool
         case .turn:
             kind = .turn
-            message = genericMessage(from: payload)
+            message = TurnWords.clean(string(payload, keys: Self.wordKeys))
+            said = !message.isEmpty
+            if !said { message = genericMessage(from: payload) }
         case .failedTurn:
             kind = .failed
             message = errorMessage(from: payload)
@@ -278,7 +284,7 @@ package enum PulseHookReceiver {
             agent: agent,
             kind: kind,
             ms: nowMs,
-            message: cleanField(message, limit: 200),
+            message: said ? message : cleanField(message, limit: 200),
             session: cleanField(context.session, limit: 80),
             cwd: cleanField(context.cwd, limit: 240),
             tool: toolColumn,
@@ -434,11 +440,14 @@ package enum PulseHookReceiver {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
+    /// Where a finished turn's payload carries the agent's own words.
+    private static let wordKeys = ["last_assistant_message", "message", "body"]
+
     /// What a turn or a block says, when its adapter found no specific ask.
     /// A block never takes `reason`: it is an event's why (Pi's
     /// `ui_prompt`, a shutdown's `exit`), not what is asked.
     package static func genericMessage(from payload: [String: Any], blocked: Bool = false) -> String {
-        let keys = ["last_assistant_message", "message", "body"]
+        let keys = wordKeys
             + (blocked ? [] : ["reason"]) + ["title"]
         for key in keys {
             if let value = payload[key] as? String {
@@ -534,7 +543,7 @@ package enum PulseHookReceiver {
         return ""
     }
 
-    /// One field of a v10 line: credentials redacted, every tab and line
+    /// One field of a v11 line: credentials redacted, every tab and line
     /// break — `\n`, `\r`, VT, FF, NEL, U+2028, U+2029 — a space
     /// (`AttentionProtocol.flatten`), bounded.
     package static func cleanField(_ value: String, limit: Int) -> String {

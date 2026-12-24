@@ -136,7 +136,10 @@ struct TrayView: View {
     }
 
     private func face(_ row: AgentRow, expanded: Bool, branches: Set<String>, at date: Date) -> some View {
-        let model = store.trayRowModel(row, at: date, showBranch: branches.contains(row.project), expanded: expanded)
+        let model = store.trayRowModel(
+            row, at: date, showBranch: branches.contains(row.project), expanded: expanded,
+            wordsOpen: ui.wordsOpen == row.key
+        )
         return TrayRowFace(model: model, selected: ui.keys.selected == row.key, lang: store.lang) { action in
             ui.select(row.key)
             perform(action, on: row)
@@ -149,6 +152,9 @@ struct TrayView: View {
         .contextMenu {
             if model.canFocus {
                 Button(t(.goToTerminal)) { perform(.focusTerminal, on: row) }
+            }
+            if model.attachCommand != nil {
+                Button(t(.copyAttach)) { perform(.copyAttach, on: row) }
             }
             if model.isUnread {
                 Button(t(model.isBlocked ? .ignoreWait : .markSeen)) { perform(.dismiss, on: row) }
@@ -165,6 +171,8 @@ struct TrayView: View {
             store.focusTerminal(row)
         case .dismiss: store.dismiss(row)
         case .copy: store.copyWords(row)
+        case .copyAttach: store.copyAttach(row)
+        case .toggleWords: ui.toggleWords(row.key)
         }
     }
 }
@@ -406,6 +414,12 @@ struct TrayRowFace: View {
             Button { onAction(.focusTerminal) } label: { line }
                 .buttonStyle(.plain)
                 .accessibilityLabel(model.accessibilityLabel)
+        } else if model.attachCommand != nil {
+            // No terminal shows it: a click gives the command that opens one.
+            Button { onAction(.copyAttach) } label: { line }
+                .buttonStyle(.plain)
+                .accessibilityLabel(model.accessibilityLabel)
+                .accessibilityHint(t(.copyAttach))
         } else {
             line
                 .accessibilityElement(children: .ignore)
@@ -483,10 +497,23 @@ struct TrayRowFace: View {
             .padding(.vertical, 6)
             .background(PulseTheme.Fill.code, in: PulseTheme.innerShape)
         case .words(let text)?:
-            Text(text)
-                .font(PulseTheme.Font.body)
-                .lineLimit(6)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: PulseTheme.Space.xs) {
+                if model.wordsOpen == true {
+                    // All of it, to read and to select; a long one scrolls.
+                    ScrollView(.vertical) { words(text).textSelection(.enabled) }
+                        .frame(maxHeight: 280)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    words(text).lineLimit(8)
+                }
+                if let open = model.wordsOpen {
+                    Button { onAction(.toggleWords) } label: {
+                        keyed(t(open ? .foldWords : .showAllWords), "␣")
+                    }
+                    .buttonStyle(.link)
+                    .font(PulseTheme.Font.caption)
+                }
+            }
         case .error(let text)?:
             Text(text)
                 .font(PulseTheme.Font.body)
@@ -498,8 +525,22 @@ struct TrayRowFace: View {
         }
     }
 
+    private func words(_ text: String) -> some View {
+        Text(text)
+            .font(PulseTheme.Font.body)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private var actions: some View {
         HStack(spacing: PulseTheme.Space.s) {
+            if let command = model.attachCommand {
+                Button { onAction(.copyAttach) } label: {
+                    keyed(t(.copyAttach), "↩")
+                }
+                .buttonStyle(.borderedProminent)
+                .help(command)
+            }
             if model.canFocus {
                 Button { onAction(.focusTerminal) } label: {
                     keyed(t(.goToTerminal), "↩")
@@ -540,7 +581,7 @@ struct TrayRowFace: View {
         if let notice = model.actionNotice {
             Text(notice.text)
                 .font(PulseTheme.Font.caption)
-                .foregroundStyle(PulseTheme.warning)
+                .foregroundStyle(notice.confirms ? AnyShapeStyle(.secondary) : AnyShapeStyle(PulseTheme.warning))
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -611,6 +652,8 @@ final class TrayUI {
     /// The person's choice for this opening; nil: open only when nothing
     /// else is listed.
     var quietOpen: Bool?
+    /// The card whose words are shown whole.
+    var wordsOpen: SessionKey?
     @ObservationIgnored var onClose: (() -> Void)?
     @ObservationIgnored private var frozenOrder: [SessionKey] = []
     /// Rows that mattered at any time since the tray opened: they stay put.
@@ -640,6 +683,7 @@ final class TrayUI {
         generation += 1
         openPointer = pointer
         quietOpen = nil
+        wordsOpen = nil
         let rows = store.rows
         frozenOrder = rows.map(\.key)
         kept = Set(rows.filter { !$0.isQuiet }.map(\.key))
@@ -671,12 +715,19 @@ final class TrayUI {
         hypot(location.x - openPointer.x, location.y - openPointer.y) > 2
     }
 
+    func toggleWords(_ key: SessionKey) {
+        wordsOpen = wordsOpen == key ? nil : key
+    }
+
     func close() {
         onClose?()
     }
 
     private var keyRows: [TrayKeys.Row] {
-        list.reachable.map { TrayKeys.Row($0) }
+        let list = self.list
+        return list.reachable.map { row in
+            TrayKeys.Row(row, canExpand: row.key == list.hero && store.trayRowModel(row, at: Date(), expanded: true).wordsOpen != nil)
+        }
     }
 
     @discardableResult
@@ -690,6 +741,10 @@ final class TrayUI {
                 close()
                 store.focusTerminal(row)
             }
+        case .copyAttach(let target):
+            if let row = store.rows.first(where: { $0.key == target }) { store.copyAttach(row) }
+        case .toggleWords(let target):
+            toggleWords(target)
         case .dismiss(let target):
             if let row = store.rows.first(where: { $0.key == target }) {
                 store.dismiss(row)

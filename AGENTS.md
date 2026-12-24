@@ -11,7 +11,7 @@ its component's file, not by a document.
 | [`CHANGELOG.md`](CHANGELOG.md) | **Start here** — what shipped and why |
 | [`EXPERIENCE.md`](EXPERIENCE.md) | You change anything the user sees (the behaviour spec, Chinese) |
 | [`docs/architecture.md`](docs/architecture.md) | Who owns which state, processes, landing, proof layers |
-| [`docs/attention-protocol.md`](docs/attention-protocol.md) | The event log (`events.tsv`, protocol v10) or a hook's line |
+| [`docs/attention-protocol.md`](docs/attention-protocol.md) | The event log (`events.tsv`, protocol v11) or a hook's line |
 | [`docs/vendor-formats.md`](docs/vendor-formats.md) | A hook receiver, the installer, any per-agent fact (`vendor-formats.json`, weekly drift check) |
 
 **Nine agents**, an owner decision: Claude Code, Codex, Cursor (IDE + CLI), Pi,
@@ -34,9 +34,11 @@ switches on an agent or spells a vendor word (`catalog_check`).
   `ignored`. A request nobody can be shown, or a notice that may be another
   session's, is `ignored` too. Quiet mode stops banners, not the lamp.
 - **A finished turn is a result** (做完了 / 出错了): blue, never red, kept until
-  somebody looked (at most a day). A silent banner only when the turn took
+  somebody looked (at most a day) — past its process, too, unless the person
+  ended the session themselves (`EndReason.isPersons`). A silent banner only when the turn took
   two minutes or failed (`ResultLedger`); one that background work will
-  wake again is not finished. A result says only what its events said.
+  wake again is not finished. A result says only what its events said, and
+  its last words keep their end (`TurnWords`, 2 KiB): never cut from the tail.
 - **A subagent is not the person.** In the reducer it is a `Speaker`: it
   never answers a block it did not raise, never revives an ended turn, and
   its prompt is never the person's.
@@ -49,7 +51,9 @@ switches on an agent or spells a vendor word (`catalog_check`).
   to the agent's own prompt; "ignore" and "looked at" write only Pulse's own
   `dismiss` line.
 - **A lamp, not an orchestrator.** No dispatching, worktrees, checks or
-  typing into terminals. A subprocess runs only on a click (`TerminalFocus`,
+  typing into terminals. A session Claude runs in the background has no
+  terminal: its row copies `claude attach <id>`, and Pulse never runs it.
+  A subprocess runs only on a click (`TerminalFocus`,
   `ConnectionTest`).
 - **No network.** "Releases…" opens the browser.
 - **No record of its own.** Hooks write `events.tsv` (+ one rotation
@@ -58,7 +62,7 @@ switches on an agent or spells a vendor word (`catalog_check`).
   and `snapshot.json` (a cache of the replay, ignored when it does not decode).
   The app appends only `dismiss` lines. Banner bookkeeping and the report's
   `Vitals` (counts since launch) are in memory; `DebugLog` mirrors to the
-  unified log. A log that is not v10 is started over, never migrated.
+  unified log. A log that is not v11 is started over, never migrated.
 - **Every heard event is one line** — a state line or an `ignored` line
   saying why, never the payload's words.
 - **Replay before the first projection.** Restore the snapshot, apply every
@@ -68,7 +72,7 @@ switches on an agent or spells a vendor word (`catalog_check`).
 - **Bounded by rotation, never by meaning.** Past 1 MiB the hook moves the
   bytes unread to `events.1.tsv`; it never parses the log. Lines ≤ 8 KiB.
 - **A failed source never blanks the tray.** Sessions leave only by an
-  `end`, a process exit or reused pid, the idle / silent bounds or the
+  `end`, a process exit or reused pid (a result nobody saw stays), the idle / silent bounds or the
   one-day prune.
 - **Event-driven.** The log's `DispatchSource` and per-pid exit sources;
   besides them one cheap tick (5 s open / 60 s, stopped when empty) and a

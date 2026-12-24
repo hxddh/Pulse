@@ -176,6 +176,14 @@ function oneArgument(toolName, args) {
   return undefined
 }
 
+// What the agent said last, bounded for the argv: its start and its end,
+// far more of each than a line keeps, so the receiver's own cut never
+// lands on this one.
+function lastWords(value) {
+  const said = typeof value === "string" ? value.trim() : ""
+  return said.length > 8000 ? said.slice(0, 3000) + "\n\u2026\n" + said.slice(-5000) : said
+}
+
 function text(content) {
   if (typeof content === "string") return content
   if (!Array.isArray(content)) return ""
@@ -228,7 +236,7 @@ export default function (pi) {
           lastRun.error = m.errorMessage.slice(0, 2000)
         } else {
           const words = text(m.content).trim()
-          if (words) lastRun.last_assistant_message = words.slice(0, 2000)
+          if (words) lastRun.last_assistant_message = lastWords(words)
         }
         break
       }
@@ -342,6 +350,8 @@ const PHASES = new Map()
 const USERS = new Set()
 const PROMPTED = new Set()
 const EARLY = new Map()
+// Root session id → what the agent said last this turn: { id, text }.
+const SAID = new Map()
 // Root session id → the title last sent, the status last sent.
 const TITLES = new Map()
 const STATUS = new Map()
@@ -373,6 +383,14 @@ function list(value) {
 function title(value) {
   const name = text(value).trim()
   return name && !DEFAULT_TITLE.test(name) ? name : ""
+}
+
+// What the agent said last, bounded for the argv: its start and its end,
+// far more of each than a line keeps, so the receiver's own cut never
+// lands on this one.
+function lastWords(value) {
+  const said = typeof value === "string" ? value.trim() : ""
+  return said.length > 8000 ? said.slice(0, 3000) + "\n\u2026\n" + said.slice(-5000) : said
 }
 
 // A skill is its name; any other tool its first argument that says one.
@@ -432,7 +450,15 @@ function step(own, extra) {
   return extra
 }
 
+// The turn's end, with the words it ended on.
+function ended(type, own, directory) {
+  const said = SAID.get(own)
+  SAID.delete(own)
+  return deliver(type, own, directory, said ? { last_assistant_message: lastWords(said.text) } : {})
+}
+
 function forget(id) {
+  SAID.delete(id)
   TITLES.delete(id)
   STATUS.delete(id)
   OPEN.delete(id)
@@ -444,6 +470,7 @@ function prompt(own, id, directory, words) {
   if (PROMPTED.has(id)) return
   mark(PROMPTED, id, 512)
   ABORTED.delete(own)
+  SAID.delete(own)
   deliver("message.part.updated", own, directory, { phase: "prompt", prompt: words })
 }
 
@@ -483,6 +510,8 @@ function legacy(event, base) {
     if (info.role !== "user") return
     mark(USERS, info.id, 512)
     const own = info.sessionID || p.sessionID || ""
+    const said = SAID.get(own)
+    if (said && said.id === info.id) SAID.delete(own)
     if (early !== undefined && !child(own)) prompt(own, info.id, directory, early)
     return
   }
@@ -496,6 +525,8 @@ function legacy(event, base) {
       if (!words) return
       if (USERS.has(part.messageID)) return prompt(own, part.messageID, directory, words)
       if (!EARLY.has(part.messageID)) remember(EARLY, part.messageID, words, 64)
+      // The agent's, unless its message turns out to be the person's.
+      remember(SAID, own, { id: part.messageID, text: part.text }, 256)
       return
     }
     if (part.type !== "tool" || !part.callID) return
@@ -577,9 +608,10 @@ function legacy(event, base) {
     OPEN.delete(own)
     if (ABORTED.has(own)) {
       ABORTED.delete(own)
+      SAID.delete(own)
       return
     }
-    return deliver(type, own, directory)
+    return ended(type, own, directory)
   }
   if (type === "session.error") {
     const e = p.error || {}
@@ -684,7 +716,13 @@ function current(event, base) {
   if (type === "session.inbox.enqueued") {
     const item = d.item || {}
     if (item.type !== "user") return
+    SAID.delete(own)
     return deliver(type, own, directory, { prompt: text(item.payload && item.payload.text).trim() })
+  }
+  // The text of one part of a reply, whole.
+  if (type === "session.text.ended") {
+    if (text(d.text).trim()) remember(SAID, own, { id: d.assistantMessageID, text: d.text }, 256)
+    return
   }
   // The run is over: no ask of it is still open.
   if (type === "session.execution.succeeded" || type === "session.execution.failed" || type === "session.execution.interrupted") {
@@ -695,9 +733,9 @@ function current(event, base) {
     return deliver(type, own, directory, { error: text(e.message), error_name: text(e.type, 64) })
   }
   if (type === "session.execution.interrupted") return deliver(type, own, directory, { reason: text(d.reason, 32) })
+  if (type === "session.execution.succeeded") return ended(type, own, directory)
   if (
     type === "session.execution.started" ||
-    type === "session.execution.succeeded" ||
     type === "session.retry.scheduled" ||
     type === "session.compaction.ended"
   ) {

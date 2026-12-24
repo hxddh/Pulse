@@ -102,7 +102,7 @@ package struct Block: Hashable, Sendable, Codable {
 /// (`SessionBook.facts`), never through the projection, so a burst of tool
 /// lines lands nothing.
 package struct SessionFacts: Equatable, Sendable, Codable {
-    /// The first line of the agent's latest message, as its turn carried it.
+    /// What the agent said last, its lines kept (`TurnWords.clean`), as its turn carried it.
     package var lastWords = ""
     /// The text of the latest turn that ended on an error; cleared by the
     /// next turn.
@@ -277,6 +277,10 @@ package struct AgentRow: Identifiable, Hashable {
     /// How a click lands (`LandingPlan.make`) — resolved once per
     /// projection, never in a view body.
     package var landingPlan = LandingPlan()
+    /// The command that brings a terminal to a session its agent runs in the
+    /// background ("claude attach 7f3a…"); "" for every other row. Copied,
+    /// never run.
+    package var attachCommand = ""
 
     // MARK: What it is
 
@@ -348,6 +352,9 @@ package struct AgentRow: Identifiable, Hashable {
         case .processOnly: return 5
         }
     }
+
+    /// Its agent runs it with no terminal of its own.
+    package var isBackground: Bool { !attachCommand.isEmpty }
 
     package var canFocusTerminal: Bool { !landingPlan.isEmpty }
 

@@ -37,7 +37,7 @@ package struct Vitals: Equatable, Sendable {
     package var logSeq: Int64 = 0
     package var logBytes = 0
     /// Logs started over (another `gen`) since launch: a rotation the hook
-    /// did, or a log that was not v10.
+    /// did, or a log that was not v11.
     package var logsStartedOver = 0
     package var logReadFailures = 0
 

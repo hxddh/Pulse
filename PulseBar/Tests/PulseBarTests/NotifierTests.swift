@@ -765,6 +765,13 @@ struct ResultLedgerTests {
         #expect(ledger.owed.isEmpty, "its terminal is in front")
     }
 
+    /// A banner says what was done and what it ended on.
+    @Test func aBannerCarriesTheLastLineToo() throws {
+        let words = "Moved the cache.\n\nDetails follow.\nShould I delete the old one?"
+        let banner = try #require(ResultBanner.make([result("claude|a")], facts: { _ in SessionFacts(lastWords: words) }, lang: .en))
+        #expect(banner.body == "Moved the cache.\nShould I delete the old one?")
+    }
+
     @Test func aBannerSaysWhoWhatAndHow() throws {
         var row = result("claude|a")
         row.task = "Fix the login redirect"

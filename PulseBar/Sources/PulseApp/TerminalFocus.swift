@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 /// Runs a `LandingPlan` on an explicit click. The plan decided what
 /// to try (pure, `LandingPlan.make`); this only does it, in order, and says
@@ -42,6 +43,8 @@ enum TerminalFocus {
                 && osascriptBool(ghosttyTerminalScript(tty: name), timeout: focusScriptTimeout)
         case .warpSession(let url):
             return openWarpSession(url)
+        case .openConversation(let url, let bundleIDs):
+            return openConversation(url, bundleIDs: bundleIDs)
         case .openFolder(let bundleIDs, let path):
             return openFolder(path, bundleIDs: bundleIDs)
         case .activateApp(let bundleIDs):
@@ -307,6 +310,29 @@ enum TerminalFocus {
         let bundles = LandingPlan.termPrograms["warpterminal"] ?? []
         guard bundles.contains(where: isRunning) else { return false }
         return NSWorkspace.shared.open(url)
+    }
+
+    /// An agent's own link to one conversation, handed to its own app — by
+    /// bundle id, never whatever claims the scheme — and only while that app
+    /// runs: a closed one is not launched by a click on a lamp.
+    private static func openConversation(_ raw: String, bundleIDs: [String]) -> Bool {
+        guard let url = URL(string: raw) else { return false }
+        let app = bundleIDs.lazy
+            .flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
+            .first { !$0.isTerminated }
+        guard let location = app?.bundleURL else { return false }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        let opened = DispatchSemaphore(value: 0)
+        let failed = OSAllocatedUnfairLock(initialState: true)
+        NSWorkspace.shared.open([url], withApplicationAt: location, configuration: configuration) { _, error in
+            failed.withLock { $0 = error != nil }
+            opened.signal()
+        }
+        // Off the main thread (`StatusStore.land`); no answer is no landing,
+        // and the next step brings the app forward.
+        guard opened.wait(timeout: .now() + 5) == .success else { return false }
+        return !failed.withLock { $0 }
     }
 
     /// The iTerm tab search; same rule.

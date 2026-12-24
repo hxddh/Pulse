@@ -65,6 +65,17 @@ struct TrayInteractionTests {
         #expect(press(TrayKeys.State(selected: "running"), [.dismiss]).effect == nil)
     }
 
+    /// A background session has no terminal: ↩ copies the way in. The space
+    /// bar unfolds only a card with more to show.
+    @Test func aBackgroundRowIsAttachedAndSpaceUnfolds() {
+        let rows = [TrayKeys.Row(key: "background", dismissable: true, canAttach: true, canExpand: true)]
+        #expect(press(TrayKeys.State(selected: "background"), [.enter], rows: rows).effect == .copyAttach("background"))
+        #expect(press(TrayKeys.State(selected: "background"), [.words], rows: rows).effect == .toggleWords("background"))
+        let nothing = press(TrayKeys.State(selected: "running"), [.words])
+        #expect(nothing.effect == nil && nothing.handled)
+        #expect(TrayKeys.key(keyCode: 49, characters: " ", command: false) == .words)
+    }
+
     @Test func escapeClosesAndShortcutsMapCleanly() {
         let esc = press(TrayKeys.State(selected: "wait"), [.escape])
         #expect(esc.effect == .closeTray)
@@ -705,6 +716,35 @@ struct RowModelTests {
         ))
         #expect(failed.lamp == .failed)
         #expect(failed.summary == .error("Turn failed: overloaded"))
+    }
+
+    /// A long outcome folds to its start and its end; asked for, all of it
+    /// shows. A short one has nothing to unfold.
+    @Test func aCardFoldsLongWordsAndOpensThem() {
+        let words = "## Summary\n**Fixed** the `login` loop.\n\n" + (1...12).map { "- change \($0)" }.joined(separator: "\n") + "\n\nTwo tests still fail. Shall I look?"
+        let facts = SessionFacts(lastWords: words)
+        let result = row(.yourTurn(sinceMs: now - 60_000))
+        let closed = TrayRowModel.make(.init(row: result, facts: facts, expanded: true, lang: .en, nowMs: now))
+        #expect(closed.wordsOpen == false)
+        #expect(closed.summary?.text.hasSuffix("Two tests still fail. Shall I look?") == true, "what it ended on is never folded away")
+        #expect(closed.summary?.text.contains("change 12") == false)
+        let open = TrayRowModel.make(.init(row: result, facts: facts, expanded: true, wordsOpen: true, lang: .en, nowMs: now))
+        #expect(open.wordsOpen == true)
+        #expect(open.summary?.text.contains("• change 12") == true)
+        let line = TrayRowModel.make(.init(row: result, facts: facts, wordsOpen: true, lang: .en, nowMs: now))
+        #expect(line.wordsOpen == nil)
+        #expect(line.summary == .words("Fixed the login loop."), "a line says what it did, not a heading")
+        let short = TrayRowModel.make(.init(row: result, facts: SessionFacts(lastWords: "Done."), expanded: true, lang: .en, nowMs: now))
+        #expect(short.wordsOpen == nil)
+    }
+
+    @Test func aBackgroundRowSaysSoAndOffersItsCommand() {
+        var background = row(.yourTurn(sinceMs: now - 60_000), task: "Fix the parser")
+        background.attachCommand = "claude attach 7f3a21bc"
+        let face = TrayRowModel.make(.init(row: background, expanded: true, lang: .zh, nowMs: now))
+        #expect(face.place == "Claude · Pulse · 后台")
+        #expect(face.attachCommand == "claude attach 7f3a21bc")
+        #expect(!face.canFocus)
     }
 
     @Test func aRunningRowShowsItsPlan() {

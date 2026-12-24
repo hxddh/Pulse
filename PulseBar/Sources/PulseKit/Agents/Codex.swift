@@ -68,6 +68,9 @@ extension AgentSpec {
         // handlers' `tool_name`); an MCP tool is `mcp__<server>__<tool>`.
         toolCategories: Codex.toolCategories,
         mcpToolPrefixes: ["mcp__"],
+        // The desktop app's own link to a thread; a hook's `session_id` is the
+        // thread's id. The CLI's threads are reached by their terminal.
+        conversation: ConversationLink(host: .codexApp, prefix: "codex://threads/"),
         read: { Codex.read($0, $1) }
     )
 }

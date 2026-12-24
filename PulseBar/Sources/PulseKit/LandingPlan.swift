@@ -4,7 +4,8 @@ import Foundation
 /// (`HookLanding.handles`): `detached:1;tmux:%3;tmuxsock:<path>;
 /// zellij:<pane>;zellijsession:<name>;wezterm:<pane>;weztermsock:<path>;kitty:<window>;kittysock:unix:<path>;
 /// iterm:w0t1p0:<uuid>;warpurl:warp://session/<uuid>;tty:/dev/ttys004;term:<TERM_PROGRAM>;
-/// app:<bundle id>;host:<HostAppKind | other>`. An unknown key is ignored.
+/// app:<bundle id>;host:<HostAppKind | other>`, and `attach:<id>` for a
+/// session its agent runs in the background. An unknown key is ignored.
 package struct LandingHandle: Hashable, Sendable {
     /// `TMUX_PANE`, e.g. `%3`.
     package var tmuxPane = ""
@@ -39,6 +40,11 @@ package struct LandingHandle: Hashable, Sendable {
     /// No process on the hook's chain had a terminal: a service, a daemon
     /// or an app runs the session (`HookLanding.handles`).
     package var detached = false
+    /// The id a terminal attaches to this session with
+    /// (`AgentSpec.background`): the agent runs it with no terminal at all.
+    package var attach = ""
+
+    package static let attachKey = "attach"
 
     /// `host:` for an app bundle that is no `HostAppKind`.
     package static let otherHost = "other"
@@ -79,10 +85,19 @@ extension LandingHandle {
             case "term": if term.isEmpty { term = value }
             case "app": if app.isEmpty { app = value }
             case "host": if host.isEmpty { host = value }
+            case Self.attachKey: if attach.isEmpty { attach = value }
             case "detached": detached = detached || value == "1"
             default: continue
             }
         }
+    }
+
+    /// What still names this session's place once its process is gone. A tty
+    /// does not: the next tab gets the same name.
+    package func afterExit() -> LandingHandle {
+        var kept = self
+        kept.tty = ""
+        return kept
     }
 
     /// `/dev/ttys004` → `ttys004`; placeholders (`?`, `??`, `-`) → "".
@@ -124,6 +139,10 @@ package enum LandingStep: Hashable, Sendable {
     /// opened by Launch Services: Warp shows the window and the pane. No
     /// Automation.
     case warpSession(url: String)
+    /// The link an agent's own app opens this conversation with
+    /// (`ConversationLink`), opened in that app only. The app is asked for
+    /// the conversation; whether it still has it, it does not say.
+    case openConversation(url: String, bundleIDs: [String])
     /// `open -b <bundle> <folder>` — an editor host opened on the session's
     /// folder: the editor brings forward the window that has that folder.
     /// Window precision: the editor cannot be told which terminal panel.
@@ -136,7 +155,7 @@ package enum LandingStep: Hashable, Sendable {
     package var precision: LandingPlan.Precision {
         switch self {
         case .tmuxPane, .zellijPane, .weztermPane, .kittyWindow, .iTermSession, .ttyTab,
-             .ghosttyTTY, .warpSession:
+             .ghosttyTTY, .warpSession, .openConversation:
             return .exact
         case .openFolder: return .window
         case .activateApp, .activateOwner: return .app
@@ -194,14 +213,24 @@ package struct LandingPlan: Hashable, Sendable {
     ///   - cwd: the session's folder, opened in an editor host.
     ///   - pid: a live agent process, for the owner-app fallback; 0 none.
     ///   - hostApp: the host the process table found on the parent chain.
+    ///   - conversation: the session's own link in its agent's app, and the
+    ///     app it is for: used only when that app runs the session.
     package static func make(
         handle: LandingHandle,
         cwd: String,
         pid: Int32 = 0,
-        hostApp: HostAppKind? = nil
+        hostApp: HostAppKind? = nil,
+        conversation: (url: String, host: HostAppKind)? = nil
     ) -> LandingPlan {
+        // No terminal shows it, and no app: the row offers the attach
+        // command in place of a click that would land nowhere.
+        if !handle.attach.isEmpty { return LandingPlan() }
         if handle.detached {
-            return detached(handle: handle, cwd: cwd, pid: pid, hostApp: hostApp)
+            var plan = detached(handle: handle, cwd: cwd, pid: pid, hostApp: hostApp)
+            if let conversation, (handle.hostKind ?? HostAppKind(bundleID: handle.app) ?? hostApp) == conversation.host {
+                plan.steps.insert(.openConversation(url: conversation.url, bundleIDs: conversation.host.bundleIDs), at: 0)
+            }
+            return plan
         }
         var steps: [LandingStep] = []
         let term = handle.term.lowercased()

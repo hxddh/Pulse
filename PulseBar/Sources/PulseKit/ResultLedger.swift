@@ -127,9 +127,12 @@ package struct ResultBanner: Equatable {
         if rows.count == 1 {
             let said = facts(first.key)
             let state = String(format: t(first.isFailedTurn ? .bannerFailed : .bannerDone), first.agent.displayName)
-            let words = first.isFailedTurn ? said.lastError : said.lastWords
+            // What it did, then what it ended on: the question or the test
+            // that still fails is in the last line.
+            let words = TrayRowModel.truncate(first.isFailedTurn ? said.lastError : TurnWords.opening(said.lastWords), 160)
+            let end = first.isFailedTurn ? "" : TurnWords.closing(said.lastWords, limit: 120)
             let did = TrayRowModel.turnFacts(row: first, facts: said, lang: lang)
-            let body = [TrayRowModel.truncate(words, 160), did].filter { !$0.isEmpty }.joined(separator: "\n")
+            let body = [words, end, did].filter { !$0.isEmpty }.joined(separator: "\n")
             return ResultBanner(
                 id: "pulse-result-\(first.turnSinceMs ?? 0)-\(first.key.description.replacingOccurrences(of: "|", with: "-"))",
                 title: first.project.isEmpty ? state : "\(state) · \(first.project)",

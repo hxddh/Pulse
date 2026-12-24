@@ -216,6 +216,7 @@ main agent's status line, the name its `meta` `type`.
 | | `Stop` | `turn` (message = `last_assistant_message`). *payload*: with a running `background_tasks` entry of type `subagent`, `workflow` or `mcp task` the turn is not over (it wakes Claude) → `status`; with only shells, monitors or `session_crons` open → `turn` with `meta` `bg` = 1 |
 | | `StopFailure` | `failed` (message = `last_assistant_message`, else `error_details`, else `error`) |
 | | `SessionEnd` | `end` (`meta` `why` = `reason`) |
+| | a background session (`claude --bg`, agent view: `CLAUDE_JOB_DIR` = `~/.claude/jobs/<id>` in the hook's environment, seen in 2.1.358) | the same lines, `landing` = `detached:1;attach:<id>`. `claude daemon run` and `--bg-pty-host` are services; `--bg-spare` runs the session, or none yet: its hook's own pid, never a row of its own |
 | **Codex** (`~/.codex/hooks.json` only; `config.toml` is never touched) — never blocked | `SessionStart` / `UserPromptSubmit` / `Stop` / `SessionEnd` | `start` (`meta` `src` = `source`) / `working` (message = `prompt`; a subagent's, with `agent_id`, is its own task) / `turn` (message = `last_assistant_message`) / `end` (`meta` `why` = `reason`) |
 | | `PostToolUse` (async) (*payload*) | `tool` (tool = `tool_name`, message = its target, `cat` from the tool's name); `apply_patch`: `tool_input.command` is the raw patch — its `*** Add File:` / `*** Update File:` / `*** Delete File:` / `*** Move to:` paths are `meta` `files`, the first (+N) the target; `update_plan`: `tool_input.plan[{step, status}]` → `meta` `plan` / `planNow` |
 | | `SubagentStart` / `SubagentStop` (*payload*; async) | `start` / `turn` with `sub` = `agent_id` (the child thread; `session_id` is the root's), `meta` `type` = `agent_type` — timeline only, never the person's turn |
@@ -241,7 +242,7 @@ main agent's status line, the name its `meta` `type`.
 | | `permission.asked` (*payload*: the ask) | `permission` (ask = `permission: patterns`; tool = the asking call's tool, by `tool.callID`, else the permission). The plugin reports it and never answers it |
 | | `question.asked` (*payload*: the ask) | `question` (ask = first question) |
 | | `permission.replied` / `question.replied` / `question.rejected` (*payload*: `pending`) | `done` when no other ask of the root is open; else ignored (the lamp stays red) |
-| | `session.idle` | `turn` (not sent after an abort) |
+| | `session.idle` | `turn` (message = the last text part of the run's reply, which the plugin kept as `last_assistant_message`; not sent after an abort) |
 | | `session.error` (*payload*: `error_name`) | `MessageAbortedError` → `stopped`; `ContextOverflowError` → `status` (`compacting`: auto-compaction goes on; with it off, `session.idle` follows); else `failed` (message = the error's message); no `sessionID` → ignored ("no session") |
 | | `session.compacted` | `status` (message = `compacted`) |
 | | `session.deleted` | `end` |
@@ -252,7 +253,7 @@ main agent's status line, the name its `meta` `type`.
 | | `permission.asked` (*payload*) | `permission` (ask = `message`, else `action: resources`; tool = the asking call's, by `source.id`, else the action) |
 | | `form.created` (*payload*) | `question` (ask = the first field's `description`, else its `title`, else the form's) |
 | | `permission.replied` / `form.replied` / `form.cancelled` (*payload*: `pending`) | `done` when no other ask of the root is open; else ignored |
-| | `session.execution.succeeded` / `session.execution.failed` | `turn` / `failed` (message = `error.message`) |
+| | `session.execution.succeeded` / `session.execution.failed` | `turn` (message = the last `session.text.ended` text, observed, never sent on its own) / `failed` (message = `error.message`) |
 | | `session.execution.interrupted` (*payload*: `reason`) | `user` → `stopped`; `inactivity` → `failed`; `superseded` / `shutdown` ignored |
 | | `session.retry.scheduled` / `session.compaction.ended` | `status` (message = `retrying` / `compacted`; no cost or token field is read) |
 | | `session.deleted` | `end` |

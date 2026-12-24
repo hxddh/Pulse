@@ -336,7 +336,8 @@ scenario("opencode 1.x · a turn with tools", async () => {
     ["message.part.updated", part("call_1", "running", { input: { command: "npm test" } })],
     ["message.part.updated", part("call_1", "completed", { input: { command: "npm test" }, time: { start: 1000, end: 2500 } })],
     ["message.part.updated", part("call_1", "completed", { input: { command: "npm test" }, time: { start: 1000, end: 2500 } })],
-    ["message.part.updated", { part: { type: "text", text: "Done.", messageID: "msg_2", sessionID: S1 } }],
+    ["message.part.updated", { part: { type: "text", text: "Do", messageID: "msg_2", sessionID: S1 } }],
+    ["message.part.updated", { part: { type: "text", text: "Done.\n\nOne test is skipped.", messageID: "msg_2", sessionID: S1 } }],
     ["message.updated", { info: { id: "msg_2", role: "assistant", sessionID: S1 } }],
     ["session.status", { sessionID: S1, status: { type: "idle" } }],
     ["session.idle", { sessionID: S1 }],
@@ -349,8 +350,34 @@ scenario("opencode 1.x · a turn with tools", async () => {
     oc("session.status", S1, { status: "busy" }),
     oc("message.part.updated", S1, { phase: "running", tool_name: "bash", target: "npm test" }),
     oc("message.part.updated", S1, { phase: "done", tool_name: "bash", target: "npm test", is_error: false, duration_ms: 1500 }),
-    oc("session.idle", S1),
+    oc("session.idle", S1, { last_assistant_message: "Done.\n\nOne test is skipped." }),
     oc("session.updated", S1, { session_name: "Fix the login test" }),
+  ]
+})
+
+scenario("opencode 1.x · long last words keep both ends, a new prompt or an abort drops them", async () => {
+  const long = "Start. " + "x".repeat(20000) + " Is that right?"
+  const said = (id, words) => ["message.part.updated", { part: { type: "text", text: words, messageID: id, sessionID: S1 } }]
+  await legacyRun([
+    said("msg_1", long),
+    ["session.idle", { sessionID: S1 }],
+    ["session.idle", { sessionID: S1 }],
+    said("msg_2", "Half way"),
+    ["session.error", { sessionID: S1, error: { name: "MessageAbortedError" } }],
+    ["session.idle", { sessionID: S1 }],
+    ["session.idle", { sessionID: S1 }],
+    said("msg_3", "Old words"),
+    ["message.updated", { info: { id: "msg_4", role: "user", sessionID: S1 } }],
+    said("msg_4", "Go on"),
+    ["session.idle", { sessionID: S1 }],
+  ])
+  return [
+    oc("session.idle", S1, { last_assistant_message: long.slice(0, 3000) + "\n\u2026\n" + long.slice(-5000) }),
+    oc("session.idle", S1),
+    oc("session.error", S1, { error: "MessageAbortedError", error_name: "MessageAbortedError" }),
+    oc("session.idle", S1),
+    oc("message.part.updated", S1, { phase: "prompt", prompt: "Go on" }),
+    oc("session.idle", S1),
   ]
 })
 
@@ -514,6 +541,8 @@ scenario("opencode 2.x · a run with tools, a form, a permission", async () => {
     ev("form.replied", { sessionID: S2, id: "frm_1" }),
     ev("session.created", { sessionID: "ses_other", title: "Elsewhere" }, { location: { directory: "/elsewhere" } }),
     ev("session.retry.scheduled", { sessionID: S2 }),
+    ev("session.text.ended", { sessionID: S2, assistantMessageID: "msg_a", ordinal: 0, text: "Looking." }),
+    ev("session.text.ended", { sessionID: S2, assistantMessageID: "msg_b", ordinal: 0, text: "Moved.\nRun it once?" }),
     ev("session.execution.succeeded", { sessionID: S2 }),
     ev("session.execution.interrupted", { sessionID: S2, reason: "user" }),
     ev("session.deleted", { sessionID: S2 }),
@@ -531,7 +560,7 @@ scenario("opencode 2.x · a run with tools, a form, a permission", async () => {
     oc("form.created", S2, { questions: [{ question: "Which Redis host?", header: "Host" }] }),
     oc("form.replied", S2, { pending: 0 }),
     oc("session.retry.scheduled", S2),
-    oc("session.execution.succeeded", S2),
+    oc("session.execution.succeeded", S2, { last_assistant_message: "Moved.\nRun it once?" }),
     oc("session.execution.interrupted", S2, { reason: "user" }),
     oc("session.deleted", S2),
   ]

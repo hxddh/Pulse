@@ -112,6 +112,14 @@ function oneArgument(toolName, args) {
   return undefined
 }
 
+// What the agent said last, bounded for the argv: its start and its end,
+// far more of each than a line keeps, so the receiver's own cut never
+// lands on this one.
+function lastWords(value) {
+  const said = typeof value === "string" ? value.trim() : ""
+  return said.length > 8000 ? said.slice(0, 3000) + "\n\u2026\n" + said.slice(-5000) : said
+}
+
 function text(content) {
   if (typeof content === "string") return content
   if (!Array.isArray(content)) return ""
@@ -164,7 +172,7 @@ export default function (pi) {
           lastRun.error = m.errorMessage.slice(0, 2000)
         } else {
           const words = text(m.content).trim()
-          if (words) lastRun.last_assistant_message = words.slice(0, 2000)
+          if (words) lastRun.last_assistant_message = lastWords(words)
         }
         break
       }
