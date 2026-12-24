@@ -156,6 +156,9 @@ struct TrayView: View {
             if model.attachCommand != nil {
                 Button(t(.copyAttach)) { perform(.copyAttach, on: row) }
             }
+            if model.canShowChanges {
+                Button(t(.showChanges)) { perform(.showChanges, on: row) }
+            }
             if model.isUnread {
                 Button(t(model.isBlocked ? .ignoreWait : .markSeen)) { perform(.dismiss, on: row) }
                 Button(t(.copyAsk)) { perform(.copy, on: row) }
@@ -173,6 +176,9 @@ struct TrayView: View {
         case .copy: store.copyWords(row)
         case .copyAttach: store.copyAttach(row)
         case .toggleWords: ui.toggleWords(row.key)
+        case .showChanges:
+            ui.close()
+            store.showChanges(row)
         }
     }
 }
@@ -459,12 +465,7 @@ struct TrayRowFace: View {
                     }
                 }
                 cardSummary
-                if let facts = model.facts {
-                    Text(facts)
-                        .font(PulseTheme.Font.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                changed
                 actions
                 notice
             }
@@ -476,6 +477,38 @@ struct TrayRowFace: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel(model.accessibilityLabel)
+    }
+
+    /// What the turn did, who else was at the same files, and the way to see
+    /// it line by line.
+    @ViewBuilder
+    private var changed: some View {
+        if model.facts != nil || model.caution != nil || model.canShowChanges {
+            VStack(alignment: .leading, spacing: PulseTheme.Space.xs) {
+                if let facts = model.facts {
+                    Text(facts)
+                        .font(PulseTheme.Font.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                caution
+                if model.canShowChanges {
+                    Button { onAction(.showChanges) } label: { keyed(t(.showChanges), "⌘Y") }
+                        .buttonStyle(.link)
+                        .font(PulseTheme.Font.caption)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var caution: some View {
+        if let caution = model.caution {
+            Label(caution, systemImage: "person.2")
+                .font(PulseTheme.Font.caption)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     @ViewBuilder
@@ -602,6 +635,7 @@ struct TrayRowFace: View {
                     PlanLine(fraction: progress.fraction, color: model.lamp.color)
                         .padding(.top, 5)
                 }
+                caution.padding(.top, model.caution == nil ? 0 : 2)
                 notice
             }
         }
@@ -726,7 +760,8 @@ final class TrayUI {
     private var keyRows: [TrayKeys.Row] {
         let list = self.list
         return list.reachable.map { row in
-            TrayKeys.Row(row, canExpand: row.key == list.hero && store.trayRowModel(row, at: Date(), expanded: true).wordsOpen != nil)
+            let face = store.trayRowModel(row, at: Date(), expanded: row.key == list.hero)
+            return TrayKeys.Row(row, canExpand: face.wordsOpen != nil, hasChanges: face.canShowChanges)
         }
     }
 
@@ -745,6 +780,11 @@ final class TrayUI {
             if let row = store.rows.first(where: { $0.key == target }) { store.copyAttach(row) }
         case .toggleWords(let target):
             toggleWords(target)
+        case .showChanges(let target):
+            if let row = store.rows.first(where: { $0.key == target }) {
+                close()
+                store.showChanges(row)
+            }
         case .dismiss(let target):
             if let row = store.rows.first(where: { $0.key == target }) {
                 store.dismiss(row)

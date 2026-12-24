@@ -249,6 +249,20 @@ else
   result "Codex 桌面版" skip
 fi
 
+# What a turn changed, from Git.
+if pause "⑨ 在一个 Git 项目里（最好放在「文稿」下）让 Claude 用 shell 命令新建一个文件、再改一个已有文件，不要提交"; then
+  ask "   结果写的是「改了 2 个文件 · +… −… · 未提交」吗？（macOS 第一次可能先问能不能读这个文件夹）"; result "Git 改动" "$REPLY_KIND"
+  ask "   点「看改动」（或按 ⌘Y），窗口里能看到这两个文件和每一行吗？"; result "看改动窗口" "$REPLY_KIND"
+  if pause "   再问它一个不用改文件的问题"; then
+    ask "   结果写的是「这个仓库里没有文件改动」吗？"; result "没有改动就直说" "$REPLY_KIND"
+  fi
+  if pause "   在同一个文件夹里再开一个 Agent，让两个同时干活"; then
+    ask "   两行都写着「和 … 在同一个文件夹里」吗？"; result "同一个文件夹的提醒" "$REPLY_KIND"
+  fi
+else
+  result "Git 改动" skip
+fi
+
 say ""
 say "== 报告（复制下面的内容）=="
 say ""

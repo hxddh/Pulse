@@ -214,7 +214,7 @@ final class WaitNotifier {
         let watched = rows.filter { promptInFront($0) == true }
         results.silence(watched.map(\.key))
         rows.removeAll { row in watched.contains { $0.key == row.key } }
-        guard let banner = ResultBanner.make(rows, facts: { model.facts(for: $0) }, lang: model.lang) else { return }
+        guard let banner = ResultBanner.make(rows, facts: { model.facts(for: $0) }, changes: { model.changes[$0] }, lang: model.lang) else { return }
         results.posted(rows.map(\.key), bannerID: banner.id)
         deliverResultBanner(banner) { [weak self] success in
             guard let self else { return }

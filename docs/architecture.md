@@ -61,6 +61,12 @@ timeline's grouping is `SessionBook+Timeline.swift`. Property tests
   clicks. Its bookkeeping is the pure `WaitLedger` and `ResultLedger` (which
   results earn a banner, and the few seconds in which they share one), in
   memory only.
+- **`ChangeWatcher`** (`@MainActor`, not observed): when a turn ends it asks
+  `GitChanges` — on one background queue — what changed, and lands the answer
+  in `StatusStore.changes`; which running sessions share a repository folder
+  goes to `StatusStore.together`. In memory only. A result already a minute
+  old when first seen (Pulse was not running) is not read: its files have
+  moved on. The window (`ChangesView`) reads one file's lines on a click.
 - **`StatusStore`** (`@Observable`): only what views read — the snapshot,
   rows, settings, a few flags — and the intents views send; every decision
   is a pure model's (`TrayNoticeModel`, `BannerRoute`, `TrayRowModel`).
@@ -77,6 +83,22 @@ timeline's grouping is `SessionBook+Timeline.swift`. Property tests
   "don't suggest hooks") go through `StatusStore.set`, which writes
   `settings.json` only on a change; a login change asks macOS. The language is the system's
   (`ResolvedLanguage.system`), read once.
+
+## What a turn changed
+
+A turn owns the commits the folder's own HEAD log (`git log -g`) records
+since it started — commit, amend, cherry-pick, revert, am; a pull, checkout,
+merge, reset or rebase brings in work from elsewhere — and the uncommitted
+files whose file time (or, for a deleted file, its folder's) is no older.
+Lines are counted from the commit the first of those was made on. A commit
+left on another branch is compared on that branch. Known limits, said in the
+window or the docs, never papered over: files Git ignores are unseen; edits
+left uncommitted before the turn count in a file the turn touched; two
+sessions in one folder are not told apart.
+
+`git` is never `/usr/bin/git`, which without the developer tools is a stub
+that asks to install them. The repository's config is hostile input: an agent
+can write it from inside its sandbox, and Pulse is outside.
 
 ## Provenance and connections
 

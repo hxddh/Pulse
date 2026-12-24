@@ -97,6 +97,11 @@ extension StatusStore {
                 turnStartMs: now - 17 * 60 * 1000, lastEventMs: now - 3 * 60 * 1000,
                 turnDenied: 1, turnFiles: ["a", "b", "c"]
             )
+            changes = [done.key: TurnChanges(root: done.cwd, files: [
+                TurnChanges.File(path: "src/auth/callback.ts", added: 38, removed: 21, uncommitted: true),
+                TurnChanges.File(path: "src/auth/state.ts", added: 24, removed: 9, uncommitted: true),
+                TurnChanges.File(path: "tests/auth/redirect.test.ts", added: 58, removed: 0, uncommitted: true, untracked: true),
+            ])]
             var failed = row("codex-failed", .codex, task: "Upgrade the image pipeline", cwd: "/Users/me/code/Studio")
             failed.status = .yourTurn(sinceMs: now - 12 * 60 * 1000, failed: true)
             facts[failed.key] = SessionFacts(

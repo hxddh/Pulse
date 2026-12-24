@@ -35,6 +35,8 @@ VIEWS = [
     ("TrayView.swift", "TrayQuietFace"),
     ("TrayView.swift", "TrayFooterFace"),
     ("TrayView.swift", "AgentStateIcon"),
+    # What a result changed.
+    ("ChangesView.swift", "ChangesFace"),
     # The lamp's shape.
     ("PulseTheme.swift", "LampShapeView"),
     # Settings (one face, three pages).
@@ -44,7 +46,7 @@ VIEWS = [
 # (`PulseKit`, which cannot import AppKit or the store); the fixtures live in
 # the QA driver.
 PURE_FILES = [
-    "AgentRow.swift", "TrayRowModel.swift", "TrayModels.swift", "SettingsModel.swift",
+    "AgentRow.swift", "TrayRowModel.swift", "TrayModels.swift", "TurnChanges.swift", "SettingsModel.swift",
     "TrayState.swift", "WaitLedger.swift", "WaitingDelivery.swift", "ResultLedger.swift", "SessionBook.swift",
     "L10n.swift", "Connection.swift", "PulseSocket.swift", "StatusCLI.swift",
 ]

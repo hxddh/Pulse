@@ -189,6 +189,10 @@ ${ICON_NAME_PLIST}
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Pulse reads, with Git, what a finished turn changed in a project kept here. 项目放在这里时，Pulse 用 Git 读出一轮结束后改了什么。</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Pulse reads, with Git, what a finished turn changed in a project kept here. 项目放在这里时，Pulse 用 Git 读出一轮结束后改了什么。</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Pulse reads, with Git, what a finished turn changed in a project kept here. 项目放在这里时，Pulse 用 Git 读出一轮结束后改了什么。</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Pulse reads, with Git, what a finished turn changed in a project kept here. 项目放在这里时，Pulse 用 Git 读出一轮结束后改了什么。</string>
   <key>NSAppleEventsUsageDescription</key><string>Pulse brings the terminal tab of the session you click to the front. 点按一个会话时，Pulse 把它所在的终端标签页带到前面。</string>
 </dict>
 </plist>

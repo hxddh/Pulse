@@ -9,6 +9,7 @@ enum SurfaceFixtures {
         case row(TrayRowModel, selected: Bool, lang: ResolvedLanguage)
         case header(TrayHeaderModel)
         case notice(TrayNoticeModel)
+        case changes(ChangesModel)
         case settings(SettingsModel, page: SettingsModel.Page, diagnostics: Bool)
     }
 
@@ -26,7 +27,9 @@ enum SurfaceFixtures {
         "row-result-background",
         "row-result-failed",
         "row-result-line",
+        "row-result-unchanged",
         "row-running",
+        "row-running-together",
         "row-running-plan",
         "row-stalled",
         "row-quiet",
@@ -34,6 +37,7 @@ enum SurfaceFixtures {
         "header-waiting",
         "header-running",
         "notice-setup",
+        "changes",
         "settings-general",
         "settings-agents",
         "settings-diagnostics",
@@ -69,6 +73,18 @@ enum SurfaceFixtures {
             lastWords: "Fixed. The callback kept the old state token, so every sign-in started over. The token is now replaced on each request, and three tests cover it.",
             turnStartMs: nowMs - 17 * minute, lastEventMs: nowMs - 3 * minute,
             turnDenied: 1, turnFiles: ["a", "b", "c"], background: true
+        )
+        // As Git tells it: a second agent in the same folder.
+        let changedFiles = [
+            TurnChanges.File(path: "src/auth/callback.ts", added: 38, removed: 21, uncommitted: true),
+            TurnChanges.File(path: "src/auth/state.ts", added: 24, removed: 9, uncommitted: true),
+            TurnChanges.File(path: "tests/auth/redirect.test.ts", added: 58, removed: 0, uncommitted: true, untracked: true),
+        ]
+        let resultChanges = TurnChanges(root: "/Users/dev/code/Pulse", files: changedFiles, sharedWith: [.codex])
+        let longChanges = TurnChanges(
+            root: "/Users/dev/code/Studio",
+            files: (1...5).map { TurnChanges.File(path: "Sources/Cache/File\($0).swift", added: 41, removed: 7) },
+            clashes: [.init(agent: .claude, path: "Sources/Cache/File1.swift")]
         )
         // A long outcome, folded to its start and its end, and whole.
         let long = row(.codex, .yourTurn(sinceMs: nowMs - 4 * minute), task: "Move the image cache to disk", project: "Studio")
@@ -125,12 +141,32 @@ enum SurfaceFixtures {
         func header(_ rows: [AgentRow]) -> TrayHeaderModel {
             TrayHeaderModel.make(counts: TrayState.Counts(rows: rows), lang: lang)
         }
-        func face(_ row: AgentRow, _ facts: SessionFacts = SessionFacts(), branch: Bool = false, expanded: Bool = false, wordsOpen: Bool = false, selected: Bool = false) -> Value {
+        func face(_ row: AgentRow, _ facts: SessionFacts = SessionFacts(), changes: TurnChanges? = nil, together: [AgentID] = [], branch: Bool = false, expanded: Bool = false, wordsOpen: Bool = false, selected: Bool = false) -> Value {
             .row(
-                TrayRowModel.make(.init(row: row, facts: facts, showBranch: branch, expanded: expanded, wordsOpen: wordsOpen, lang: lang, nowMs: nowMs)),
+                TrayRowModel.make(.init(row: row, facts: facts, changes: changes, together: together, showBranch: branch, expanded: expanded, wordsOpen: wordsOpen, lang: lang, nowMs: nowMs)),
                 selected: selected, lang: lang
             )
         }
+
+        var changesModel = ChangesModel(lang: lang, title: "Fix the login redirect loop", place: "Claude · Pulse · fix-login", changes: resultChanges)
+        changesModel.selected = changedFiles[0].path
+        changesModel.detail = .lines(FilePatch.parse("""
+        @@ -12,6 +12,8 @@
+         export async function callback(req: Request) {
+           const { code, state } = parse(req.url)
+        -  const saved = session.state
+        +  const saved = await takeState(session.id)
+        +  if (!saved) return restart(req)
+           if (state !== saved) {
+             return restart(req)
+           }
+        @@ -40,4 +42,5 @@
+           const token = await exchange(code)
+        -  session.token = token
+        +  await session.replace({ token, state: newState() })
+        +  log.info("signed in")
+           return redirect(session.next)
+        """))
 
         let noticeModel = TrayNoticeModel.pick(TrayNoticeModel.Input(
             lang: lang,
@@ -160,7 +196,7 @@ enum SurfaceFixtures {
             hooksInstalled: true,
             hookAgents: SettingsModel.hookAgents(connections: connections, present: [.claude, .opencode, .codex, .pi], nowMs: nowMs, lang: lang),
             absentAgents: [.cursor, .copilot],
-            version: "Pulse 45.0.0",
+            version: "Pulse 46.0.0",
             buildWarning: nil
         )
         settingsModel.globalShortcut = true
@@ -168,13 +204,15 @@ enum SurfaceFixtures {
 
         return [
             Fixture(name: "row-waiting", width: trayWidth, value: face(waiting, selected: true)),
-            Fixture(name: "row-result", width: trayWidth, value: face(result, resultFacts, branch: true, expanded: true)),
-            Fixture(name: "row-result-long", width: trayWidth, value: face(long, longFacts, expanded: true, selected: true)),
+            Fixture(name: "row-result", width: trayWidth, value: face(result, resultFacts, changes: resultChanges, branch: true, expanded: true)),
+            Fixture(name: "row-result-long", width: trayWidth, value: face(long, longFacts, changes: longChanges, expanded: true, selected: true)),
             Fixture(name: "row-result-open", width: trayWidth, value: face(long, longFacts, expanded: true, wordsOpen: true)),
             Fixture(name: "row-result-background", width: trayWidth, value: face(background, backgroundFacts, expanded: true, selected: true)),
             Fixture(name: "row-result-failed", width: trayWidth, value: face(failed, failedFacts, expanded: true)),
             Fixture(name: "row-result-line", width: trayWidth, value: face(second, secondFacts, selected: true)),
+            Fixture(name: "row-result-unchanged", width: trayWidth, value: face(second, secondFacts, changes: TurnChanges(root: "/w"), expanded: true, selected: true)),
             Fixture(name: "row-running", width: trayWidth, value: face(running, runningFacts)),
+            Fixture(name: "row-running-together", width: trayWidth, value: face(running, runningFacts, together: [.claude])),
             Fixture(name: "row-running-plan", width: trayWidth, value: face(planned, plannedFacts)),
             Fixture(name: "row-stalled", width: trayWidth, value: face(stalled, stalledFacts)),
             Fixture(name: "row-quiet", width: trayWidth, value: face(quiet, quietFacts)),
@@ -182,6 +220,7 @@ enum SurfaceFixtures {
             Fixture(name: "header-waiting", width: trayWidth, value: .header(header([waiting, result, running]))),
             Fixture(name: "header-running", width: trayWidth, value: .header(header([running, planned]))),
             Fixture(name: "notice-setup", width: trayWidth, value: .notice(noticeModel)),
+            Fixture(name: "changes", width: 920, value: .changes(changesModel)),
             Fixture(name: "settings-general", width: settingsWidth, value: .settings(settingsModel, page: .general, diagnostics: false)),
             Fixture(name: "settings-agents", width: settingsWidth, value: .settings(settingsModel, page: .agents, diagnostics: false)),
             Fixture(name: "settings-diagnostics", width: settingsWidth, value: .settings(settingsModel, page: .agents, diagnostics: true)),

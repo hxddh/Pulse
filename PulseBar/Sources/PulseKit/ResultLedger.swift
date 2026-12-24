@@ -120,7 +120,8 @@ package struct ResultBanner: Equatable {
     package var target: SessionKey?
 
     package static func make(
-        _ rows: [AgentRow], facts: (SessionKey) -> SessionFacts, lang: ResolvedLanguage
+        _ rows: [AgentRow], facts: (SessionKey) -> SessionFacts,
+        changes: (SessionKey) -> TurnChanges? = { _ in nil }, lang: ResolvedLanguage
     ) -> ResultBanner? {
         func t(_ key: L10n.Key) -> String { L10n.t(key, lang) }
         guard let first = rows.first else { return nil }
@@ -131,7 +132,7 @@ package struct ResultBanner: Equatable {
             // that still fails is in the last line.
             let words = TrayRowModel.truncate(first.isFailedTurn ? said.lastError : TurnWords.opening(said.lastWords), 160)
             let end = first.isFailedTurn ? "" : TurnWords.closing(said.lastWords, limit: 120)
-            let did = TrayRowModel.turnFacts(row: first, facts: said, lang: lang)
+            let did = TrayRowModel.turnFacts(row: first, facts: said, changes: changes(first.key), lang: lang)
             let body = [words, end, did].filter { !$0.isEmpty }.joined(separator: "\n")
             return ResultBanner(
                 id: "pulse-result-\(first.turnSinceMs ?? 0)-\(first.key.description.replacingOccurrences(of: "|", with: "-"))",

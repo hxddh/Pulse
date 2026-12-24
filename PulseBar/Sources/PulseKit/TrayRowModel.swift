@@ -16,6 +16,8 @@ package struct TrayRowModel: Equatable {
         case copyAttach
         /// Show all of what it said, or fold it again.
         case toggleWords
+        /// Open what the turn changed.
+        case showChanges
         /// Ignore a wait; a result was looked at.
         case dismiss
         case copy
@@ -56,6 +58,10 @@ package struct TrayRowModel: Equatable {
     package var summary: Summary?
     /// "12m · 3 files changed · 2 calls refused"; nil when none is known.
     package var facts: String?
+    /// Another agent at the same files or in the same folder; nil none.
+    package var caution: String?
+    /// There is something to see in the changes window.
+    package var canShowChanges: Bool
     /// The ask is a tool call, drawn as machine text; a question is prose.
     package var askIsCode: Bool
     package var progress: Progress?
@@ -86,6 +92,10 @@ package struct TrayRowModel: Equatable {
     package struct Input {
         package var row: AgentRow
         package var facts: SessionFacts
+        /// What Git says the finished turn changed; nil not read.
+        package var changes: TurnChanges?
+        /// Agents at work in the same folder right now.
+        package var together: [AgentID]
         package var actionNotice: RowNotice?
         package var showBranch: Bool
         /// The first result: drawn as a card.
@@ -98,6 +108,8 @@ package struct TrayRowModel: Equatable {
         package init(
             row: AgentRow,
             facts: SessionFacts = SessionFacts(),
+            changes: TurnChanges? = nil,
+            together: [AgentID] = [],
             actionNotice: RowNotice? = nil,
             showBranch: Bool = false,
             expanded: Bool = false,
@@ -107,6 +119,8 @@ package struct TrayRowModel: Equatable {
         ) {
             self.row = row
             self.facts = facts
+            self.changes = changes
+            self.together = together
             self.actionNotice = actionNotice
             self.showBranch = showBranch
             self.expanded = expanded
@@ -137,11 +151,14 @@ package struct TrayRowModel: Equatable {
             summary = .words(input.wordsOpen ? whole : folded ?? whole)
         }
         if summary?.text == title { summary = nil }
-        let outcome = row.isYourTurn ? turnFacts(row: row, facts: facts, lang: lang) : ""
+        let outcome = row.isYourTurn ? turnFacts(row: row, facts: facts, changes: input.changes, lang: lang) : ""
+        let caution = row.isYourTurn
+            ? input.changes?.caution(lang: lang)
+            : input.together.isEmpty ? nil : String(format: L10n.t(.cautionTogether, lang), TurnChanges.names(input.together, lang))
         let progress = row.isRunning ? facts.turnPlan.map { Progress(done: $0.done, total: $0.total) } : nil
         let age = rowAge(row: row, facts: facts, nowMs: input.nowMs, lang: lang)
         let state = L10n.t(row.lamp.accessibilityKey, lang)
-        let spoken = [state, title, place, summary?.text ?? "", outcome, age]
+        let spoken = [state, title, place, summary?.text ?? "", outcome, caution ?? "", age]
         var said: [String] = []
         for part in spoken where !part.isEmpty && !said.contains(part) { said.append(part) }
 
@@ -154,6 +171,8 @@ package struct TrayRowModel: Equatable {
             detail: (spot + [summary?.text ?? ""]).filter { !$0.isEmpty }.joined(separator: " · "),
             summary: summary,
             facts: outcome.isEmpty ? nil : outcome,
+            caution: caution,
+            canShowChanges: canShowChanges(row: row, facts: facts, changes: input.changes),
             askIsCode: row.wait?.kind == .permission,
             progress: progress,
             ageText: age,
@@ -204,15 +223,27 @@ package struct TrayRowModel: Equatable {
         return plan.now.isEmpty ? line : line + " · " + plan.now
     }
 
-    /// What the finished turn did, only as far as its own events said.
-    package static func turnFacts(row: AgentRow, facts: SessionFacts, lang: ResolvedLanguage) -> String {
+    /// Whether a result has changes to open: Git found some, or was not
+    /// asked (the turn ended before Pulse was running) in a repository.
+    package static func canShowChanges(row: AgentRow, facts: SessionFacts, changes: TurnChanges?) -> Bool {
+        guard row.isYourTurn, facts.turnStartMs > 0 else { return false }
+        return changes.map { !$0.files.isEmpty } ?? !row.branch.isEmpty
+    }
+
+    /// What the finished turn did: the files as Git tells them, else as far
+    /// as its own events said.
+    package static func turnFacts(
+        row: AgentRow, facts: SessionFacts, changes: TurnChanges? = nil, lang: ResolvedLanguage
+    ) -> String {
         func t(_ key: L10n.Key) -> String { L10n.t(key, lang) }
         var bits: [String] = []
         if let since = row.turnSinceMs, facts.turnStartMs > 0, since - facts.turnStartMs >= 60_000 {
             bits.append(String(format: t(.factTook), L10n.duration(Double(since - facts.turnStartMs) / 1000, lang)))
         }
-        let files = facts.turnFiles.count
-        if files > 0 { bits.append(String(format: t(files == 1 ? .factFile : .factFiles), files)) }
+        let reported = facts.turnFiles.count
+        let measured = changes?.said(reported: reported, lang: lang) ?? []
+        bits += measured
+        if measured.isEmpty, reported > 0 { bits.append(TurnChanges.count(reported, lang)) }
         if facts.turnDenied > 0 {
             bits.append(String(format: t(facts.turnDenied == 1 ? .factDenied1 : .factDenied), facts.turnDenied))
         }

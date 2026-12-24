@@ -49,6 +49,8 @@ struct ScanQuietTests {
             ("shortcutRegistered", \StatusStore.shortcutRegistered),
             ("hookPing", \StatusStore.hookPing),
             ("automation", \StatusStore.automation),
+            ("changes", \StatusStore.changes),
+            ("together", \StatusStore.together),
         ]
     }
 
@@ -839,5 +841,58 @@ struct CoalescingThrottleTests {
         #expect(throttle.event(at: 11.0) == .absorbed, "the armed trailing fire carries it")
         throttle.trailingFired(at: 11.0)
         #expect(throttle.event(at: 11.5) == .fire)
+    }
+}
+
+/// A turn that ends in a real repository: Git is asked once, and its answer
+/// reaches the row. Two sessions there are said to share it.
+@MainActor
+@Suite("Changes reach the row", .serialized)
+struct ChangeWatcherTests {
+    private func until(_ done: () -> Bool) async {
+        for _ in 0..<200 where !done() { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    @Test func aFinishedTurnCarriesWhatGitSaw() async throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        let start = repo.turnStarts()
+        let store = StatusStore(lang: .zh)
+        let mine = SessionKey(.claude, "mine"), other = SessionKey(.codex, "other")
+        store.engine.apply(records: [
+            AttentionRecord(agent: .claude, kind: .working, ms: start, message: "Fix it", session: "mine", cwd: repo.root),
+            AttentionRecord(agent: .codex, kind: .working, ms: start, message: "Test it", session: "other", cwd: repo.root),
+        ], nowMs: start)
+        await until { !store.together.isEmpty }
+        #expect(store.together == [mine: [.codex], other: [.claude]])
+        try repo.write("a", "1\n2\n")
+        let end = ScanEngine.nowMs()
+        store.engine.apply(records: [
+            AttentionRecord(agent: .claude, kind: .turn, ms: end, message: "Done.", session: "mine", cwd: repo.root),
+        ], nowMs: end)
+        await until { store.changes[mine] != nil }
+        #expect(store.together.isEmpty)
+        #expect(store.changes[mine]?.sharedWith == [.codex])
+        let row = try #require(store.rows.first { $0.key == mine })
+        #expect(store.trayRowModel(row, expanded: true).facts == "改了 1 个文件 · +1 −0 · 未提交")
+        store.engine.apply(records: [
+            AttentionRecord(agent: .claude, kind: .working, ms: end + 1_000, message: "More", session: "mine", cwd: repo.root),
+        ], nowMs: end + 1_000)
+        #expect(store.changes.isEmpty, "the next turn is not that one")
+    }
+
+    /// Pulse was not running when it ended: the files have moved on.
+    @Test func anOldResultIsNotRead() async throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        let now = ScanEngine.nowMs()
+        let store = StatusStore(lang: .zh)
+        store.engine.apply(records: [
+            AttentionRecord(agent: .claude, kind: .working, ms: now - 600_000, message: "Fix it", session: "s", cwd: repo.root),
+            AttentionRecord(agent: .claude, kind: .turn, ms: now - 300_000, message: "Done.", session: "s", cwd: repo.root),
+        ], nowMs: now)
+        try? await Task.sleep(for: .milliseconds(600))
+        #expect(store.changes.isEmpty)
     }
 }
