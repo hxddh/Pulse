@@ -70,7 +70,7 @@ wait_line() {
   while (( SECONDS < end )); do
     if [[ -f "$LOG" ]]; then
       hit="$(awk -F'\t' -v since="$since" -v agent="$agent" -v kinds="$kinds" \
-        'NF == 17 && $1 + 0 > since && $3 == agent && $4 ~ ("^(" kinds ")$") { print $4 " · " $5 " · " $17; exit }' "$LOG")"
+        'NF == 17 && $1 + 0 > since && $3 == agent && $4 ~ ("^(" kinds ")$") { print $4 " · " $5 " · " substr($17, 1, 80); exit }' "$LOG")"
       if [[ -n "$hit" ]]; then
         echo "$hit"
         return 0
@@ -212,6 +212,41 @@ if pause "⑤ 再让 Claude 提一次权限请求，然后点击托盘里那一�
   ask "   是否跳到了提出请求的那个终端标签 / 窗口？"; result "点击落地" "$REPLY_KIND"
 else
   result "点击落地" skip
+fi
+
+# A result: its last words whole, and kept past its process.
+mark="$(last_seq)"
+if pause "⑥ 让 Claude 做一件小事，并要求它用十几行总结、最后一行问你一个问题。它说完后不要去看过，直接关掉那个终端标签"; then
+  if hit="$(wait_line "$mark" claude 'turn')"; then
+    result "Claude 结果写入事件" ok "$hit"
+  else
+    result "Claude 结果写入事件" fail "${WAIT_SECONDS} 秒内没有 claude turn 行"
+  fi
+  ask "   标签关掉之后，托盘里还有这个结果（蓝灯）吗？"; result "进程没了，结果还在" "$REPLY_KIND"
+  ask "   卡片上看得到最后那个问题，按空格能展开和收起全文吗？"; result "结束语留全" "$REPLY_KIND"
+else
+  result "结果留住" skip
+fi
+
+# Claude's background sessions.
+mark="$(last_seq)"
+if pause "⑦ 运行 claude --bg \"数一下当前目录有几个文件\"，等它做完"; then
+  if hit="$(wait_line "$mark" claude 'turn')"; then
+    result "后台会话写入事件" ok "$hit"
+  else
+    result "后台会话写入事件" fail "${WAIT_SECONDS} 秒内没有 claude turn 行"
+  fi
+  ask "   只多了一行、写着「后台」，没有多余的「已发现」行吗？"; result "后台会话只占一行" "$REPLY_KIND"
+  ask "   点「复制接入命令」，粘贴到终端能接上这个会话吗？"; result "接入命令" "$REPLY_KIND"
+else
+  result "后台会话" skip
+fi
+
+# Codex's desktop app.
+if pause "⑧ 在 Codex 桌面版里跑完一个对话，切到另一个对话，再点托盘里前一个的那一行（没装就输入 s）"; then
+  ask "   Codex 打开的是托盘里那一行的对话吗？"; result "Codex 桌面版直达对话" "$REPLY_KIND"
+else
+  result "Codex 桌面版" skip
 fi
 
 say ""

@@ -459,6 +459,10 @@ package struct AgentProcessRule: Sendable {
     /// Executable or retitled basenames that always represent a background
     /// service rather than an interactive session (`pi-rpc`).
     package var serviceBasenames: [String]
+    /// Arguments of a process that may be waiting for a session it has not
+    /// been given yet (Claude's `--bg-spare`): only its own hook says it runs
+    /// one, so the scan makes no process-only row of it.
+    package var unclaimedArguments: [String]
     /// When true, an unclaimed process-only hit must have a controlling TTY
     /// or a known host app to appear in the tray (prevents headless runs
     /// whose argv was overwritten by `process.title` from becoming ghost rows).
@@ -474,6 +478,7 @@ package struct AgentProcessRule: Sendable {
         promptHostFlags: [String] = [],
         serviceArguments: [String] = [],
         serviceBasenames: [String] = [],
+        unclaimedArguments: [String] = [],
         requireTTYForProcessOnly: Bool = false
     ) {
         self.basenames = basenames
@@ -485,6 +490,7 @@ package struct AgentProcessRule: Sendable {
         self.promptHostFlags = promptHostFlags
         self.serviceArguments = serviceArguments
         self.serviceBasenames = serviceBasenames
+        self.unclaimedArguments = unclaimedArguments
         self.requireTTYForProcessOnly = requireTTYForProcessOnly
     }
 
@@ -507,6 +513,51 @@ package struct AgentProcessRule: Sendable {
         }
         guard promptless else { return false }
         return !rest.contains { argument in promptHostFlags.contains { flag($0, argument) } }
+    }
+}
+
+/// Sessions an agent runs with no terminal of their own, which one can
+/// attach to later (Claude's agent view, `claude --bg`).
+package struct BackgroundSessions: Sendable {
+    /// The session's id, read from the hook's environment; "" for a session
+    /// that runs in a terminal or an app.
+    package let id: @Sendable (_ environment: [String: String]) -> String
+    /// The command that attaches a terminal to it. Pulse copies it and never
+    /// runs it.
+    package let attach: @Sendable (_ id: String) -> String
+
+    package init(id: @escaping @Sendable ([String: String]) -> String, attach: @escaping @Sendable (String) -> String) {
+        self.id = id
+        self.attach = attach
+    }
+
+    /// The command for an id read from the log; "" for one that is none.
+    package func command(_ id: String) -> String { Self.isID(id) ? attach(id) : "" }
+
+    /// Letters, digits, `-` and `_`, at most 64, not an option: safe to put
+    /// on a command line the person pastes.
+    package static func isID(_ raw: String) -> Bool {
+        !raw.isEmpty && raw.count <= 64 && !raw.hasPrefix("-")
+            && raw.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+    }
+}
+
+/// The link an agent's own app opens one conversation with.
+package struct ConversationLink: Sendable {
+    /// The app that answers it: used only for a session that app runs.
+    package let host: HostAppKind
+    /// Everything before the session's id.
+    package let prefix: String
+
+    package init(host: HostAppKind, prefix: String) {
+        self.host = host
+        self.prefix = prefix
+    }
+
+    /// The link to `session`; nil unless the id is a UUID — nothing else
+    /// read from the log is ever opened.
+    package func url(session: String) -> String? {
+        UUID(uuidString: session) == nil ? nil : prefix + session.lowercased()
     }
 }
 
@@ -565,6 +616,11 @@ package struct AgentSpec: Sendable {
     /// Prefixes that name an MCP server's tool (`mcp__`): such a tool is
     /// `mcp` whatever its name.
     package let mcpToolPrefixes: [String]
+    /// Its sessions with no terminal of their own; nil when it has none.
+    package let background: BackgroundSessions?
+    /// The link its own app opens a conversation with; nil when none is
+    /// documented.
+    package let conversation: ConversationLink?
     /// The reading of an event whose meaning is in its payload; nil leaves
     /// the event's own action (`HookEvent.action`). Called only for an
     /// installed event.
@@ -587,6 +643,8 @@ package struct AgentSpec: Sendable {
         sessionKeys: [String] = HookContext.sessionKeys,
         toolCategories: [String: StepCategory] = [:],
         mcpToolPrefixes: [String] = [],
+        background: BackgroundSessions? = nil,
+        conversation: ConversationLink? = nil,
         read: @escaping @Sendable (_ event: String, _ payload: [String: Any]) -> HookReading? = { _, _ in nil }
     ) {
         self.id = id
@@ -605,6 +663,8 @@ package struct AgentSpec: Sendable {
         self.sessionKeys = sessionKeys
         self.toolCategories = toolCategories
         self.mcpToolPrefixes = mcpToolPrefixes
+        self.background = background
+        self.conversation = conversation
         self.read = read
     }
 
@@ -664,14 +724,24 @@ package enum StartSource: String, CaseIterable, Sendable {
 package enum EndReason: String, CaseIterable, Sendable {
     case clear, logout, exitAtPrompt, quit, closed, archived, error
 
+    /// The person ended it themselves, or moved this agent on to another
+    /// conversation: they were there, so nothing is left to come back to. Any
+    /// other end — a word Pulse does not know, or none — proves no such thing.
+    package static func isPersons(_ why: String) -> Bool {
+        switch why {
+        case clear.rawValue, logout.rawValue, exitAtPrompt.rawValue, quit.rawValue, closed.rawValue, archived.rawValue: return true
+        default: return ["resume", "new", "fork", "switch"].contains(why.lowercased())
+        }
+    }
+
     package static func normalize(_ raw: String) -> String {
         switch raw.lowercased() {
         case "": return ""
         case "clear": return clear.rawValue
         case "logout": return logout.rawValue
         case "prompt_input_exit", "exitatprompt": return exitAtPrompt.rawValue
-        case "quit", "exit": return quit.rawValue
-        case "user_close", "closed": return closed.rawValue
+        case "quit", "exit", "user_exit": return quit.rawValue
+        case "user_close", "closed", "deleted": return closed.rawValue
         case "archived": return archived.rawValue
         case "error": return error.rawValue
         default: return raw

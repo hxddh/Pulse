@@ -215,9 +215,15 @@ final class AttentionBookTests: XCTestCase {
         XCTAssertEqual(state(b, SessionKey(.codex, "x2")), "turn")
     }
 
-    /// The lifecycle kinds each say what the session does next.
+    /// The lifecycle kinds each say what the session does next. An end with
+    /// no reason ends the session, not the result nobody has looked at.
     func testStartWorkingAndEndAfterATurn() {
-        let expected = ["start": "idle", "working": "working", "end": "ended"]
+        let ended = book(tsv([
+            ["claude", "working", "\(now - 5000)", "", "s1", "/p"],
+            ["claude", "end", "\(now - 1000)", "", "s1", "/p"],
+        ]))
+        XCTAssertEqual(state(ended, SessionKey(.claude, "s1")), "ended")
+        let expected = ["start": "idle", "working": "working", "end": "turn"]
         for (kind, word) in expected {
             let b = book(tsv([
                 ["claude", "turn", "\(now - 5000)", "", "s1", "/p"],
@@ -352,11 +358,11 @@ final class PulseHookReceiverTests: XCTestCase {
         XCTAssertNil(AttentionRecord(line: "1\t1\tgoose\tpermission\t\ts\t\t/p\t\t\t\t\t\t\t\t\tx"), "an unknown agent is not read")
         XCTAssertEqual(AttentionRecord(line: "1\t1\tcursor-agent\tturn\tstop\ts\t\t/p\t\t\t\t\t\t\t\t\t")?.agent, .cursor, "an alias reads as its agent")
         let header = AttentionProtocol.Header(next: 43, gen: "g42")
-        XCTAssertTrue(header.line.hasPrefix("# pulse-events v10 next=43 gen=g42 "))
+        XCTAssertTrue(header.line.hasPrefix("# pulse-events v11 next=43 gen=g42 "))
         XCTAssertTrue(header.line.hasSuffix("\n"))
         XCTAssertEqual(AttentionProtocol.Header(line: header.line.trimmingCharacters(in: .newlines)), header)
-        XCTAssertNil(AttentionProtocol.Header(line: "# pulse-events v8 next=43 gen=g42 (seq)"), "a v8 log has no v10 header")
-        XCTAssertNil(AttentionProtocol.Header(line: "# pulse-events v10 gen=g42"), "a header names its next seq")
+        XCTAssertNil(AttentionProtocol.Header(line: "# pulse-events v8 next=43 gen=g42 (seq)"), "a v8 log has no v11 header")
+        XCTAssertNil(AttentionProtocol.Header(line: "# pulse-events v11 gen=g42"), "a header names its next seq")
         XCTAssertEqual(AttentionProtocol.kind("tool"), .tool)
         XCTAssertFalse(AttentionKind.tool.isOpen)
         XCTAssertTrue(AttentionKind.failed.isOpen)
@@ -786,7 +792,7 @@ final class PulseHookReceiverTests: XCTestCase {
         XCTAssertEqual(lines[2].tool, "create_issue", "the payload names its tool, not a server")
         XCTAssertEqual(lines[2].category, .mcp)
         XCTAssertEqual(lines[3].tool, "", "a reply names no tool")
-        XCTAssertEqual(lines[3].message, "All tests pass. Done.")
+        XCTAssertEqual(lines[3].message, "All tests pass.\nDone.")
         XCTAssertFalse(try String(contentsOf: log, encoding: .utf8).contains("old_string"), "an edit's text is never read")
         XCTAssertEqual(Cursor.shortPath(["file_path": "/elsewhere/x.swift"]), "x.swift")
         XCTAssertEqual(Cursor.duration(["duration": -5]), 0)
@@ -2450,7 +2456,7 @@ struct LineFactsTests {
         #expect(columns[16] == "src/a.rs (+1)", "the message is last")
         #expect(AttentionRecord(line: record.line) == record)
         #expect(AttentionProtocol.columnNames.count == AttentionProtocol.columnCount)
-        #expect(AttentionProtocol.headerPrefix == "# pulse-events v10 ")
+        #expect(AttentionProtocol.headerPrefix == "# pulse-events v11 ")
     }
 
     /// A category is written only on a line that names a tool, as its
@@ -2788,7 +2794,7 @@ struct EventLogTests {
         EventLog.ensureExists(at: home.log, nowMs: t0)
         let header = try #require(chunk.header)
         let again = try #require(EventLog.read(at: home.log, after: nil))
-        #expect(again.header == header, "ensureExists leaves a v10 log alone")
+        #expect(again.header == header, "ensureExists leaves a v11 log alone")
     }
 
     @Test func aCursorFromAnotherHeaderReadsTheWholeFileAgain() throws {
@@ -2796,7 +2802,7 @@ struct EventLogTests {
         EventLog.append(record(.working, t0), at: home.log, nowMs: t0)
         let first = try #require(EventLog.read(at: home.log, after: nil))
         let header = try #require(first.header)
-        let stale = EventLog.Cursor(header: "# pulse-events v10 next=1 gen=gOLD", offset: first.end, gen: "gOLD", seq: 1)
+        let stale = EventLog.Cursor(header: "# pulse-events v11 next=1 gen=gOLD", offset: first.end, gen: "gOLD", seq: 1)
         let again = try #require(EventLog.read(at: home.log, after: stale))
         #expect(again.records == first.records, "read whole")
         #expect(again.unapplied(after: stale).count == 1, "another log: every line is new")
@@ -2806,9 +2812,9 @@ struct EventLogTests {
         #expect(shorter.unapplied(after: past).isEmpty, "and nothing it already applied is applied again")
     }
 
-    /// A log that is not v10 — an older header, or none — is never read and
+    /// A log that is not v11 — an older header, or none — is never read and
     /// never migrated: a read finds it empty, and the next writer (the
-    /// launch's `ensureExists`, or an append) starts a fresh v10 log.
+    /// launch's `ensureExists`, or an append) starts a fresh v11 log.
     @Test func aLogThatIsNotV10IsTreatedAsAbsentAndStartedOver() throws {
         let home = Home()
         let old = "# pulse-events v8 next=2 gen=g1 (seq)\n1\t\(t0)\tclaude\tpermission\tPermissionRequest\ts1\t\t/w\t\t\t\tBash\t\t\tBash: make\n"
@@ -2910,6 +2916,29 @@ struct EventLogTests {
         let chunk = try #require(EventLog.read(at: home.log, after: nil))
         let sessions = chunk.records.map(\.session)
         #expect(sessions == ["s1"])
+    }
+
+    /// A turn's last words keep their lines, and stay one line in the log:
+    /// a break is `\\n` there, a backslash two.
+    @Test func lastWordsKeepTheirLinesInOneLineOfTheLog() throws {
+        let home = Home()
+        let words = "Done: C:\\new\\tmp\n\n- a\n- b\nShall I push?"
+        #expect(EventLog.append(record(.turn, t0, message: words), at: home.log, nowMs: t0))
+        let text = try String(contentsOf: home.log, encoding: .utf8)
+        #expect(text.split(separator: "\n").count == 2, "the header and the line")
+        let read = try #require(EventLog.read(at: home.log, after: nil)).records
+        #expect(read.map(\.message) == [words])
+        #expect(TurnWords.unescape("a\\") == "a\\", "a cut escape is kept as it is")
+        #expect(TurnWords.unescape("\\t") == "\\t")
+    }
+
+    /// The longest words a turn may keep, all of it escaped, still fit whole.
+    @Test func theLongestWordsFitALine() throws {
+        let home = Home()
+        let words = TurnWords.clean(String(repeating: "\\ 行\n", count: 3_000))
+        #expect(words.utf8.count <= TurnWords.maxBytes)
+        #expect(EventLog.append(record(.turn, t0, message: words), at: home.log, nowMs: t0))
+        #expect(try #require(EventLog.read(at: home.log, after: nil)).records.first?.message == words)
     }
 
     /// A line is at most `maxLineBytes`, however its message is built (a

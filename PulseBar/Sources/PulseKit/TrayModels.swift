@@ -192,6 +192,8 @@ package enum TrayOrder {
 package enum TrayKeys {
     package enum Key: Equatable {
         case up, down, enter, escape
+        /// The space bar: a card's words, whole or folded.
+        case words
         case dismiss
         case refresh
         case settings
@@ -212,20 +214,34 @@ package enum TrayKeys {
         /// A wait to ignore, or a result to mark as looked at.
         package var dismissable: Bool
         package var canFocus: Bool
+        /// A background session: ↩ copies its attach command.
+        package var canAttach: Bool
+        /// Its card has more to say than it shows.
+        package var canExpand: Bool
 
-        package init(key: SessionKey, dismissable: Bool = false, canFocus: Bool = false) {
+        package init(
+            key: SessionKey, dismissable: Bool = false, canFocus: Bool = false,
+            canAttach: Bool = false, canExpand: Bool = false
+        ) {
             self.key = key
             self.dismissable = dismissable
             self.canFocus = canFocus
+            self.canAttach = canAttach
+            self.canExpand = canExpand
         }
 
-        package init(_ row: AgentRow) {
-            self.init(key: row.key, dismissable: row.isBlocked || row.isYourTurn, canFocus: row.canFocusTerminal)
+        package init(_ row: AgentRow, canExpand: Bool = false) {
+            self.init(
+                key: row.key, dismissable: row.isBlocked || row.isYourTurn, canFocus: row.canFocusTerminal,
+                canAttach: row.isBackground, canExpand: canExpand
+            )
         }
     }
 
     package enum Effect: Equatable {
         case focus(SessionKey)
+        case copyAttach(SessionKey)
+        case toggleWords(SessionKey)
         case dismiss(SessionKey)
         case refresh
         case openSettings
@@ -260,8 +276,13 @@ package enum TrayKeys {
             next.selected = step(from: selected?.key, by: 1, in: rows)
             return done()
         case .enter:
-            guard let selected, selected.canFocus else { return done() }
-            return done(.focus(selected.key))
+            guard let selected else { return done() }
+            if selected.canAttach { return done(.copyAttach(selected.key)) }
+            return done(selected.canFocus ? .focus(selected.key) : nil)
+        case .words:
+            // Only a card with more to show has a use for the space bar.
+            guard let selected, selected.canExpand else { return done() }
+            return done(.toggleWords(selected.key))
         case .dismiss:
             guard let selected, selected.dismissable else { return done() }
             return done(.dismiss(selected.key))
@@ -301,6 +322,7 @@ package enum TrayKeys {
         switch keyCode {
         case 53: return .escape
         case 36, 76: return .enter
+        case 49: return .words
         case 125: return .down
         case 126: return .up
         default: return nil

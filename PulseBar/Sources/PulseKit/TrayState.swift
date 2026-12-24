@@ -120,8 +120,8 @@ package struct TrayState: Equatable {
 
         for session in book.sessions.values.sorted(by: { $0.key < $1.key }) {
             // An ended session leaves the tray at once: its process exited,
-            // or the agent closed it (`/clear`, `/new`, a resume). Nothing is
-            // owed to a conversation that is over.
+            // or the agent closed it (`/clear`, `/new`, a resume). One whose
+            // result nobody has seen is kept by the book (`closed`).
             guard !session.isEnded else { continue }
             let live = session.pid > 1
             // A live process is claimed by its sessions whether or not they
@@ -130,6 +130,10 @@ package struct TrayState: Equatable {
             // terminal or folder).
             if live { claimed[session.agent, default: []].append(session) }
             let status = Self.status(of: session, nowMs: nowMs, stalledSeconds: context.stalledSeconds)
+            // Kept for its result alone; past its day it is over.
+            if session.closed {
+                guard case .yourTurn = status else { continue }
+            }
 
             // One conversation per process: for an agent that runs one
             // session per process, only the newest session on a live pid is
@@ -150,7 +154,9 @@ package struct TrayState: Equatable {
                     guard nowMs - recentSince(session, reason) <= recentWindowMs else { continue }
                 }
             }
-            if !live { claimed[session.agent, default: []].append(session) }
+            // One that is over claims nothing: the agent running in that
+            // folder now is another.
+            if !live, !session.closed { claimed[session.agent, default: []].append(session) }
 
             var row = AgentRow(key: session.key, status: status)
             row.session = session.session
@@ -168,10 +174,16 @@ package struct TrayState: Equatable {
                 if landing.tty.isEmpty { landing.tty = LandingHandle.normalizeTTY(hit.tty) }
                 if landing.term.isEmpty, hit.viaWarp { landing.term = "WarpTerminal" }
             }
+            if session.closed { landing = landing.afterExit() }
             row.landing = landing
+            let spec = session.agent.spec
+            if !landing.attach.isEmpty { row.attachCommand = spec.background?.command(landing.attach) ?? "" }
             row.landingPlan = LandingPlan.make(
                 handle: landing, cwd: row.cwd,
-                pid: live ? session.pid : 0, hostApp: hit?.hostApp
+                pid: live ? session.pid : 0, hostApp: hit?.hostApp,
+                conversation: spec.conversation.flatMap { link in
+                    link.url(session: session.session).map { ($0, link.host) }
+                }
             )
             out.append(row)
         }

@@ -2,7 +2,7 @@
 
 macOS 菜单栏里的编码 Agent 结果灯：**谁做完了、谁出错了、谁在等你，一眼就知道；点一下回到那个终端。**
 
-**版本：`44.0.1`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v44.0.1) · macOS 26+（Apple Silicon + Intel 通用）
+**版本：`45.0.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v45.0.0) · macOS 26+（Apple Silicon + Intel 通用）
 
 现在的编码 Agent 大多自己跑到底，不再每一步都问你。难的变成了：几个任务同时在跑，哪个已经有结果、哪个半路出错、
 哪个其实停在那儿等你。Pulse 把这件事收进菜单栏的一枚灯和一个 408pt 的弹出框：
@@ -15,10 +15,10 @@ macOS 菜单栏里的编码 Agent 结果灯：**谁做完了、谁出错了、�
 | 🟠 橙环 | 没动静 —— 会报告工具开始的 Agent（Pi、OpenCode）没有工具在跑，却久无新事件 |
 | ⚪️ 灰 | 最近、空闲（空心灰环），或已发现但还没收到事件（虚线圈） |
 
-- **先看结果**：每个结果写明任务、它最后说的话、用时、改了几个文件、被拦下几次。长任务做完或出错时有一条安静的通知，一起到的合成一条；短任务不打扰。
+- **先看结果**：每个结果写明任务、它最后说的话（长的可以展开）、用时、改了几个文件、被拦下几次。终端关了、进程没了，没看过的结果也还在。长任务做完或出错时有一条安静的通知，一起到的合成一条；短任务不打扰。
 - **看得出进度**：Agent 自己列了计划时，运行中的行写「第 4 项，共 7 项」和一条细进度线。没有就不编。
 - **只观察**：Pulse 不替你批准或拒绝任何请求，没有规则引擎，不显示 token、费用或模型，不连任何网络。
-- **直达终端与状态输出**：支持 tmux、Zellij、WezTerm、kitty、iTerm2、Terminal、Ghostty 1.4+、Warp 直达窗格以及 VS Code / Cursor 等编辑器窗口；多 Git worktree 并行时自动显示分支名；`pulse-hook --status [--json | --tmux]` 供状态栏与脚本只读嵌入。
+- **直达终端与状态输出**：支持 tmux、Zellij、WezTerm、kitty、iTerm2、Terminal、Ghostty 1.4+、Warp 直达窗格以及 VS Code / Cursor 等编辑器窗口；Codex 桌面版直达那个对话；Claude 的后台会话给你一条可以粘贴的接入命令；多 Git worktree 并行时自动显示分支名；`pulse-hook --status [--json | --tmux]` 供状态栏与脚本只读嵌入。
 
 完整行为见 [`EXPERIENCE.md`](EXPERIENCE.md)。
 
@@ -52,7 +52,7 @@ gh attestation verify pulse-x.y.z-macos-PulseBar.dmg -R hxddh/Pulse   # 需要 G
 各 Agent 的 hook 不用重装：它们调用的是 `~/Library/Application Support/Pulse/pulse-hook`，不是 App 本身；
 这个启动器按 `hook-runner.path` 记下的路径找 Pulse（找不到时再试 `/Applications` 与 `~/Applications`），
 每次打开 Pulse 都会刷新这个路径。替换的那几秒里 hook 静默跳过、不会卡住 Agent；放行新版之前它发出的事件可能被
-macOS 拦下而丢失。把 Pulse 换到别的位置时，打开一次新位置的 Pulse 即可。事件日志与设置原样保留。
+macOS 拦下而丢失。把 Pulse 换到别的位置时，打开一次新位置的 Pulse 即可。设置原样保留；大版本换了日志格式时，事件日志会重新开始。
 
 ## 支持的 Agent
 

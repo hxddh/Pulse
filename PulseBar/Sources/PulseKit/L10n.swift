@@ -193,6 +193,11 @@ package enum L10n {
         case settingsTestNoLauncher
         case settingsTestNoAnswer
         case copyAsk
+        case copyAttach
+        case attachCopied
+        case placeBackground
+        case showAllWords
+        case foldWords
         case updateOne
         case quietNotifications
         case quietOff
@@ -365,6 +370,11 @@ extension L10n.Key {
         case .settingsTestOK: return ("Connected — a hook reaches this Pulse · %@", "连接正常——hook 能找到这个 Pulse · %@")
         case .settingsTestNoLauncher: return ("Nothing installed yet — install the hooks first", "还没有安装——先安装 hooks")
         case .settingsTestNoAnswer: return ("A hook could not reach Pulse — move Pulse to Applications and open it once", "hook 找不到 Pulse——把 Pulse 放进「应用程序」并打开一次")
+        case .copyAttach: return ("Copy attach command", "复制接入命令")
+        case .attachCopied: return ("Copied. Paste it in any terminal to open this session.", "已复制——粘贴到任意终端，就能接入这个会话")
+        case .placeBackground: return ("background", "后台")
+        case .showAllWords: return ("Show all", "显示全文")
+        case .foldWords: return ("Show less", "收起")
         case .copyAsk: return ("Copy", "复制")
         case .updateOne: return ("Update", "更新")
         case .quietNotifications: return ("Quiet notifications", "静音通知")

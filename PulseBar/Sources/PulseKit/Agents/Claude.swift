@@ -23,7 +23,13 @@ extension AgentSpec {
             pathNeedles: ["/.local/bin/claude", "/bin/claude", "/.local/share/claude/versions/"],
             argvDenyNeedles: ["Claude.app", "chrome-native-host"],
             promptlessFlags: ["-p", "--print"],
-            promptHostFlags: ["--permission-prompt-tool"]
+            promptHostFlags: ["--permission-prompt-tool"],
+            // Agent view's background sessions (`claude --bg`): one
+            // `claude daemon run` keeps them, each under a `--bg-pty-host`.
+            // Neither is a session. The process that is one is started ahead
+            // (`--bg-spare`) and gives its hooks its own pid.
+            serviceArguments: ["daemon", "--bg-pty-host"],
+            unclaimedArguments: ["--bg-spare"]
         ),
         // PostToolUse, not PreToolUse, marks activity; PostToolUseFailure
         // is the same for a tool that failed — a denied or failed call still
@@ -77,6 +83,16 @@ extension AgentSpec {
         // `ToolInputSchemas`); an MCP tool is `mcp__<server>__<tool>`.
         toolCategories: Claude.toolCategories,
         mcpToolPrefixes: ["mcp__"],
+        // A background session's hooks carry its folder of state
+        // (`CLAUDE_JOB_DIR`, `~/.claude/jobs/<id>`): its last part is the id
+        // `claude attach` takes. No other session has the variable.
+        background: BackgroundSessions(
+            id: { environment in
+                let id = ((environment["CLAUDE_JOB_DIR"] ?? "") as NSString).lastPathComponent
+                return BackgroundSessions.isID(id) ? id : ""
+            },
+            attach: { "claude attach \($0)" }
+        ),
         read: { Claude.read($0, $1) }
     )
 }

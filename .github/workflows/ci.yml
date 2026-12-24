@@ -110,6 +110,16 @@ jobs:
         timeout-minutes: 10
         run: ./scripts/e2e.sh
 
+      # The DMG this run built and checked, for a smoke run on a real Mac
+      # before a release (scripts/smoke.sh). Ad-hoc, never a release asset.
+      - name: Upload the DMG for a smoke run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pulse-preview-dmg
+          path: zig-out/package/pulse-*-macos-PulseBar.dmg
+          retention-days: 14
+          if-no-files-found: error
+
       # The QA driver, not the app: fixtures and captures live in `PulseQA`
       # and never ship (package_check.py fails an app binary that has them).
       # Every surface fixture in zh/en × light/dark, and the tray panel and

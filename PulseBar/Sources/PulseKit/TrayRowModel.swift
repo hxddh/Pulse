@@ -12,6 +12,10 @@ import Foundation
 package struct TrayRowModel: Equatable {
     package enum Action: Equatable {
         case focusTerminal
+        /// Copy the command that attaches a terminal to a background session.
+        case copyAttach
+        /// Show all of what it said, or fold it again.
+        case toggleWords
         /// Ignore a wait; a result was looked at.
         case dismiss
         case copy
@@ -62,6 +66,10 @@ package struct TrayRowModel: Equatable {
     package var isYourTurn: Bool
     package var isQuiet: Bool
     package var canFocus: Bool
+    /// The attach command of a background session; nil for any other.
+    package var attachCommand: String?
+    /// The words are longer than a card shows closed; nil when they fit.
+    package var wordsOpen: Bool?
     /// Said briefly after a click that did not land on the exact tab.
     package var actionNotice: RowNotice?
     package var accessibilityLabel: String
@@ -82,6 +90,8 @@ package struct TrayRowModel: Equatable {
         package var showBranch: Bool
         /// The first result: drawn as a card.
         package var expanded: Bool
+        /// The person asked for all of its words.
+        package var wordsOpen: Bool
         package var lang: ResolvedLanguage
         package var nowMs: Int64
 
@@ -91,6 +101,7 @@ package struct TrayRowModel: Equatable {
             actionNotice: RowNotice? = nil,
             showBranch: Bool = false,
             expanded: Bool = false,
+            wordsOpen: Bool = false,
             lang: ResolvedLanguage,
             nowMs: Int64
         ) {
@@ -99,6 +110,7 @@ package struct TrayRowModel: Equatable {
             self.actionNotice = actionNotice
             self.showBranch = showBranch
             self.expanded = expanded
+            self.wordsOpen = wordsOpen
             self.lang = lang
             self.nowMs = nowMs
         }
@@ -107,13 +119,23 @@ package struct TrayRowModel: Equatable {
     package static func make(_ input: Input) -> TrayRowModel {
         let row = input.row, facts = input.facts, lang = input.lang
         let title = row.usefulTask.map { truncate($0, 80) } ?? (row.project.isEmpty ? row.agent.displayName : row.project)
-        let place = [row.agent.displayName, row.project, input.showBranch ? row.branch : ""]
+        let background = row.isBackground ? L10n.t(.placeBackground, lang) : ""
+        let place = [row.agent.displayName, row.project, input.showBranch ? row.branch : "", background]
             .filter { !$0.isEmpty && $0 != title }
             .joined(separator: " · ")
-        let spot = [row.project, input.showBranch ? row.branch : ""].filter { !$0.isEmpty && $0 != title }
+        let spot = [row.project, input.showBranch ? row.branch : "", background].filter { !$0.isEmpty && $0 != title }
         let isCard = row.isBlocked || (row.isYourTurn && input.expanded)
 
         var summary = Self.summary(row: row, facts: facts, limit: isCard ? 600 : 110, lang: lang)
+        // A card says all it was told: folded to its start and its end, or
+        // whole when the person asks.
+        var wordsOpen: Bool?
+        if isCard, row.isYourTurn, !row.isFailedTurn, !facts.lastWords.isEmpty {
+            let whole = TurnWords.plain(facts.lastWords)
+            let folded = TurnWords.folded(whole)
+            if folded != nil { wordsOpen = input.wordsOpen }
+            summary = .words(input.wordsOpen ? whole : folded ?? whole)
+        }
         if summary?.text == title { summary = nil }
         let outcome = row.isYourTurn ? turnFacts(row: row, facts: facts, lang: lang) : ""
         let progress = row.isRunning ? facts.turnPlan.map { Progress(done: $0.done, total: $0.total) } : nil
@@ -140,6 +162,8 @@ package struct TrayRowModel: Equatable {
             isYourTurn: row.isYourTurn,
             isQuiet: row.isQuiet,
             canFocus: row.canFocusTerminal,
+            attachCommand: row.isBackground ? row.attachCommand : nil,
+            wordsOpen: wordsOpen,
             actionNotice: input.actionNotice,
             accessibilityLabel: said.joined(separator: ", ")
         )
@@ -156,7 +180,7 @@ package struct TrayRowModel: Equatable {
                 guard !facts.lastError.isEmpty else { return .error(t(.failedTurn)) }
                 return .error(truncate(String(format: t(.failedTurnLine), facts.lastError), limit))
             }
-            return .words(facts.lastWords.isEmpty ? t(.yourTurn) : truncate(facts.lastWords, limit))
+            return .words(facts.lastWords.isEmpty ? t(.yourTurn) : truncate(TurnWords.opening(facts.lastWords), limit))
         case .running(let stalled):
             if let plan = facts.turnPlan { return .words(truncate(planLine(plan, lang: lang), limit)) }
             if let step = stepLine(facts) { return .words(step) }
@@ -168,7 +192,7 @@ package struct TrayRowModel: Equatable {
         case .recent(.silent), .recent(.quiet):
             return .words(stepLine(facts) ?? t(.stalledQuiet))
         case .recent(.atPrompt), .recent(.ended):
-            return facts.lastWords.isEmpty ? nil : .words(truncate(facts.lastWords, limit))
+            return facts.lastWords.isEmpty ? nil : .words(truncate(TurnWords.opening(facts.lastWords), limit))
         }
     }
 
@@ -233,9 +257,12 @@ package struct TrayRowModel: Equatable {
 package struct RowNotice: Equatable, Sendable {
     package var text: String
     package var automationLink: Bool
+    /// It worked, and this says what to do next: not a warning.
+    package var confirms: Bool
 
-    package init(text: String, automationLink: Bool = false) {
+    package init(text: String, automationLink: Bool = false, confirms: Bool = false) {
         self.text = text
+        self.confirms = confirms
         self.automationLink = automationLink
     }
 

@@ -116,7 +116,7 @@ struct SessionBookTests {
             ("Notification", ["notification_type": "elicitation_dialog", "message": "Pick a database"]),
             ("Notification", ["notification_type": "elicitation_complete"]),
             ("Stop", [:]),
-            ("SessionEnd", [:]),
+            ("SessionEnd", ["reason": "prompt_input_exit"]),
         ])
         #expect(run.states == [
             "idle", "working", "working", "blocked:permission", "working",
@@ -144,9 +144,12 @@ struct SessionBookTests {
             ("UserPromptSubmit", ["prompt": "Add a queue"]),
             ("PermissionRequest", ["tool_name": "shell"]),
             ("Stop", [:]),
-            ("SessionEnd", [:]),
+            // Always `other`: an archive, a quit, thirty minutes unopened.
+            // None says the person saw the result.
+            ("SessionEnd", ["reason": "other"]),
         ])
-        #expect(run.states == ["idle", "working", "working", "turn", "ended"])
+        #expect(run.states == ["idle", "working", "working", "turn", "turn"])
+        #expect(run.book.sessions[SessionKey(.codex, "s1")]?.closed == true)
     }
 
     /// Cursor never says it waits: its `before*` hooks gate, and are not
@@ -157,7 +160,7 @@ struct SessionBookTests {
             ("afterAgentResponse", [:]),
             ("beforeShellExecution", ["command": "rm -rf build"]),
             ("stop", [:]),
-            ("sessionEnd", [:]),
+            ("sessionEnd", ["reason": "user_close"]),
         ])
         #expect(run.states == ["idle", "working", "working", "turn", "ended"])
     }
@@ -363,7 +366,7 @@ struct SessionBookTests {
             ("postToolUse", [:]),
             ("notification", ["notification_type": "elicitation_dialog", "message": "Which file?"]),
             ("agentStop", [:]),
-            ("sessionEnd", [:]),
+            ("sessionEnd", ["reason": "user_exit"]),
         ])
         #expect(run.states == [
             "idle", "working", "blocked:permission", "working", "blocked:question", "turn", "ended",
@@ -693,9 +696,86 @@ struct SessionBookTests {
 
     @Test func aPidFoundDeadEndsWhenItWasLastHeard() {
         var book = SessionBook()
-        book.apply(AttentionRecord(agent: .codex, kind: .turn, ms: t0, session: "c", pid: 55), nowMs: t0)
+        book.apply(AttentionRecord(agent: .codex, kind: .working, ms: t0, session: "c", pid: 55), nowMs: t0)
         book.endSessions(whosePidIsDead: { _ in false })
         #expect(book.sessions[SessionKey(.codex, "c")]?.state == .ended(atMs: t0))
+    }
+
+    // MARK: - A result outlives its session
+
+    private func finished(_ agent: AgentID = .claude, pid: Int32 = 77, landing: String = "") -> SessionBook {
+        var book = SessionBook()
+        book.apply(AttentionRecord(agent: agent, kind: .working, ms: t0, message: "Fix it", session: "a", cwd: "/w", pid: pid, landing: landing), nowMs: t0)
+        book.apply(AttentionRecord(agent: agent, kind: .turn, ms: t0 + minute, message: "Fixed.", session: "a", cwd: "/w", pid: pid, landing: landing), nowMs: t0 + minute)
+        return book
+    }
+
+    /// The process went — killed, crashed, the terminal closed, a machine
+    /// that restarted — and nobody has read the result: it stays, with its
+    /// words, until somebody does.
+    @Test func aResultOutlivesItsProcess() {
+        let key = SessionKey(.claude, "a")
+        var exited = finished()
+        let changed = exited.processExited(pid: 77, atMs: t0 + 2 * minute)
+        #expect(changed)
+        var found = finished()
+        found.endSessions(whosePidIsDead: { _ in false })
+        var said = finished()
+        said.apply(AttentionRecord(agent: .claude, kind: .end, ms: t0 + 2 * minute, session: "a", event: "SessionEnd", meta: LineMeta(why: "other")), nowMs: t0 + 2 * minute)
+        for var book in [exited, found, said] {
+            #expect(book.sessions[key]?.state == .yourTurn(sinceMs: t0 + minute))
+            #expect(book.facts(for: key).lastWords == "Fixed.")
+            #expect(book.livePids.isEmpty, "no process is watched for it")
+            // Seen: nothing keeps it.
+            book.apply(AttentionRecord.dismissal(agent: .claude, session: "a", cwd: "/w", ms: t0 + 3 * minute, event: AttentionRecord.seenEvent), nowMs: t0 + 3 * minute)
+            #expect(book.sessions[key]?.isEnded == true)
+        }
+    }
+
+    /// The person ended it: they were there, and nothing is owed.
+    @Test(arguments: ["clear", "logout", "prompt_input_exit", "quit", "user_exit", "user_close", "switch"])
+    func anEndByThePersonTakesItsResultAlong(reason: String) {
+        var book = finished()
+        book.apply(AttentionRecord(
+            agent: .claude, kind: .end, ms: t0 + 2 * minute, session: "a",
+            event: "SessionEnd", meta: LineMeta(why: EndReason.normalize(reason))
+        ), nowMs: t0 + 2 * minute)
+        #expect(book.sessions[SessionKey(.claude, "a")]?.isEnded == true, "\(reason)")
+    }
+
+    @Test func workThatHadNotFinishedLeavesWithItsProcess() {
+        var book = SessionBook()
+        book.apply(AttentionRecord(agent: .claude, kind: .permission, ms: t0, message: "Bash: ls", session: "a", pid: 77), nowMs: t0)
+        book.processExited(pid: 77, atMs: t0 + minute)
+        #expect(book.sessions[SessionKey(.claude, "a")]?.isEnded == true, "nobody is left to answer")
+    }
+
+    /// Resumed under a new process, it is a live session again.
+    @Test func aResumedSessionIsLiveAgain() {
+        var book = finished()
+        book.processExited(pid: 77, atMs: t0 + 2 * minute)
+        book.apply(AttentionRecord(agent: .claude, kind: .working, ms: t0 + 3 * minute, session: "a", pid: 99), nowMs: t0 + 3 * minute)
+        #expect(book.livePids == [99])
+        #expect(book.sessions[SessionKey(.claude, "a")]?.closed == false)
+        book.processExited(pid: 99, atMs: t0 + 4 * minute)
+        #expect(book.sessions[SessionKey(.claude, "a")]?.isEnded == true)
+    }
+
+    // MARK: - Claude's background sessions
+
+    private let backgroundLanding = "detached:1;attach:7f3a21bc"
+
+    /// Its supervisor stops an idle one and starts it again by itself: a
+    /// start is nobody coming back.
+    @Test func aBackgroundSessionsRestartKeepsItsResult() {
+        var book = finished(landing: backgroundLanding)
+        book.processExited(pid: 77, atMs: t0 + 2 * minute)
+        book.apply(AttentionRecord(agent: .claude, kind: .start, ms: t0 + 3 * minute, session: "a", pid: 80, landing: backgroundLanding), nowMs: t0 + 3 * minute)
+        #expect(book.sessions[SessionKey(.claude, "a")]?.state == .yourTurn(sinceMs: t0 + minute))
+        #expect(book.livePids == [80])
+        var terminal = finished(landing: "tty:/dev/ttys001")
+        terminal.apply(AttentionRecord(agent: .claude, kind: .start, ms: t0 + 3 * minute, session: "a", pid: 77), nowMs: t0 + 3 * minute)
+        #expect(HookFeed.word(terminal.sessions[SessionKey(.claude, "a")]?.state) == "idle", "a resume in a terminal is the person")
     }
 
     @Test func aDismissClearsExactlyTheSessionItNames() {
@@ -2117,6 +2197,143 @@ struct TrayStateTests {
         #expect(rows(quiet, at: t0 + TrayState.recentWindowMs + minute).isEmpty)
     }
 
+    /// A result kept past its process is that and no more: it claims no
+    /// other agent in its folder, lands nowhere a stranger's tab could be,
+    /// and is gone after its day.
+    @Test func aKeptResultClaimsNothing() throws {
+        var b = book([
+            AttentionRecord(agent: .claude, kind: .turn, ms: t0, message: "Fixed.", session: "a", cwd: "/w/app", pid: 70,
+                            landing: "iterm:w0t1p0:ABCD;tty:/dev/ttys004;term:iTerm.app"),
+        ])
+        b.processExited(pid: 70, atMs: t0 + minute)
+        let next = AgentProcesses.Hit(agent: .claude, pid: 90, family: [90], cwd: "/w/app", tty: "ttys004")
+        let list = rows(b, processes: [next], at: t0 + 2 * minute)
+        #expect(list.map(\.key).sorted() == [SessionKey(.claude, "a"), SessionKey.process(.claude, pid: 90)].sorted())
+        let kept = try #require(list.first { $0.isYourTurn })
+        #expect(!kept.liveProcess)
+        #expect(kept.landingPlan.steps == [.iTermSession(uniqueID: "ABCD"), .activateApp(bundleIDs: [LandingPlan.iTermBundleID])],
+                "a tty is handed to the next tab; iTerm's id is not")
+        #expect(rows(b, at: t0 + TrayState.resultBoundMs + minute).isEmpty)
+    }
+
+    /// A click on a result can land seconds later (macOS asks about
+    /// Automation). What the session raised meanwhile was not looked at.
+    @Test func aLateLookClearsNothingNewer() {
+        func after(_ kind: AttentionKind, seenAt ms: Int64) -> SessionBook {
+            var b = book([
+                AttentionRecord(agent: .claude, kind: .turn, ms: t0, session: "s", cwd: "/w/app", pid: 4242),
+                AttentionRecord(agent: .claude, kind: .working, ms: t0 + 2_000, session: "s", pid: 4242),
+                AttentionRecord(agent: .claude, kind: kind, ms: t0 + 3_000, message: "rm -rf build", session: "s", pid: 4242),
+            ])
+            b.apply(.dismissal(agent: .claude, session: "s", cwd: "/w/app", ms: ms, event: AttentionRecord.seenEvent), nowMs: t0 + 5_000)
+            return b
+        }
+        // Whenever it is stamped, a look is not an answer to a block.
+        #expect(rows(after(.permission, seenAt: t0 + 5_000), at: t0 + 6_000).first?.isBlocked == true)
+        #expect(rows(after(.permission, seenAt: t0 + 1_000), at: t0 + 6_000).first?.isBlocked == true)
+        // Stamped with the click, it is not a look at the next result.
+        #expect(rows(after(.turn, seenAt: t0 + 1_000), at: t0 + 6_000).first?.isYourTurn == true)
+        #expect(rows(after(.turn, seenAt: t0 + 5_000), at: t0 + 6_000).first?.isYourTurn != true)
+    }
+
+    /// An end that names no reason, then a new session under the same pid: at
+    /// once it is the person switching conversations; later the pid may be
+    /// another process's, and a result nobody saw is not dropped on it.
+    @Test(arguments: [(Int64(1_000), false), (Int64(600_000), true)])
+    func aReusedPidDoesNotDropAKeptResult(gap: Int64, kept: Bool) {
+        let end = t0 + minute
+        for kind in [AttentionKind.start, .working] {
+            let b = book([
+                AttentionRecord(agent: .claude, kind: .turn, ms: t0, session: "old", cwd: "/w/app", pid: 4242),
+                AttentionRecord(agent: .claude, kind: .end, ms: end, session: "old", pid: 4242, event: "SessionEnd", meta: LineMeta(why: "other")),
+                AttentionRecord(agent: .claude, kind: kind, ms: end + gap, session: "new", cwd: "/w/app", pid: 4242, event: kind == .start ? "SessionStart" : "UserPromptSubmit"),
+            ])
+            #expect(b.sessions[SessionKey(.claude, "old")].map { !$0.isEnded } ?? false == kept)
+        }
+    }
+
+    /// A thread of Codex's desktop app has no pid. Its session ends when it
+    /// has been unopened a while, and the person comes back to it.
+    @Test func aThreadWithNoPidComesBackAfterItsEnd() {
+        let landing = "detached:1;app:com.openai.codex;host:codexApp"
+        var b = book([
+            AttentionRecord(agent: .codex, kind: .turn, ms: t0, session: "c", cwd: "/w/app", landing: landing),
+            AttentionRecord(agent: .codex, kind: .end, ms: t0 + minute, session: "c", event: "SessionEnd", meta: LineMeta(why: "other")),
+        ])
+        #expect(rows(b, at: t0 + 2 * minute).first?.isYourTurn == true)
+        b.apply(AttentionRecord(agent: .codex, kind: .working, ms: t0 + 3 * minute, session: "c", cwd: "/w/app", landing: landing), nowMs: t0 + 3 * minute)
+        #expect(rows(b, at: t0 + 4 * minute).first?.isRunning == true)
+    }
+
+    /// Claude's agent view: the supervisor and each session's pty host are
+    /// no sessions, a process started ahead is none yet, and the row of a
+    /// background session says how to reach it.
+    @Test func aBackgroundSessionIsOneRowWithItsCommand() throws {
+        let claude = "/Users/me/.local/share/claude/versions/2.1.358"
+        let table = [
+            AgentProcesses.Proc(pid: 10, ppid: 1, args: "\(claude) daemon run"),
+            AgentProcesses.Proc(pid: 11, ppid: 10, args: "\(claude) --bg-pty-host /tmp/h.sock 80 24 -- \(claude) --bg-spare /tmp/a.sock"),
+            AgentProcesses.Proc(pid: 12, ppid: 11, args: "\(claude) --bg-spare /tmp/a.sock", tty: "/dev/ttys020"),
+            AgentProcesses.Proc(pid: 13, ppid: 10, args: "\(claude) --bg-pty-host /tmp/i.sock 80 24 -- \(claude) --bg-spare /tmp/b.sock"),
+            AgentProcesses.Proc(pid: 14, ppid: 13, args: "\(claude) --bg-spare /tmp/b.sock", tty: "/dev/ttys021"),
+            AgentProcesses.Proc(pid: 20, ppid: 2, args: "\(claude) --resume x", tty: "/dev/ttys001"),
+        ]
+        let hits = AgentProcesses.hits(in: table, cwd: { _ in "/w/app" })
+        #expect(hits.map(\.pid) == [20], "the one a person opened")
+        let parents: [Int32: Int32] = [12: 11, 11: 10, 10: 1]
+        #expect(HookLanding.agentPID(
+            agent: .claude, start: 12, parentOf: { parents[$0] },
+            argumentsOf: { pid in table.first { $0.pid == pid }?.args },
+            serviceArguments: AgentProcesses.serviceArguments(of: .claude)
+        ) == 12, "its own hook knows its process")
+
+        let b = book([
+            AttentionRecord(agent: .claude, kind: .turn, ms: t0, session: "7f3a21bc-1", cwd: "/w/app", pid: 12, landing: "detached:1;attach:7f3a21bc"),
+            AttentionRecord(agent: .claude, kind: .working, ms: t0, session: "odd", cwd: "/w/app", pid: 14, landing: "detached:1;attach:x; rm -rf ~"),
+        ])
+        let list = rows(b, processes: [], at: t0 + minute)
+        let row = try #require(list.first { $0.session == "7f3a21bc-1" })
+        #expect(row.attachCommand == "claude attach 7f3a21bc")
+        #expect(!row.canFocusTerminal, "no terminal shows it")
+        let odd = try #require(list.first { $0.session == "odd" })
+        #expect(odd.attachCommand == "claude attach x", "whatever a line says, nothing follows the id")
+    }
+
+    @Test func onlyAnIdGoesOnACommandLine() {
+        for bad in ["", "-x", "a b", "a;b", "$(x)", "a/b", "é", String(repeating: "a", count: 65)] {
+            #expect(!BackgroundSessions.isID(bad), "\(bad)")
+        }
+        let read = AgentID.claude.spec.background?.id
+        #expect(read?(["CLAUDE_JOB_DIR": "/Users/me/.claude/jobs/7f3a21bc"]) == "7f3a21bc")
+        #expect(read?(["CLAUDE_JOB_DIR": "/Users/me/.claude/jobs/$(x)"]) == "")
+        #expect(read?([:]) == "")
+        #expect(HookLanding.handles(
+            environment: ["TERM_PROGRAM": "iTerm.app", "ITERM_SESSION_ID": "w0t0p0:X"], tty: "/dev/ttys020", attach: "7f3a21bc"
+        ) == "detached:1;attach:7f3a21bc", "the terminal it was dispatched from is not its own")
+    }
+
+    /// A thread Codex's desktop app runs opens on that thread; the same
+    /// thread in a terminal, or an id that is no thread's, does not.
+    @Test func aCodexAppThreadOpensOnItself() throws {
+        let id = "0199a213-81C0-7800-8aa1-bbab2a035a53"
+        let app = "detached:1;app:com.openai.codex;host:codexApp"
+        func steps(_ session: String, _ landing: String) throws -> [LandingStep] {
+            let b = book([AttentionRecord(agent: .codex, kind: .turn, ms: t0, session: session, cwd: "/w/app", landing: landing)])
+            return try #require(rows(b, at: t0 + minute).first).landingPlan.steps
+        }
+        let bundles = HostAppKind.codexApp.bundleIDs
+        #expect(try steps(id, app) == [
+            .openConversation(url: "codex://threads/0199a213-81c0-7800-8aa1-bbab2a035a53", bundleIDs: bundles),
+            .activateApp(bundleIDs: bundles),
+        ])
+        #expect(try steps("new?prompt=x", app) == [.activateApp(bundleIDs: bundles)])
+        #expect(try steps(id, "tty:/dev/ttys001;term:Apple_Terminal").contains { $0 == .ttyTab(tty: "ttys001") })
+        #expect(try steps(id, "detached:1;app:com.microsoft.VSCode;host:vsCode").allSatisfy {
+            if case .openConversation = $0 { return false }
+            return true
+        })
+    }
+
     /// One terminal, one row. `/clear` ends the old conversation and starts
     /// a new one in the same process: only the new one is listed. An older
     /// conversation still on that pid is listed only while it waits on the
@@ -2125,7 +2342,7 @@ struct TrayStateTests {
         let cleared = book([
             AttentionRecord(agent: .claude, kind: .working, ms: t0, session: "old", pid: 70),
             AttentionRecord(agent: .claude, kind: .turn, ms: t0 + minute, session: "old", pid: 70),
-            AttentionRecord(agent: .claude, kind: .end, ms: t0 + 2 * minute, session: "old", pid: 70),
+            AttentionRecord(agent: .claude, kind: .end, ms: t0 + 2 * minute, session: "old", pid: 70, event: "SessionEnd"),
             AttentionRecord(agent: .claude, kind: .start, ms: t0 + 2 * minute, session: "new", pid: 70),
         ])
         #expect(rows(cleared, at: t0 + 3 * minute).map(\.key) == [SessionKey(.claude, "new")])
@@ -2882,5 +3099,57 @@ struct ReducerInvariantTests {
             context: TrayState.Context(nowMs: t0 + 6_000)
         )
         #expect(projected.rows.map(\.session) == ["pi-2"])
+    }
+}
+
+/// What a turn said last: kept, and shown.
+@Suite("Turn words")
+struct TurnWordsTests {
+    @Test func linesAreKeptAndBlankRunsAreNot() {
+        #expect(TurnWords.clean("  Done.  \r\n\n\n\n- a\t1\u{2028}- b\n\n") == "  Done.\n\n- a 1\n- b")
+        #expect(TurnWords.clean(" \n\n") == "")
+    }
+
+    /// Past the bound the middle goes: how it began and what it ended on
+    /// are what a person comes back for.
+    @Test func aLongOneLosesItsMiddle() {
+        for filler in ["word ", "字"] {
+            let words = TurnWords.clean("Fixed the login loop. " + String(repeating: filler, count: 4_000) + "\nShall I push?")
+            #expect(words.utf8.count <= TurnWords.maxBytes)
+            #expect(words.hasPrefix("Fixed the login loop."))
+            #expect(words.hasSuffix("\nShall I push?"))
+            #expect(words.contains("\n…\n"))
+            #expect(TurnWords.clean(words) == words, "cleaning twice changes nothing")
+        }
+    }
+
+    /// Redacted before it is cut: no half of a credential is left at an edge.
+    @Test func credentialsNeverReachTheLine() {
+        let key = "sk-ant-" + "api03-" + String(repeating: "aB3d", count: 20)
+        let words = TurnWords.clean(String(repeating: "x", count: 660) + " \(key) " + String(repeating: "y ", count: 3_000))
+        #expect(!words.contains("sk-ant-api03"))
+    }
+
+    @Test func marksAreReadNotShown() {
+        #expect(TurnWords.plain("# Done\n**Two** files, `a.swift` and [b](https://x.y/b):\n* one\n  - two\n```swift\nlet a = **b**\n```\n2 * 3 * 4") ==
+            "Done\nTwo files, a.swift and b:\n• one\n  • two\nlet a = **b**\n2 * 3 * 4")
+    }
+
+    @Test func openingAndClosing() {
+        let words = "## Summary\n\nFixed it.\nMore.\n\n**Shall I push?**"
+        #expect(TurnWords.opening(words) == "Fixed it.")
+        #expect(TurnWords.closing(words, limit: 60) == "Shall I push?")
+        #expect(TurnWords.opening("## Done") == "Done")
+        #expect(TurnWords.closing("Fixed it.", limit: 60) == "", "one line is said once")
+        let long = TurnWords.closing("a\n" + String(repeating: "word ", count: 60) + "Shall I push?", limit: 60)
+        #expect(long.count <= 60 && long.hasPrefix("…") && long.hasSuffix("Shall I push?"))
+    }
+
+    @Test func aFoldKeepsBothEndsInsideItsRows() throws {
+        #expect(TurnWords.folded("One.\nTwo.") == nil)
+        let one = try #require(TurnWords.folded("Start " + String(repeating: "字", count: 600) + " End?"))
+        #expect(one.hasPrefix("Start") && one.hasSuffix("End?"))
+        let many = try #require(TurnWords.folded((1...30).map { "line \($0)" }.joined(separator: "\n")))
+        #expect(many == "line 1\nline 2\nline 3\nline 4\n…\nline 30")
     }
 }

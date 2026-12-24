@@ -6,7 +6,7 @@ import AppKit
 ///
 /// Nothing here polls a vendor. What moves a session:
 ///
-/// - the **event log** (`events.tsv`): a hook appends a numbered v10 line;
+/// - the **event log** (`events.tsv`): a hook appends a numbered v11 line;
 ///   the watcher wakes the engine, which reads the bytes after its cursor
 ///   off the main thread and applies the lines numbered past the last it
 ///   applied, in order, to the `SessionBook`. At launch the whole log is

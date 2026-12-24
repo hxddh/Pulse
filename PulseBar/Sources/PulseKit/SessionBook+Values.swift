@@ -313,6 +313,13 @@ extension SessionBook {
         /// The first event that named the current `pid` — a process that
         /// started after it is not that process (a reused pid).
         package var pidSinceMs: Int64 = 0
+        /// Its process is gone and its result has not been looked at: it is
+        /// kept for that alone, with no pid, and claims no process.
+        package var closed = false
+        /// The process it ran in, when the agent ended it and lived on: the
+        /// next conversation there is the person's, and drops this one —
+        /// within `switchWindowMs`, since a pid alone may be a new process.
+        package var closedPid: Int32 = 0
         /// Where the session can be reached (`tmux:…;tty:…;term:…`).
         package var landing = ""
         package var state: State = .idle
@@ -362,6 +369,10 @@ extension SessionBook {
             if case .ended = state { return true }
             return false
         }
+
+        /// The agent runs it with no terminal of its own, under an id a
+        /// terminal can attach to (`AgentSpec.background`).
+        package var isBackground: Bool { landing.contains(LandingHandle.attachKey + ":") }
 
         /// What the row calls the session: the vendor's name, else the
         /// first prompt that said something.

@@ -51,7 +51,7 @@ package enum AttentionKind: String, Sendable, CaseIterable, Codable {
     package var isResolution: Bool { self == .done || self == .dismiss }
 }
 
-/// One v10 record: seventeen tab-separated columns.
+/// One v11 record: seventeen tab-separated columns.
 ///
 /// `seq  ms  agent  kind  event  session  sub  cwd  pid  front  landing  tool  err  took  cat  meta  message`
 ///
@@ -88,7 +88,9 @@ package enum AttentionKind: String, Sendable, CaseIterable, Codable {
 ///   ignored. Last, so the free text never shifts a column.
 ///
 /// Writers clean every field (`AttentionProtocol.flatten`: no tabs, no line
-/// breaks of any kind) before building one.
+/// breaks of any kind) before building one. The message alone may hold line
+/// breaks — a turn's last words (`TurnWords`) — written `\n`, a backslash
+/// `\\`, so a record is always one line.
 package struct AttentionRecord: Equatable, Sendable {
     package var seq: Int64
     package var ms: Int64
@@ -192,11 +194,11 @@ package struct AttentionRecord: Equatable, Sendable {
             tookMs > 0 ? String(tookMs) : "",
             category?.rawValue ?? "",
             meta.field,
-            message,
+            TurnWords.escape(message),
         ].joined(separator: "\t")
     }
 
-    /// A complete v10 record, or nil for anything else: a comment, a blank
+    /// A complete v11 record, or nil for anything else: a comment, a blank
     /// line, a line with another column count, a `seq` that is not a
     /// positive number, an agent or a kind the protocol does not know.
     package init?<S: StringProtocol>(line: S) {
@@ -209,7 +211,7 @@ package struct AttentionRecord: Equatable, Sendable {
             agent: agent,
             kind: kind,
             ms: Int64(cols[1]) ?? 0,
-            message: cols[16],
+            message: TurnWords.unescape(cols[16]),
             session: cols[5],
             cwd: cols[7],
             front: AttentionProtocol.parseFront(cols[9]),
@@ -243,7 +245,7 @@ package enum EventName {
     }
 }
 
-/// Attention Protocol v10 — every hook event of every supported agent, read
+/// Attention Protocol v11 — every hook event of every supported agent, read
 /// by its adapter in `pulse-hook` (the app's `--hook`), as one numbered line
 /// of one append-only event log (`events.tsv`, `EventLog`).
 ///
@@ -251,12 +253,12 @@ package enum EventName {
 /// `EventLog.append`. Reader: `SessionBook` (the app), every line in `seq`
 /// order. Spec: `docs/attention-protocol.md`.
 package enum AttentionProtocol {
-    package static let version = 10
+    package static let version = 11
 
     /// What every `events.tsv` header begins with. A file whose first line
-    /// does not is not a v10 log: it is emptied and a fresh one started, never
+    /// does not is not a v11 log: it is emptied and a fresh one started, never
     /// read (`EventLog`).
-    package static let headerPrefix = "# pulse-events v10 "
+    package static let headerPrefix = "# pulse-events v11 "
 
     /// The columns, in order — what the header's legend says.
     package static let columnNames = [
@@ -264,12 +266,12 @@ package enum AttentionProtocol {
         "err", "took", "cat", "meta", "message",
     ]
 
-    /// Column count of a complete v10 record.
+    /// Column count of a complete v11 record.
     package static let columnCount = 17
 
     /// The first line of `events.tsv`: the protocol, the `seq` the next line
     /// gets when nothing in the file has a larger one, and the log's `gen` —
-    /// chosen when the log is started (created, or a log that is not v10
+    /// chosen when the log is started (created, or a log that is not v11
     /// started over) and kept by every compaction, so a reader knows whether
     /// a rewritten file continues the numbering it applied.
     package struct Header: Equatable, Sendable {
@@ -281,7 +283,7 @@ package enum AttentionProtocol {
             self.gen = gen
         }
 
-        /// A v10 header line, or nil for anything else.
+        /// A v11 header line, or nil for anything else.
         package init?<S: StringProtocol>(line: S) {
             let text = String(line)
             guard AttentionProtocol.isHeader(text) else { return nil }
@@ -302,12 +304,12 @@ package enum AttentionProtocol {
         }
     }
 
-    /// Whether a file's first line is a v10 header.
+    /// Whether a file's first line is a v11 header.
     package static func isHeader<S: StringProtocol>(_ line: S) -> Bool {
         line.hasPrefix(headerPrefix)
     }
 
-    /// The columns of one v10 record, or nil for a blank line, a comment or
+    /// The columns of one v11 record, or nil for a blank line, a comment or
     /// header, or a line without exactly `columnCount` columns. Only the
     /// line's own break (`\n`, `\r`) is trimmed: a record's trailing columns
     /// are often empty, so trailing tabs are part of it.
@@ -322,7 +324,7 @@ package enum AttentionProtocol {
     }
 
     /// The typed kind of a line's `kind` column, or nil when it is not one
-    /// of the v10 kinds, spelled as written (`AttentionKind.rawValue`). No
+    /// of the v11 kinds, spelled as written (`AttentionKind.rawValue`). No
     /// other spelling is read: every writer is Pulse's own, so a word the
     /// protocol does not know is never guessed into a state, and never into
     /// Waiting.

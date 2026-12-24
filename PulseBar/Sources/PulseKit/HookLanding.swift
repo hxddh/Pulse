@@ -26,7 +26,8 @@ package enum HookLanding {
     /// `weztermsock:<socket>`, `kitty:<window id>`, `kittysock:<listen_on>`,
     /// `iterm:w0t1p0:<uuid>`, `warpurl:warp://session/<uuid>`,
     /// `tty:/dev/ttys004`, `term:<program>`,
-    /// `app:<bundle id>`, `host:<HostAppKind | other>`.
+    /// `app:<bundle id>`, `host:<HostAppKind | other>`; `attach:<id>`
+    /// before them for a background session.
     ///
     /// - Parameters:
     ///   - tty: the session's terminal device, nil when none.
@@ -37,12 +38,18 @@ package enum HookLanding {
     ///     in the environment was inherited from whoever started it — a
     ///     terminal that is not this session's. Only `detached:1`, a known
     ///     host's `app:` and `host:` are written.
+    ///   - attach: the id a terminal attaches to this session with
+    ///     (`AgentSpec.background`); "" for every other session. Then
+    ///     nothing else says where it is: the terminal its host gives it is
+    ///     shown to nobody.
     package static func handles(
         environment: [String: String],
         tty: String?,
         host: String = "",
-        detached: Bool = false
+        detached: Bool = false,
+        attach: String = ""
     ) -> String {
+        if BackgroundSessions.isID(attach) { return "detached:1;\(LandingHandle.attachKey):\(attach)" }
         func value(_ key: String) -> String {
             clean(environment[key] ?? "")
         }
@@ -214,7 +221,10 @@ package enum HookLanding {
             parentOf: PromptVisibility.parentPID(of:),
             pathOf: AgentProcesses.executablePath(of:)
         )
-        return (pid, handles(environment: environment, tty: terminal, host: chainHost, detached: terminal == nil))
+        return (pid, handles(
+            environment: environment, tty: terminal, host: chainHost, detached: terminal == nil,
+            attach: agent.spec.background?.id(environment) ?? ""
+        ))
     }
 
     /// The argv of `pid` when it is still this agent by its catalog

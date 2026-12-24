@@ -21,6 +21,9 @@ enum SurfaceFixtures {
     static let names = [
         "row-waiting",
         "row-result",
+        "row-result-long",
+        "row-result-open",
+        "row-result-background",
         "row-result-failed",
         "row-result-line",
         "row-running",
@@ -67,6 +70,31 @@ enum SurfaceFixtures {
             turnStartMs: nowMs - 17 * minute, lastEventMs: nowMs - 3 * minute,
             turnDenied: 1, turnFiles: ["a", "b", "c"], background: true
         )
+        // A long outcome, folded to its start and its end, and whole.
+        let long = row(.codex, .yourTurn(sinceMs: nowMs - 4 * minute), task: "Move the image cache to disk", project: "Studio")
+        let longFacts = SessionFacts(
+            lastWords: """
+            ## Summary
+            The image cache now lives on disk and survives a restart.
+
+            - `ImageStore` writes each image once, by its hash
+            - Old entries leave after 30 days or 500 MB
+            - The settings page shows the size and a **Clear** button
+            - Thumbnails still come from memory
+            - Added 14 tests; 12 pass
+
+            `testEviction` and `testMigration` still fail on the old format. Should I drop support for it?
+            """,
+            turnStartMs: nowMs - 42 * minute, lastEventMs: nowMs - 4 * minute, turnFiles: ["a", "b", "c", "d", "e"]
+        )
+        // A session Claude runs in the background: no terminal to go to.
+        var background = row(.claude, .yourTurn(sinceMs: nowMs - 6 * minute), task: "Find the flaky upload test", project: "Client")
+        background.landingPlan = LandingPlan()
+        background.attachCommand = "claude attach 7f3a21bc"
+        let backgroundFacts = SessionFacts(
+            lastWords: "Found it: the test server closes the socket before the last chunk is read.",
+            turnStartMs: nowMs - 31 * minute, lastEventMs: nowMs - 6 * minute
+        )
         let failed = row(.codex, .yourTurn(sinceMs: nowMs - 12 * minute, failed: true), task: "Upgrade the image pipeline", project: "Studio")
         let failedFacts = SessionFacts(
             lastError: "stream disconnected before completion",
@@ -97,9 +125,9 @@ enum SurfaceFixtures {
         func header(_ rows: [AgentRow]) -> TrayHeaderModel {
             TrayHeaderModel.make(counts: TrayState.Counts(rows: rows), lang: lang)
         }
-        func face(_ row: AgentRow, _ facts: SessionFacts = SessionFacts(), branch: Bool = false, expanded: Bool = false, selected: Bool = false) -> Value {
+        func face(_ row: AgentRow, _ facts: SessionFacts = SessionFacts(), branch: Bool = false, expanded: Bool = false, wordsOpen: Bool = false, selected: Bool = false) -> Value {
             .row(
-                TrayRowModel.make(.init(row: row, facts: facts, showBranch: branch, expanded: expanded, lang: lang, nowMs: nowMs)),
+                TrayRowModel.make(.init(row: row, facts: facts, showBranch: branch, expanded: expanded, wordsOpen: wordsOpen, lang: lang, nowMs: nowMs)),
                 selected: selected, lang: lang
             )
         }
@@ -132,7 +160,7 @@ enum SurfaceFixtures {
             hooksInstalled: true,
             hookAgents: SettingsModel.hookAgents(connections: connections, present: [.claude, .opencode, .codex, .pi], nowMs: nowMs, lang: lang),
             absentAgents: [.cursor, .copilot],
-            version: "Pulse 44.0.1",
+            version: "Pulse 45.0.0",
             buildWarning: nil
         )
         settingsModel.globalShortcut = true
@@ -141,6 +169,9 @@ enum SurfaceFixtures {
         return [
             Fixture(name: "row-waiting", width: trayWidth, value: face(waiting, selected: true)),
             Fixture(name: "row-result", width: trayWidth, value: face(result, resultFacts, branch: true, expanded: true)),
+            Fixture(name: "row-result-long", width: trayWidth, value: face(long, longFacts, expanded: true, selected: true)),
+            Fixture(name: "row-result-open", width: trayWidth, value: face(long, longFacts, expanded: true, wordsOpen: true)),
+            Fixture(name: "row-result-background", width: trayWidth, value: face(background, backgroundFacts, expanded: true, selected: true)),
             Fixture(name: "row-result-failed", width: trayWidth, value: face(failed, failedFacts, expanded: true)),
             Fixture(name: "row-result-line", width: trayWidth, value: face(second, secondFacts, selected: true)),
             Fixture(name: "row-running", width: trayWidth, value: face(running, runningFacts)),

@@ -112,6 +112,9 @@ package enum AgentProcesses {
             // A service serves many sessions and outlives each: it is not
             // one, so it is no process-only row either.
             if isService(args: proc.args, arguments: serviceArguments(agent), basenames: serviceBasenames(agent)) { continue }
+            // Started ahead of any session, or running one its own hook
+            // names: never a row of its own.
+            if isService(args: proc.args, arguments: agent.spec.process.unclaimedArguments) { continue }
             matched[proc.pid] = agent
         }
 

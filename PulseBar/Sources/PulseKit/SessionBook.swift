@@ -4,7 +4,7 @@ import Foundation
 /// what its events said about it — from the agents' own hook events.
 ///
 /// Pulse reads no vendor session file. Each supported agent's hook appends
-/// one v10 line to the event log (`EventLog`) when a session starts, takes a
+/// one v11 line to the event log (`EventLog`) when a session starts, takes a
 /// prompt, runs a tool, is blocked, finishes its turn or ends; a process exit
 /// ends a session. This is the reducer those lines feed, in `seq` order — a
 /// pure value, `apply` in, `sessions` out — and `TrayState.project` turns it
@@ -98,6 +98,8 @@ import Foundation
 ///   by the launch replay like everything else here.
 /// - **An exit ends a session**: a process exit (kqueue) or a pid found dead
 ///   ends every live session that pid ran. Nothing here guesses "running".
+///   A result nobody has looked at outlives its session (`Session.closed`),
+///   unless the person ended it themselves (`EndReason.isPersons`).
 package struct SessionBook: Equatable, Codable {
     package private(set) var sessions: [SessionKey: Session] = [:]
     /// A subagent that runs as a session of its own (`AgentSpec
@@ -246,6 +248,11 @@ package struct SessionBook: Equatable, Codable {
         return current
     }
 
+    /// How soon after a session's end the next one in its process starts when
+    /// the person switched conversations. Later, the same pid may be another
+    /// process — nothing follows a closed one — so the result stays.
+    package static let switchWindowMs: Int64 = 5_000
+
     /// For a single-session CLI agent, a new session id on the same live PID
     /// supersedes any older live session still bound to that PID (Pi `/new`
     /// / `/resume` / `/fork`, Claude `/clear`, a Codex or Copilot resume).
@@ -270,7 +277,8 @@ package struct SessionBook: Equatable, Codable {
         else { return false }
         var changed = false
         for (otherKey, other) in sessions
-        where otherKey != key && other.agent == agent && other.pid == pid && !other.isEnded && other.lastEventMs <= ms {
+        where otherKey != key && other.agent == agent && !other.isEnded && other.lastEventMs <= ms
+            && (other.pid == pid || (other.closedPid == pid && ms - other.lastEventMs <= Self.switchWindowMs)) {
             if signal == .prompt, case .blocked = other.state { continue }
             var copy = other
             copy.endReason = Self.switchedEndReason
@@ -359,6 +367,9 @@ package struct SessionBook: Equatable, Codable {
 
         case .started:
             guard speaker == .main else { return }
+            // A background session's host stops and restarts it on its own:
+            // nobody came back, so a result nobody saw stays.
+            if case .yourTurn = session.state, session.isBackground { return }
             // A start mid-work (a resume, a compaction) says nothing about
             // the work; otherwise the session is at its prompt.
             if session.state != .working { set(&session, .idle, at: ms, event: event) }
@@ -424,9 +435,12 @@ package struct SessionBook: Equatable, Codable {
             // A turn stamped no later than the session's end is from before
             // it (the lines were numbered out of order): heard, no state.
             if endedBefore(session, ms) { return }
-            let message = TitleHeuristics.firstLine(record.message)
-            if !message.isEmpty {
-                if kind == .failed { session.lastError = message } else { session.lastWords = message }
+            if kind == .failed {
+                let error = TitleHeuristics.firstLine(record.message)
+                if !error.isEmpty { session.lastError = error }
+            } else {
+                let words = TurnWords.clean(record.message)
+                if !words.isEmpty { session.lastWords = words }
             }
             session.failedTurn = kind == .failed
             session.background = record.meta.background
@@ -467,8 +481,24 @@ package struct SessionBook: Equatable, Codable {
                 answerOwned(owned, speaker, record: record, in: &session)
                 return
             }
-            set(&session, .ended(atMs: ms), at: ms, event: event)
+            close(&session, at: ms, event: event, byPerson: EndReason.isPersons(record.meta.why))
         }
+    }
+
+    /// The session is over. A result nobody has looked at outlives it — the
+    /// process went, the work did not — unless the person ended it
+    /// themselves; anything else leaves with the session.
+    private static func close(_ session: inout Session, at ms: Int64, event: String, byPerson: Bool = false) {
+        // A turn held for a block was over: the block ends with the process.
+        if let held = session.heldTurn, !held.background { endTurn(&session, held: held) }
+        guard !byPerson, !session.session.isEmpty, case .yourTurn = session.state else {
+            set(&session, .ended(atMs: ms), at: ms, event: event)
+            return
+        }
+        session.closed = true
+        session.closedPid = event.isEmpty ? 0 : session.pid
+        session.pid = 0
+        session.pidSinceMs = 0
     }
 
     /// A subagent's own block is over: answered, restoring where the
@@ -518,7 +548,7 @@ package struct SessionBook: Equatable, Codable {
         // words are the turn's last words so far — a turn line that carries
         // none keeps them.
         if kind == .tool, record.tool.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let words = TitleHeuristics.firstLine(record.message)
+            let words = TurnWords.clean(record.message)
             if !words.isEmpty { session.lastWords = words }
         }
         // Work goes on — unless it is older than the state it would end, or
@@ -646,6 +676,8 @@ package struct SessionBook: Equatable, Codable {
         if record.pid > 1, record.pid != session.pid, main || session.pid <= 1 {
             session.pid = record.pid
             session.pidSinceMs = ms
+            session.closed = false
+            session.closedPid = 0
         } else if record.pid > 1, ms < session.pidSinceMs {
             session.pidSinceMs = ms
         }
@@ -907,6 +939,9 @@ package struct SessionBook: Equatable, Codable {
         session.stateEvent = event
         // Only `stop` says the person stopped it, right after this.
         session.stopped = false
+        // Whatever moves it says it is not over (`close` says it is, after).
+        session.closed = false
+        session.closedPid = 0
         switch state {
         case .blocked: return
         case .working: break
@@ -1010,9 +1045,10 @@ package struct SessionBook: Equatable, Codable {
     /// for it, the turn is over), a turn is seen (the session is at its
     /// prompt). Anything else is left as it is. A `done` stamped before the
     /// state began is about an earlier one (a dismissal written while a new
-    /// ask was being raised) and changes nothing.
+    /// ask was being raised) and changes nothing. A look at a result
+    /// (`pulse.seen`) never answers a block raised since.
     private static func clear(_ session: inout Session, at ms: Int64, dismissal: Bool, event: String) -> Bool {
-        if case .blocked = session.state, ms < session.stateSinceMs { return false }
+        if case .blocked = session.state, ms < session.stateSinceMs || event == AttentionRecord.seenEvent { return false }
         if case .yourTurn = session.state, ms < session.stateSinceMs { return false }
         switch session.state {
         case .blocked(let block):
@@ -1038,7 +1074,8 @@ package struct SessionBook: Equatable, Codable {
             }
             return true
         case .yourTurn:
-            Self.set(&session, .idle, at: ms, event: event)
+            // Seen, and its process is gone: nothing keeps it.
+            Self.set(&session, session.closed ? .ended(atMs: ms) : .idle, at: ms, event: event)
             return true
         case .dismissedWait, .idle, .working, .ended:
             return false
@@ -1082,9 +1119,10 @@ package struct SessionBook: Equatable, Codable {
     package mutating func processExited(pid: Int32, atMs: Int64) -> Bool {
         guard pid > 0 else { return false }
         var changed = false
+        for (key, session) in sessions where session.closedPid == pid { sessions[key]?.closedPid = 0 }
         for (key, session) in sessions where session.pid == pid && !session.isEnded {
             var copy = session
-            Self.set(&copy, .ended(atMs: max(atMs, session.lastEventMs)), at: max(atMs, session.lastEventMs), event: "")
+            Self.close(&copy, at: max(atMs, session.lastEventMs), event: "")
             sessions[key] = copy
             changed = true
         }
@@ -1106,7 +1144,7 @@ package struct SessionBook: Equatable, Codable {
         var changed = false
         for (key, session) in sessions where session.pid > 0 && !session.isEnded && gone(session) {
             var copy = session
-            Self.set(&copy, .ended(atMs: session.lastEventMs), at: session.lastEventMs, event: "")
+            Self.close(&copy, at: session.lastEventMs, event: "")
             sessions[key] = copy
             changed = true
         }
