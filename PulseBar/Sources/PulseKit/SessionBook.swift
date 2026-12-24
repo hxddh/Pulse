@@ -248,6 +248,11 @@ package struct SessionBook: Equatable, Codable {
         return current
     }
 
+    /// How soon after a session's end the next one in its process starts when
+    /// the person switched conversations. Later, the same pid may be another
+    /// process — nothing follows a closed one — so the result stays.
+    package static let switchWindowMs: Int64 = 5_000
+
     /// For a single-session CLI agent, a new session id on the same live PID
     /// supersedes any older live session still bound to that PID (Pi `/new`
     /// / `/resume` / `/fork`, Claude `/clear`, a Codex or Copilot resume).
@@ -272,7 +277,8 @@ package struct SessionBook: Equatable, Codable {
         else { return false }
         var changed = false
         for (otherKey, other) in sessions
-        where otherKey != key && other.agent == agent && (other.pid == pid || other.closedPid == pid) && !other.isEnded && other.lastEventMs <= ms {
+        where otherKey != key && other.agent == agent && !other.isEnded && other.lastEventMs <= ms
+            && (other.pid == pid || (other.closedPid == pid && ms - other.lastEventMs <= Self.switchWindowMs)) {
             if signal == .prompt, case .blocked = other.state { continue }
             var copy = other
             copy.endReason = Self.switchedEndReason

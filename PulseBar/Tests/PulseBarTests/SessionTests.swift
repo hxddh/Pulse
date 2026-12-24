@@ -2216,6 +2216,22 @@ struct TrayStateTests {
         #expect(rows(b, at: t0 + TrayState.resultBoundMs + minute).isEmpty)
     }
 
+    /// An end that names no reason, then a new session under the same pid: at
+    /// once it is the person switching conversations; later the pid may be
+    /// another process's, and a result nobody saw is not dropped on it.
+    @Test(arguments: [(Int64(1_000), false), (Int64(600_000), true)])
+    func aReusedPidDoesNotDropAKeptResult(gap: Int64, kept: Bool) {
+        let end = t0 + minute
+        for kind in [AttentionKind.start, .working] {
+            let b = book([
+                AttentionRecord(agent: .claude, kind: .turn, ms: t0, session: "old", cwd: "/w/app", pid: 4242),
+                AttentionRecord(agent: .claude, kind: .end, ms: end, session: "old", pid: 4242, event: "SessionEnd", meta: LineMeta(why: "other")),
+                AttentionRecord(agent: .claude, kind: kind, ms: end + gap, session: "new", cwd: "/w/app", pid: 4242, event: kind == .start ? "SessionStart" : "UserPromptSubmit"),
+            ])
+            #expect(b.sessions[SessionKey(.claude, "old")].map { !$0.isEnded } ?? false == kept)
+        }
+    }
+
     /// A thread of Codex's desktop app has no pid. Its session ends when it
     /// has been unopened a while, and the person comes back to it.
     @Test func aThreadWithNoPidComesBackAfterItsEnd() {

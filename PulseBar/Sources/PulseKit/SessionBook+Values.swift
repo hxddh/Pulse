@@ -317,7 +317,8 @@ extension SessionBook {
         /// kept for that alone, with no pid, and claims no process.
         package var closed = false
         /// The process it ran in, when the agent ended it and lived on: the
-        /// next conversation there is the person's, and drops this one.
+        /// next conversation there is the person's, and drops this one —
+        /// within `switchWindowMs`, since a pid alone may be a new process.
         package var closedPid: Int32 = 0
         /// Where the session can be reached (`tmux:…;tty:…;term:…`).
         package var landing = ""
