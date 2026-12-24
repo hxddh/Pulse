@@ -1045,9 +1045,10 @@ package struct SessionBook: Equatable, Codable {
     /// for it, the turn is over), a turn is seen (the session is at its
     /// prompt). Anything else is left as it is. A `done` stamped before the
     /// state began is about an earlier one (a dismissal written while a new
-    /// ask was being raised) and changes nothing.
+    /// ask was being raised) and changes nothing. A look at a result
+    /// (`pulse.seen`) never answers a block raised since.
     private static func clear(_ session: inout Session, at ms: Int64, dismissal: Bool, event: String) -> Bool {
-        if case .blocked = session.state, ms < session.stateSinceMs { return false }
+        if case .blocked = session.state, ms < session.stateSinceMs || event == AttentionRecord.seenEvent { return false }
         if case .yourTurn = session.state, ms < session.stateSinceMs { return false }
         switch session.state {
         case .blocked(let block):

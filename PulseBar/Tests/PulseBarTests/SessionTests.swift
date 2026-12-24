@@ -2216,6 +2216,26 @@ struct TrayStateTests {
         #expect(rows(b, at: t0 + TrayState.resultBoundMs + minute).isEmpty)
     }
 
+    /// A click on a result can land seconds later (macOS asks about
+    /// Automation). What the session raised meanwhile was not looked at.
+    @Test func aLateLookClearsNothingNewer() {
+        func after(_ kind: AttentionKind, seenAt ms: Int64) -> SessionBook {
+            var b = book([
+                AttentionRecord(agent: .claude, kind: .turn, ms: t0, session: "s", cwd: "/w/app", pid: 4242),
+                AttentionRecord(agent: .claude, kind: .working, ms: t0 + 2_000, session: "s", pid: 4242),
+                AttentionRecord(agent: .claude, kind: kind, ms: t0 + 3_000, message: "rm -rf build", session: "s", pid: 4242),
+            ])
+            b.apply(.dismissal(agent: .claude, session: "s", cwd: "/w/app", ms: ms, event: AttentionRecord.seenEvent), nowMs: t0 + 5_000)
+            return b
+        }
+        // Whenever it is stamped, a look is not an answer to a block.
+        #expect(rows(after(.permission, seenAt: t0 + 5_000), at: t0 + 6_000).first?.isBlocked == true)
+        #expect(rows(after(.permission, seenAt: t0 + 1_000), at: t0 + 6_000).first?.isBlocked == true)
+        // Stamped with the click, it is not a look at the next result.
+        #expect(rows(after(.turn, seenAt: t0 + 1_000), at: t0 + 6_000).first?.isYourTurn == true)
+        #expect(rows(after(.turn, seenAt: t0 + 5_000), at: t0 + 6_000).first?.isYourTurn != true)
+    }
+
     /// An end that names no reason, then a new session under the same pid: at
     /// once it is the person switching conversations; later the pid may be
     /// another process's, and a result nobody saw is not dropped on it.

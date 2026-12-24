@@ -578,10 +578,13 @@ final class StatusStore {
     @discardableResult
     func land(_ row: AgentRow) async -> Bool {
         let plan = row.landingPlan
+        let clickedMs = ScanEngine.nowMs()
         let outcome = await Task.detached(priority: .userInitiated) { TerminalFocus.land(plan) }.value
         // Seen once the person is there: a click that reached nothing leaves
-        // the result where it was, and its row says why.
-        if outcome != .failed { markTurnSeen(row) }
+        // the result where it was, and its row says why. Stamped with the
+        // click: a landing can wait on macOS's Automation question, and what
+        // the session did meanwhile has not been looked at.
+        if outcome != .failed { markTurnSeen(row, atMs: clickedMs) }
         switch outcome {
         case .exact:
             return true
@@ -627,15 +630,15 @@ final class StatusStore {
         if row.isBlocked { dismissWaiting(row) } else { markTurnSeen(row) }
     }
 
-    func markTurnSeen(_ row: AgentRow) {
+    func markTurnSeen(_ row: AgentRow, atMs ms: Int64 = ScanEngine.nowMs()) {
         guard row.isYourTurn, !row.session.isEmpty else { return }
-        writeDismissal(row, event: AttentionRecord.seenEvent)
+        writeDismissal(row, event: AttentionRecord.seenEvent, atMs: ms)
     }
 
     func dismissWaiting(_ row: AgentRow) {
         guard row.isBlocked else { return }
         notifier.dismissed(row.key)
-        writeDismissal(row, event: AttentionRecord.dismissEvent)
+        writeDismissal(row, event: AttentionRecord.dismissEvent, atMs: ScanEngine.nowMs())
     }
 
     /// The app's own lines, one at a time, off the main thread: the event
@@ -646,10 +649,10 @@ final class StatusStore {
     /// the click), appended to the event log off the main thread. The watch
     /// reads it back under its `seq`; the book has already applied it, and a
     /// second clear changes nothing.
-    private func writeDismissal(_ row: AgentRow, event: String) {
+    private func writeDismissal(_ row: AgentRow, event: String, atMs ms: Int64) {
         let nowMs = ScanEngine.nowMs()
         let record = AttentionRecord.dismissal(
-            agent: row.agent, session: row.session, cwd: row.cwd, ms: nowMs, event: event
+            agent: row.agent, session: row.session, cwd: row.cwd, ms: ms, event: event
         )
         // A preview fixture's rows are not the book's; leave them on screen.
         if !previewFixtureActive { engine.apply(records: [record], nowMs: nowMs) }
