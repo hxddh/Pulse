@@ -215,9 +215,15 @@ final class AttentionBookTests: XCTestCase {
         XCTAssertEqual(state(b, SessionKey(.codex, "x2")), "turn")
     }
 
-    /// The lifecycle kinds each say what the session does next.
+    /// The lifecycle kinds each say what the session does next. An end with
+    /// no reason ends the session, not the result nobody has looked at.
     func testStartWorkingAndEndAfterATurn() {
-        let expected = ["start": "idle", "working": "working", "end": "ended"]
+        let ended = book(tsv([
+            ["claude", "working", "\(now - 5000)", "", "s1", "/p"],
+            ["claude", "end", "\(now - 1000)", "", "s1", "/p"],
+        ]))
+        XCTAssertEqual(state(ended, SessionKey(.claude, "s1")), "ended")
+        let expected = ["start": "idle", "working": "working", "end": "turn"]
         for (kind, word) in expected {
             let b = book(tsv([
                 ["claude", "turn", "\(now - 5000)", "", "s1", "/p"],
