@@ -50,7 +50,9 @@ package struct ResultLedger: Equatable {
         var next: [SessionKey: Result] = [:]
         for row in rows {
             guard let since = row.turnSinceMs else { continue }
-            if let known = results[row.key], known.sinceMs == since {
+            if var known = results[row.key], known.sinceMs == since {
+                // Turned off, or looked at, before its banner went out.
+                if silent, case .owed = known.stage { known.stage = .silent }
                 next[row.key] = known
             } else {
                 let owed = !silent && Self.isWorthABanner(row, facts: facts(row.key))

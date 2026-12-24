@@ -761,7 +761,9 @@ package struct SessionBook: Equatable, Codable {
         guard let step else { return }
         session.turnSteps += 1
         if step.failed { session.turnFailedSteps += 1 }
-        countFile(step, into: &session)
+        // A batch names its files; its step's target is only a label for them
+        // ("a.swift (+1)"), never one more file.
+        if record.meta.files.isEmpty { countFile(step, into: &session) }
         for file in record.meta.files { countFile(file, into: &session) }
         session.lastStep = step
     }

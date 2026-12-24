@@ -727,6 +727,14 @@ struct ResultLedgerTests {
         #expect(ledger.dueInMs(nowMs: now + minute) == nil)
     }
 
+    @Test func turnedOffWhileOwedMeansNoBanner() {
+        var ledger = ResultLedger()
+        _ = ledger.reconcile(rows: [result("claude|a")], nowMs: now, facts: took(12))
+        #expect(ledger.owed == ["claude|a"])
+        _ = ledger.reconcile(rows: [result("claude|a")], nowMs: now + 1_000, silent: true, facts: took(12))
+        #expect(ledger.owed.isEmpty)
+    }
+
     @Test func resultsThatLandTogetherShareOneBanner() throws {
         var ledger = ResultLedger()
         let a = result("claude|a", agoMs: 3_000), b = result("codex|b")
@@ -812,6 +820,34 @@ struct ResultDeliveryTests {
         #expect(banners().map(\.title) == ["2 new results"])
         store.notifier.postResults(nowMs: now)
         #expect(banners().count == 1, "told once")
+    }
+
+    /// Held by quiet time, then turned off: nothing goes out when quiet ends.
+    @MainActor
+    @Test func turningItOffDropsTheResultsQuietHeld() {
+        let (store, banners) = makeStore()
+        store.settings.quietUntilMs = now + 600_000
+        store.engine.apply(records: turn(.claude, "r1"), nowMs: now)
+        #expect(store.notifier.results.owed.count == 1)
+        store.settings.resultBanners = false
+        store.settings.quietUntilMs = 0
+        store.notifier.postResults(nowMs: now)
+        #expect(banners().isEmpty)
+        #expect(store.notifier.results.owed.isEmpty)
+    }
+
+    /// A result counts as seen after two seconds in one app, not two seconds
+    /// after some other app came forward.
+    @MainActor
+    @Test func theNextAppStartsTheLookAgain() throws {
+        let (store, _) = makeStore()
+        store.engine.apply(records: turn(.claude, "r1"), nowMs: now)
+        store.notifier.appCameForward()
+        let first = try #require(store.notifier.frontCheck)
+        store.notifier.appCameForward()
+        #expect(first.isCancelled)
+        #expect(store.notifier.frontCheck?.isCancelled == false)
+        store.notifier.frontCheck?.cancel()
     }
 
     @MainActor
