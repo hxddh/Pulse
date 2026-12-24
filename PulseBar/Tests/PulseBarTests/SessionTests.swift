@@ -2216,6 +2216,19 @@ struct TrayStateTests {
         #expect(rows(b, at: t0 + TrayState.resultBoundMs + minute).isEmpty)
     }
 
+    /// A thread of Codex's desktop app has no pid. Its session ends when it
+    /// has been unopened a while, and the person comes back to it.
+    @Test func aThreadWithNoPidComesBackAfterItsEnd() {
+        let landing = "detached:1;app:com.openai.codex;host:codexApp"
+        var b = book([
+            AttentionRecord(agent: .codex, kind: .turn, ms: t0, session: "c", cwd: "/w/app", landing: landing),
+            AttentionRecord(agent: .codex, kind: .end, ms: t0 + minute, session: "c", event: "SessionEnd", meta: LineMeta(why: "other")),
+        ])
+        #expect(rows(b, at: t0 + 2 * minute).first?.isYourTurn == true)
+        b.apply(AttentionRecord(agent: .codex, kind: .working, ms: t0 + 3 * minute, session: "c", cwd: "/w/app", landing: landing), nowMs: t0 + 3 * minute)
+        #expect(rows(b, at: t0 + 4 * minute).first?.isRunning == true)
+    }
+
     /// Claude's agent view: the supervisor and each session's pty host are
     /// no sessions, a process started ahead is none yet, and the row of a
     /// background session says how to reach it.

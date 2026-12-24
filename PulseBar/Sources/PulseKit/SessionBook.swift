@@ -933,6 +933,9 @@ package struct SessionBook: Equatable, Codable {
         session.stateEvent = event
         // Only `stop` says the person stopped it, right after this.
         session.stopped = false
+        // Whatever moves it says it is not over (`close` says it is, after).
+        session.closed = false
+        session.closedPid = 0
         switch state {
         case .blocked: return
         case .working: break
