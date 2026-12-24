@@ -289,7 +289,8 @@ as spelled in the table — no alias, no vendor word, no guess from free text.
   started after the first line that named it (a reused pid) — has ended.
 - An `end`, a process exit or a dead pid takes everything with it but a
   result nobody has looked at: that session is `closed` — no pid, no claim
-  on a process, a tty no longer its own — and stays until a `dismiss`, a
+  on a process, of its landing only what cannot name another terminal by
+  now (`LandingHandle.afterExit`) — and stays until a `dismiss`, a
   new line of its own from a live process, or its day is over. Two things
   take the result too: an `end` whose `why` is the person's own
   (`EndReason.isPersons`: a clear, a quit, a logout, a switch, an

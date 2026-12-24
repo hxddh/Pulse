@@ -207,6 +207,21 @@ struct LandingPlanTests {
         #expect(LandingPlan.tmuxArguments(pane: "%3", socket: "").first == "switch-client")
     }
 
+    /// A tty, a pane and a window number go to another terminal after the
+    /// process or its server is gone (a Mac that restarted): a kept result
+    /// never lands on one. A UUID still names its own.
+    @Test(arguments: [
+        ("tmux:%0;tmuxsock:/private/tmp/tmux-501/default;iterm:w0t1p0:ABCD;tty:/dev/ttys004;term:tmux;app:com.googlecode.iterm2", [LandingStep.activateApp(bundleIDs: ["com.googlecode.iterm2"])]),
+        ("zellij:0;zellijsession:main;iterm:w0t1p0:ABCD;term:iTerm.app", [.activateApp(bundleIDs: ["com.googlecode.iterm2"])]),
+        ("wezterm:0;weztermsock:/tmp/gui-sock-9;term:WezTerm", [.activateApp(bundleIDs: ["com.github.wez.wezterm"])]),
+        ("kitty:1;kittysock:unix:/tmp/kitty-501;app:net.kovidgoyal.kitty", [.activateApp(bundleIDs: ["net.kovidgoyal.kitty"])]),
+        ("tty:/dev/ttys004;term:Apple_Terminal", [.activateApp(bundleIDs: ["com.apple.Terminal"])]),
+        ("iterm:w0t1p0:ABCD;tty:/dev/ttys004;term:iTerm.app", [.iTermSession(uniqueID: "ABCD"), .activateApp(bundleIDs: ["com.googlecode.iterm2"])]),
+    ])
+    func afterItsProcessOnlyAUniqueNameIsAPlace(raw: String, steps: [LandingStep]) {
+        #expect(LandingPlan.make(handle: LandingHandle(raw).afterExit(), cwd: "/w/app").steps == steps)
+    }
+
     @Test func anITermSessionIsSelectedByItsUniqueID() {
         let handle = LandingHandle("iterm:w0t1p0:9F1C-UUID;tty:/dev/ttys007;term:iTerm.app")
         #expect(handle.itermUniqueID == "9F1C-UUID")

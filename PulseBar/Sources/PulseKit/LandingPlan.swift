@@ -92,11 +92,26 @@ extension LandingHandle {
         }
     }
 
-    /// What still names this session's place once its process is gone. A tty
-    /// does not: the next tab gets the same name.
+    /// What still names this session's place once its process is gone: a
+    /// UUID (iTerm2, Warp), and the app. A tty goes to the next tab, and a
+    /// pane or window number is a counter its server starts over, so either
+    /// may name another terminal by now. Inside a multiplexer the UUID is
+    /// whatever tab its server was started from.
     package func afterExit() -> LandingHandle {
         var kept = self
+        if !tmuxPane.isEmpty || !zellijPane.isEmpty {
+            kept.itermSession = ""
+            kept.warpFocusURL = ""
+        }
         kept.tty = ""
+        kept.tmuxPane = ""
+        kept.tmuxSocket = ""
+        kept.zellijPane = ""
+        kept.zellijSession = ""
+        kept.weztermPane = ""
+        kept.weztermSocket = ""
+        kept.kittyWindow = ""
+        kept.kittyListenOn = ""
         return kept
     }
 
