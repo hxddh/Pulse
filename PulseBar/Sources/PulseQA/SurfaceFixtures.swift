@@ -83,7 +83,7 @@ enum SurfaceFixtures {
         let resultChanges = TurnChanges(root: "/Users/dev/code/Pulse", files: changedFiles, sharedWith: [.codex])
         let longChanges = TurnChanges(
             root: "/Users/dev/code/Studio",
-            files: (1...5).map { TurnChanges.File(path: "Sources/Cache/File\($0).swift", added: 41, removed: 7) },
+            files: (1...5).map { TurnChanges.File(path: "Sources/Cache/File\($0).swift", added: 41, removed: 7, committed: true) },
             clashes: [.init(agent: .claude, path: "Sources/Cache/File1.swift")]
         )
         // A long outcome, folded to its start and its end, and whole.

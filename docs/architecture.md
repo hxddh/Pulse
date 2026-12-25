@@ -90,8 +90,11 @@ A turn owns the commits the folder's own HEAD log (`git log -g`) records
 since it started — commit, amend, cherry-pick, revert, am; a pull, checkout,
 merge, reset or rebase brings in work from elsewhere — and the uncommitted
 files whose file time (or, for a deleted file, its folder's) is no older.
-Lines are counted from the commit the first of those was made on. A commit
-left on another branch is compared on that branch. Known limits, said in the
+Lines are counted from the commit the first of those was made on to the
+folder as it is; once anything else moved the folder in between (a pull, a
+merge, a rebase, a checkout), each of the turn's surviving commits is counted
+by itself, so lines from elsewhere in the same file are never the turn's. A
+HEAD log cut before the turn began is no answer. Known limits, said in the
 window or the docs, never papered over: files Git ignores are unseen; edits
 left uncommitted before the turn count in a file the turn touched; two
 sessions in one folder are not told apart.

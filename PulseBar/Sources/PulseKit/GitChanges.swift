@@ -12,14 +12,16 @@ import Foundation
 /// config from inside its sandbox, and Pulse is outside it.
 ///
 /// What belongs to a turn: the commits this folder's own HEAD log records
-/// since it started (so a pull is not the agent's work), and uncommitted
+/// since it started (a pull is not the agent's work), and uncommitted
 /// files whose file time is no older than the turn.
 package enum GitChanges {
     package static let timeout: TimeInterval = 5
     package static let outputLimit = 4 * 1024 * 1024
     /// An untracked file larger than this is listed without a line count.
     package static let fileLimit = 1024 * 1024
-    package static let maxLog = 200
+    package static let maxLog = 2_000
+    /// Commits counted one by one, at most.
+    package static let maxCommits = 100
     static let emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
     /// A real `git`, never `/usr/bin/git`: on a Mac without the developer
@@ -68,104 +70,162 @@ package enum GitChanges {
         let head = runner.run(["rev-parse", "--verify", "--quiet", "HEAD"]).map(text)?.trimmingCharacters(in: .newlines) ?? ""
         let dirty = entries(status)
         let recent = dirty.filter { changedSince(sinceMs, path: root + "/" + $0.path) }
-
-        var commits: [Commit] = []
-        if !head.isEmpty {
-            guard let log = runner.run(["log", "-g", "--no-show-signature", "-n", "\(maxLog)", "--date=unix", "--format=%H%x00%gd%x00%gs", "HEAD"])
-            else { return nil }
-            commits = turnCommits(text(log), sinceMs: sinceMs)
-        }
-        var committed = Set<String>()
-        for commit in commits {
-            guard let names = runner.run(diff + ["--name-only", "-z", commit.old, commit.new]) else { return nil }
-            committed.formUnion(fields(names))
-        }
-
-        var changes = TurnChanges(root: root)
-        changes.base = commits.last?.old ?? (head.isEmpty ? emptyTree : head)
-        if let newest = commits.first?.new, newest != head,
-           runner.status(["merge-base", "--is-ancestor", newest, "HEAD"]) == 1,
-           let kept = runner.run(["for-each-ref", "--count=1", "--format=x", "--contains", newest, "refs/heads", "refs/remotes"]),
-           !kept.isEmpty {
-            // Committed on a branch the folder has since left.
-            changes.tip = newest
-        }
-
+        let loose = Set(recent.filter { !$0.untracked }.map(\.path))
         let open = Set(dirty.map(\.path))
-        var files: [TurnChanges.File] = []
-        func add(from: String, to: String?, paths: Set<String>, committed: Bool) -> Bool {
-            guard !paths.isEmpty else { return true }
-            guard let stat = runner.run(diff + ["--numstat", "-z", from] + (to.map { [$0] } ?? [])) else { return false }
-            for line in numstat(stat) where paths.contains(line.path) {
-                files.append(TurnChanges.File(
-                    path: line.path, added: line.added, removed: line.removed,
-                    uncommitted: !committed && open.contains(line.path)
-                ))
+
+        var made = Made()
+        if !head.isEmpty {
+            guard let log = runner.run([
+                "log", "-g", "--no-show-signature", "-n", "\(maxLog)", "--date=unix", "--format=%H%x00%P%x00%at%x00%gd%x00%gs", "HEAD",
+            ]), let read = turnCommits(text(log), sinceMs: sinceMs) else { return nil }
+            made = read
+        }
+
+        var ranges: [String: [TurnChanges.Range]] = [:]
+        var counts: [String: (added: Int?, removed: Int?)] = [:]
+        /// The lines between two commits — or a commit and the folder — of
+        /// the files asked for.
+        func count(_ range: TurnChanges.Range, only paths: Set<String>?) -> Bool {
+            guard let stat = runner.run(diff + ["--numstat", "-z", range.from] + (range.to.map { [$0] } ?? [])) else { return false }
+            for line in numstat(stat) where paths?.contains(line.path) ?? true {
+                ranges[line.path, default: []].append(range)
+                let before = counts[line.path] ?? (0, 0)
+                counts[line.path] = (
+                    before.added.flatMap { sum in line.added.map { sum + $0 } },
+                    before.removed.flatMap { sum in line.removed.map { sum + $0 } }
+                )
             }
             return true
         }
-        let loose = Set(recent.filter { !$0.untracked }.map(\.path))
-        if changes.tip.isEmpty {
-            guard add(from: changes.base, to: nil, paths: committed.union(loose), committed: false) else { return nil }
+
+        var committed = Set<String>()
+        if made.commits.isEmpty || made.linear {
+            // One stretch: from where the turn began committing to the
+            // folder as it is, so what it wrote and took back is nothing.
+            let base = made.commits.first?.from ?? (head.isEmpty ? emptyTree : head)
+            if !made.commits.isEmpty {
+                for commit in made.commits {
+                    guard let names = runner.run(diff + ["--name-only", "-z", commit.from, commit.new]) else { return nil }
+                    committed.formUnion(fields(names))
+                }
+                guard let kept = runner.run(diff + ["--name-only", "-z", base, "HEAD"]) else { return nil }
+                let paths = committed.union(loose)
+                committed.formIntersection(fields(kept))
+                guard count(.init(from: base), only: paths) else { return nil }
+            } else if !loose.isEmpty {
+                guard count(.init(from: base), only: loose) else { return nil }
+            }
         } else {
-            guard add(from: changes.base, to: changes.tip, paths: committed, committed: true),
-                  add(from: head, to: nil, paths: loose.subtracting(committed), committed: false) else { return nil }
+            // Work from elsewhere came in between (a pull, a merge, a rebase),
+            // or the folder left the branch: each commit the turn made is
+            // counted by itself, then what lies uncommitted. One no branch
+            // holds any more was taken back, or rewritten into another.
+            guard let held = runner.run(
+                ["rev-list", "--max-age=\(sinceMs / 1000 - 1)", "HEAD", "--branches"] + (made.rebased ? [] : ["--remotes"])
+            ) else { return nil }
+            let kept = Set(text(held).split(separator: "\n").map(String.init))
+            let live = made.commits.filter { kept.contains($0.new) }
+            guard live.count <= maxCommits else { return nil }
+            for commit in live { guard count(.init(from: commit.from, to: commit.new), only: nil) else { return nil } }
+            committed = Set(ranges.keys)
+            if !loose.isEmpty { guard count(.init(from: head), only: loose) else { return nil } }
         }
-        for entry in recent where entry.untracked && !files.contains(where: { $0.path == entry.path }) {
-            files.append(TurnChanges.File(
-                path: entry.path, added: lineCount(root + "/" + entry.path), removed: 0, uncommitted: true, untracked: true
-            ))
+
+        let untracked = Set(recent.filter(\.untracked).map(\.path))
+        for path in untracked {
+            let lines = lineCount(root + "/" + path)
+            let before = counts[path] ?? (0, 0)
+            counts[path] = (before.added.flatMap { sum in lines.map { sum + $0 } }, before.removed)
         }
-        changes.files = files.sorted { $0.path < $1.path }
+        var changes = TurnChanges(root: root)
+        changes.ranges = ranges
+        changes.files = counts.map { path, lines in
+            TurnChanges.File(
+                path: path, added: lines.added, removed: lines.removed, committed: committed.contains(path),
+                uncommitted: made.linear || made.commits.isEmpty ? open.contains(path) : loose.contains(path) || untracked.contains(path),
+                untracked: untracked.contains(path)
+            )
+        }.sorted { $0.path < $1.path }
         return changes
     }
 
     /// One file's lines; nil when Git could not answer. An empty patch is a
     /// binary file, or one with no line changed.
     package static func patch(_ file: TurnChanges.File, in changes: TurnChanges, git: String) -> FilePatch? {
-        if file.untracked {
-            guard let data = SafeRead.regularFile(atPath: changes.root + "/" + file.path, limit: fileLimit),
-                  !data.prefix(8_000).contains(0) else { return FilePatch() }
-            return FilePatch.whole(String(decoding: data, as: UTF8.self))
+        var patch = FilePatch()
+        let ranges = changes.ranges[file.path] ?? []
+        if !ranges.isEmpty {
+            guard let runner = Runner(git: git, root: changes.root) else { return nil }
+            for range in ranges {
+                guard let out = runner.run(diff + ["--no-color", "-U3", range.from] + (range.to.map { [$0] } ?? []) + ["--", file.path])
+                else { return nil }
+                patch.append(FilePatch.parse(text(out)))
+            }
         }
-        guard let runner = Runner(git: git, root: changes.root) else { return nil }
-        // Committed on a branch the folder left, or in the folder as it is.
-        let split = !changes.tip.isEmpty
-        let range = split ? (file.uncommitted ? ["HEAD"] : [changes.base, changes.tip]) : [changes.base]
-        guard let out = runner.run(diff + ["--no-color", "-U3"] + range + ["--", file.path]) else { return nil }
-        return FilePatch.parse(text(out))
+        if file.untracked, let data = SafeRead.regularFile(atPath: changes.root + "/" + file.path, limit: fileLimit),
+           !data.prefix(8_000).contains(0) {
+            patch.append(FilePatch.whole(String(decoding: data, as: UTF8.self)))
+        }
+        return patch
     }
 
     private static let diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty"]
 
     // MARK: - Reading Git's answers (pure)
 
+    /// One commit the turn made, and what it is counted from: its parent, or
+    /// what it rewrote (an amend counts only what it added).
     struct Commit: Equatable {
-        var old: String
+        var from: String
         var new: String
     }
 
-    /// The commits made in this folder since `sinceMs`, newest first, out of
-    /// its HEAD log (newest first). Only what was made here counts — a commit,
-    /// an amend, a cherry-pick, a revert, an applied patch; a pull, a checkout,
-    /// a merge, a reset or a rebase brings in work from elsewhere.
-    static func turnCommits(_ log: String, sinceMs: Int64) -> [Commit] {
+    struct Made: Equatable {
+        /// Oldest first.
+        var commits: [Commit] = []
+        /// Nothing but these commits moved the folder since the first.
+        var linear = true
+        var rebased = false
+    }
+
+    /// The commits made in this folder since `sinceMs`, out of its HEAD log
+    /// (newest first). Only what was made here counts — a commit, an amend, a
+    /// cherry-pick, a revert, an applied patch, and this turn's own commits
+    /// where a rebase put them; a pull, a checkout, a merge or a reset brings
+    /// in work from elsewhere. Nil when the log was cut before the turn began.
+    static func turnCommits(_ log: String, sinceMs: Int64, limit: Int = maxLog) -> Made? {
         let rows = log.split(separator: "\n").map { $0.split(separator: "\0", omittingEmptySubsequences: false).map(String.init) }
-        var out: [Commit] = []
-        for (index, row) in rows.enumerated() where row.count == 3 {
+        func seconds(_ row: [String]) -> Int64? {
             // "HEAD@{1766000000}", in whole seconds.
-            guard let open = row[1].firstIndex(of: "{"), let at = Int64(row[1][row[1].index(after: open)...].dropLast()) else { continue }
-            if (at + 1) * 1000 <= sinceMs { break }
-            let action = row[2]
-            guard ["commit:", "commit (amend):", "commit (initial):", "cherry-pick:", "revert:", "am:"].contains(where: action.hasPrefix)
-            else { continue }
-            if index + 1 < rows.count {
-                out.append(Commit(old: rows[index + 1][0], new: row[0]))
-            } else if action.hasPrefix("commit (initial):") {
-                out.append(Commit(old: emptyTree, new: row[0]))
-            }
+            row[3].firstIndex(of: "{").flatMap { Int64(row[3][row[3].index(after: $0)...].dropLast()) }
         }
-        return out
+        guard rows.allSatisfy({ $0.count == 5 && seconds($0) != nil }) else { return nil }
+        let end = rows.firstIndex { ((seconds($0) ?? 0) + 1) * 1000 <= sinceMs } ?? rows.count
+        if end == rows.count, rows.count >= limit { return nil }
+        var made = Made()
+        var origin: [String: String] = [:]
+        for index in stride(from: end - 1, through: 0, by: -1) {
+            let (new, parents, written, action) = (rows[index][0], rows[index][1], Int64(rows[index][2]) ?? 0, rows[index][4])
+            let own = ["commit:", "commit (amend):", "commit (initial):", "cherry-pick:", "revert:", "am:"].contains(where: action.hasPrefix)
+            let rebase = action.hasPrefix("rebase") || action.hasPrefix("pull")
+            let picked = rebase && ["pick", "reword", "edit", "continue", "squash", "fixup"].contains { action.contains("(\($0)):") }
+            if !own, !made.commits.isEmpty { made.linear = false }
+            if rebase { made.rebased = true }
+            // A rebase replays older commits as well: those kept their date.
+            guard own || (picked && (written + 1) * 1000 > sinceMs) else { continue }
+            let from: String
+            if index + 1 < rows.count {
+                let old = rows[index + 1][0]
+                from = parents.split(separator: " ").first.map(String.init) == old ? old : origin[old] ?? old
+            } else if parents.isEmpty {
+                from = emptyTree
+            } else {
+                continue
+            }
+            origin[new] = from
+            made.commits.append(Commit(from: from, new: new))
+        }
+        return made
     }
 
     struct Entry: Equatable {

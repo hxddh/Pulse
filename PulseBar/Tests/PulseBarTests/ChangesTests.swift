@@ -77,7 +77,7 @@ struct GitChangesTests {
         let changes = try repo.measure(since)
         #expect(changes.files == [
             TurnChanges.File(path: "both", added: 2, removed: 0, uncommitted: true),
-            TurnChanges.File(path: "done", added: 1, removed: 0),
+            TurnChanges.File(path: "done", added: 1, removed: 0, committed: true),
             TurnChanges.File(path: "edited", added: 1, removed: 1, uncommitted: true),
             TurnChanges.File(path: "gone", added: 0, removed: 1, uncommitted: true),
             TurnChanges.File(path: "新 file.txt", added: 2, removed: 0, uncommitted: true, untracked: true),
@@ -113,7 +113,7 @@ struct GitChangesTests {
         repo.run("rebase", "-q", "upstream")
         #expect(FileManager.default.fileExists(atPath: repo.root + "/theirs"))
         let changes = try repo.measure(since)
-        #expect(changes.files == [TurnChanges.File(path: "mine", added: 1, removed: 0)])
+        #expect(changes.files == [TurnChanges.File(path: "mine", added: 1, removed: 0, committed: true)])
 
         let merged = repo.turnStarts()
         repo.run("checkout", "-q", "-b", "more", "HEAD~1")
@@ -134,11 +134,59 @@ struct GitChangesTests {
         try repo.write("b", "1\n")
         let changes = try repo.measure(since)
         #expect(changes.files == [
-            TurnChanges.File(path: "a", added: 1, removed: 0),
+            TurnChanges.File(path: "a", added: 1, removed: 0, committed: true),
             TurnChanges.File(path: "b", added: 1, removed: 0, uncommitted: true, untracked: true),
         ])
         let patch = try #require(GitChanges.patch(changes.files[0], in: changes, git: Repo.git))
         #expect(patch.lines == [.init(.context, 1, "1"), .init(.added, 2, "2")])
+    }
+
+    /// The same file changed upstream and by the turn: only the turn's lines,
+    /// after a rebase as after a merge.
+    @Test(arguments: ["rebase", "merge"]) func othersLinesInTheSameFileAreNotCounted(_ how: String) throws {
+        let repo = try Repo()
+        let middle = (1...20).map(String.init).joined(separator: "\n")
+        try repo.write("a", "top\n\(middle)\nend\n")
+        repo.commit("start")
+        repo.run("checkout", "-q", "-b", "upstream")
+        try repo.write("a", "THEIRS\n\(middle)\nend\n")
+        repo.commit("theirs")
+        repo.run("checkout", "-q", "main")
+        let since = repo.turnStarts()
+        try repo.write("a", "top\n\(middle)\nMINE\n")
+        repo.commit("mine")
+        repo.run(how, "-q", "upstream")
+        #expect(try String(contentsOfFile: repo.root + "/a", encoding: .utf8) == "THEIRS\n\(middle)\nMINE\n")
+        let changes = try repo.measure(since)
+        #expect(changes.files == [TurnChanges.File(path: "a", added: 1, removed: 1, committed: true)])
+        let patch = try #require(GitChanges.patch(changes.files[0], in: changes, git: Repo.git))
+        #expect(patch.lines.filter { $0.kind != .context }.map(\.text) == ["end", "MINE"])
+    }
+
+    /// Committed on a branch, then changed again back on main: both are told.
+    @Test func aFileChangedInTwoPlacesKeepsBoth() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        let since = repo.turnStarts()
+        repo.run("checkout", "-q", "-b", "feature")
+        try repo.write("a", "1\nfeature\n")
+        repo.commit("feature")
+        repo.run("checkout", "-q", "main")
+        try repo.write("a", "1\nloose\n")
+        let changes = try repo.measure(since)
+        #expect(changes.files == [TurnChanges.File(path: "a", added: 2, removed: 0, committed: true, uncommitted: true)])
+        #expect(changes.said(reported: 0, lang: .zh).last == "部分未提交")
+        let patch = try #require(GitChanges.patch(changes.files[0], in: changes, git: Repo.git))
+        #expect(patch.lines.filter { $0.kind == .added }.map(\.text) == ["feature", "loose"])
+    }
+
+    /// A log cut before the turn began is no answer, never "nothing changed".
+    @Test func aCutLogIsNoAnswer() {
+        let rows = (0..<4).map { "h\($0)\0h\($0 + 1)\0100\0HEAD@{\(200 - $0)}\0checkout: moving from a to b" }.joined(separator: "\n")
+        #expect(GitChanges.turnCommits(rows, sinceMs: 100_000, limit: 4) == nil)
+        #expect(GitChanges.turnCommits(rows, sinceMs: 100_000, limit: 5) != nil, "the whole log, shorter than the limit")
+        #expect(GitChanges.turnCommits(rows, sinceMs: 199_000, limit: 4) != nil, "it reaches past the turn's start")
     }
 
     @Test func anAmendAndAnUndoneCommitCountOnlyWhatIsLeft() throws {
@@ -165,7 +213,7 @@ struct GitChangesTests {
         #expect(try repo.measure(since).files.map(\.path) == ["a"])
         repo.commit("first")
         let first = try repo.measure(since)
-        #expect(first.files == [TurnChanges.File(path: "a", added: 1, removed: 0)])
+        #expect(first.files == [TurnChanges.File(path: "a", added: 1, removed: 0, committed: true)])
         #expect(GitChanges.measure(root: "/", sinceMs: since, git: Repo.git) == nil, "no repository, nothing said")
     }
 

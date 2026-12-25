@@ -10,6 +10,8 @@ package struct TurnChanges: Equatable, Sendable {
         /// Lines added and removed; nil when Git calls the file binary.
         package var added: Int?
         package var removed: Int?
+        /// Some of it is in a commit the turn made.
+        package var committed: Bool
         /// Some of it is not in a commit yet.
         package var uncommitted: Bool
         /// Not known to Git yet: its whole text is the change.
@@ -18,10 +20,11 @@ package struct TurnChanges: Equatable, Sendable {
         package var id: String { path }
         package var name: String { path.split(separator: "/").last.map(String.init) ?? path }
 
-        package init(path: String, added: Int? = nil, removed: Int? = nil, uncommitted: Bool = false, untracked: Bool = false) {
+        package init(path: String, added: Int? = nil, removed: Int? = nil, committed: Bool = false, uncommitted: Bool = false, untracked: Bool = false) {
             self.path = path
             self.added = added
             self.removed = removed
+            self.committed = committed
             self.uncommitted = uncommitted
             self.untracked = untracked
         }
@@ -39,14 +42,22 @@ package struct TurnChanges: Equatable, Sendable {
         }
     }
 
+    /// Two commits to compare; no `to` is the folder as it is.
+    package struct Range: Equatable, Hashable, Sendable {
+        package var from: String
+        package var to: String?
+
+        package init(from: String, to: String? = nil) {
+            self.from = from
+            self.to = to
+        }
+    }
+
     /// The repository (or linked worktree) folder.
     package var root: String
-    /// What the files are compared with: the commit this turn started
-    /// committing on, or the current one.
-    package var base: String
-    /// The turn's last commit, when it is on a branch the folder has left;
-    /// "" compares with the files as they are.
-    package var tip: String
+    /// Where each file's lines come from (a file Git does not know yet has
+    /// none), oldest first.
+    package var ranges: [String: [Range]] = [:]
     package var files: [File]
     /// Agents of other sessions that worked in the same folder during this
     /// turn: Git cannot say whose change is whose.
@@ -54,12 +65,10 @@ package struct TurnChanges: Equatable, Sendable {
     package var clashes: [Clash] = []
 
     package init(
-        root: String, base: String = "", tip: String = "", files: [File] = [],
+        root: String, files: [File] = [],
         sharedWith: [AgentID] = [], clashes: [Clash] = []
     ) {
         self.root = root
-        self.base = base
-        self.tip = tip
         self.files = files
         self.sharedWith = sharedWith
         self.clashes = clashes
@@ -76,8 +85,8 @@ package struct TurnChanges: Equatable, Sendable {
         guard !files.isEmpty else { return reported == 0 ? [t(.factNoChanges)] : [] }
         var bits = [Self.count(files.count, lang)]
         if added + removed > 0 { bits.append("+\(added) −\(removed)") }
-        let open = files.filter(\.uncommitted).count
-        bits.append(t(open == 0 ? .factCommitted : open == files.count ? .factUncommitted : .factPartlyCommitted))
+        let open = files.contains(where: \.uncommitted), kept = files.contains(where: \.committed)
+        bits.append(t(!open ? .factCommitted : kept ? .factPartlyCommitted : .factUncommitted))
         return bits
     }
 
@@ -185,6 +194,15 @@ package struct FilePatch: Equatable, Sendable {
     package init(lines: [Line] = [], cut: Bool = false) {
         self.lines = lines
         self.cut = cut
+    }
+
+    /// Another stretch of the same file, after a gap.
+    mutating func append(_ next: FilePatch) {
+        guard !next.lines.isEmpty else { return }
+        if !lines.isEmpty { lines.append(Line(.gap, nil, "")) }
+        lines += next.lines
+        cut = cut || next.cut || lines.count > Self.maxLines
+        lines = Array(lines.prefix(Self.maxLines))
     }
 
     /// One file's `git diff` output; everything before its first hunk is
