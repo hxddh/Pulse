@@ -366,7 +366,8 @@ package enum ProcessMonitor {
         guard devname_r(dev_t(bitPattern: dev), S_IFCHR, &nameBuf, Int32(nameBuf.count)) != nil else {
             return nil
         }
-        let name = String(cString: nameBuf)
+        let bytes = nameBuf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+        let name = String(decoding: bytes, as: UTF8.self)
         guard !name.isEmpty, name != "??" else { return nil }
         return "/dev/\(name)"
     }
