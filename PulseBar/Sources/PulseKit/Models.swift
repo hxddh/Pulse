@@ -287,6 +287,21 @@ package struct DiffFile: Equatable, Hashable, Codable, Sendable, Identifiable {
     }
 }
 
+package struct WorktreeCollision: Equatable, Hashable, Codable, Sendable, Identifiable {
+    package var id: String { "\(worktreePath)#\(agent)" }
+    package var agent: String
+    package var branch: String?
+    package var worktreePath: String
+    package var files: [String]
+
+    package init(agent: String, branch: String?, worktreePath: String, files: [String]) {
+        self.agent = agent
+        self.branch = branch
+        self.worktreePath = worktreePath
+        self.files = files
+    }
+}
+
 package struct TurnDiff: Equatable, Codable, Sendable {
     package var repoRoot: String
     package var branch: String?
@@ -295,6 +310,7 @@ package struct TurnDiff: Equatable, Codable, Sendable {
     package var unifiedPatch: String
     package var truncated: Bool
     package var capturedAtMs: Int64
+    package var worktreeCollisions: [WorktreeCollision]
 
     package init(
         repoRoot: String,
@@ -303,7 +319,8 @@ package struct TurnDiff: Equatable, Codable, Sendable {
         files: [DiffFile],
         unifiedPatch: String,
         truncated: Bool = false,
-        capturedAtMs: Int64
+        capturedAtMs: Int64,
+        worktreeCollisions: [WorktreeCollision] = []
     ) {
         self.repoRoot = repoRoot
         self.branch = branch
@@ -312,6 +329,23 @@ package struct TurnDiff: Equatable, Codable, Sendable {
         self.unifiedPatch = unifiedPatch
         self.truncated = truncated
         self.capturedAtMs = capturedAtMs
+        self.worktreeCollisions = worktreeCollisions
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case repoRoot, branch, summary, files, unifiedPatch, truncated, capturedAtMs, worktreeCollisions
+    }
+
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        repoRoot = try c.decode(String.self, forKey: .repoRoot)
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        summary = try c.decode(DiffSummary.self, forKey: .summary)
+        files = try c.decode([DiffFile].self, forKey: .files)
+        unifiedPatch = try c.decode(String.self, forKey: .unifiedPatch)
+        truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        capturedAtMs = try c.decode(Int64.self, forKey: .capturedAtMs)
+        worktreeCollisions = try c.decodeIfPresent([WorktreeCollision].self, forKey: .worktreeCollisions) ?? []
     }
 }
 
@@ -346,22 +380,110 @@ package struct TurnOutcome: Equatable, Hashable, Codable, Sendable {
     }
 }
 
+package struct TurnStep: Equatable, Hashable, Codable, Sendable, Identifiable {
+    package var id: String { "\(tsMs)-\(tool)-\(target)" }
+    package var tool: String
+    package var target: String
+    package var isError: Bool
+    package var completed: Bool
+    package var tsMs: Int64
+
+    package init(
+        tool: String,
+        target: String = "",
+        isError: Bool = false,
+        completed: Bool = true,
+        tsMs: Int64
+    ) {
+        self.tool = tool
+        self.target = target
+        self.isError = isError
+        self.completed = completed
+        self.tsMs = tsMs
+    }
+}
+
+package struct ReviewedTurn: Equatable, Hashable, Codable, Sendable, Identifiable {
+    package var id: String { "\(key.description)#\(reviewedAtMs)" }
+    package var key: SessionKey
+    package var agent: AgentID
+    package var title: String
+    package var projectName: String?
+    package var cwd: String
+    package var branch: String?
+    package var outcome: TurnOutcome
+    package var reviewedAtMs: Int64
+
+    package init(
+        key: SessionKey,
+        agent: AgentID,
+        title: String,
+        projectName: String?,
+        cwd: String,
+        branch: String?,
+        outcome: TurnOutcome,
+        reviewedAtMs: Int64
+    ) {
+        self.key = key
+        self.agent = agent
+        self.title = title
+        self.projectName = projectName
+        self.cwd = cwd
+        self.branch = branch
+        self.outcome = outcome
+        self.reviewedAtMs = reviewedAtMs
+    }
+}
+
 package struct WorkingState: Equatable, Hashable, Codable, Sendable {
+    package static let maxRecentSteps = 6
+
     package var startedAtMs: Int64
     package var currentTool: String?
     package var currentTarget: String?
     package var plan: PlanProgress?
+    package var recentSteps: [TurnStep]
 
     package init(
         startedAtMs: Int64,
         currentTool: String? = nil,
         currentTarget: String? = nil,
-        plan: PlanProgress? = nil
+        plan: PlanProgress? = nil,
+        recentSteps: [TurnStep] = []
     ) {
         self.startedAtMs = startedAtMs
         self.currentTool = currentTool
         self.currentTarget = currentTarget
         self.plan = plan
+        self.recentSteps = recentSteps
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case startedAtMs, currentTool, currentTarget, plan, recentSteps
+    }
+
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        startedAtMs = try c.decode(Int64.self, forKey: .startedAtMs)
+        currentTool = try c.decodeIfPresent(String.self, forKey: .currentTool)
+        currentTarget = try c.decodeIfPresent(String.self, forKey: .currentTarget)
+        plan = try c.decodeIfPresent(PlanProgress.self, forKey: .plan)
+        recentSteps = try c.decodeIfPresent([TurnStep].self, forKey: .recentSteps) ?? []
+    }
+
+    package mutating func recordStep(tool: String, target: String, isError: Bool, completed: Bool, tsMs: Int64) {
+        let cleanTool = tool.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTool.isEmpty else { return }
+        let step = TurnStep(tool: cleanTool, target: target, isError: isError, completed: completed, tsMs: tsMs)
+        // Upgrade an in-flight matching step in place when PostToolUse completes it.
+        if let last = recentSteps.last, !last.completed, last.tool.caseInsensitiveCompare(cleanTool) == .orderedSame {
+            recentSteps[recentSteps.count - 1] = step
+        } else {
+            recentSteps.append(step)
+            if recentSteps.count > Self.maxRecentSteps {
+                recentSteps.removeFirst(recentSteps.count - Self.maxRecentSteps)
+            }
+        }
     }
 }
 

@@ -90,4 +90,90 @@ struct ProcessLandingTranscriptTests {
         let missing = TranscriptEnricher.enrich(agent: .claude, sessionID: "does-not-exist", cwd: cwd, homeDirectory: home)
         #expect(missing == nil)
     }
+
+    @Test("Active-run watchdog probes Codex silent errors and resets on newer user turn")
+    func activeRunWatchdogProbe() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pulse-watchdog-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        let rollout = home.appendingPathComponent(".codex/sessions/2026/12/rollout-wd-1.jsonl")
+        try FileManager.default.createDirectory(at: rollout.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        // Turn 1 fails silently via stream_error.
+        try """
+        {"type":"user_message","message":"First turn"}
+        {"type":"stream_error","message":"Upstream connection dropped"}
+        """.write(to: rollout, atomically: true, encoding: .utf8)
+
+        let p1 = TranscriptEnricher.probeActiveRun(agent: .codex, sessionID: "wd-1", cwd: "/tmp/p", homeDirectory: home)
+        #expect(p1?.failedError == "Upstream connection dropped")
+        #expect(p1?.completedSummary == nil)
+
+        // Turn 2 starts -> clears prior error until turn 2 settles!
+        try """
+        {"type":"user_message","message":"First turn"}
+        {"type":"stream_error","message":"Upstream connection dropped"}
+        {"type":"user_message","message":"Retry please"}
+        """.write(to: rollout, atomically: true, encoding: .utf8)
+
+        let p2 = TranscriptEnricher.probeActiveRun(agent: .codex, sessionID: "wd-1", cwd: "/tmp/p", homeDirectory: home)
+        #expect(p2?.failedError == nil)
+        #expect(p2?.completedSummary == nil)
+
+        // Turn 2 finishes via task_complete.
+        try """
+        {"type":"user_message","message":"Retry please"}
+        {"type":"task_complete","last_agent_message":"All checks passed."}
+        """.write(to: rollout, atomically: true, encoding: .utf8)
+
+        let p3 = TranscriptEnricher.probeActiveRun(agent: .codex, sessionID: "wd-1", cwd: "/tmp/p", homeDirectory: home)
+        #expect(p3?.failedError == nil)
+        #expect(p3?.completedSummary == "All checks passed.")
+    }
+
+    @Test("StatusCLI renders doctor and diff subcommands and HookInstaller manages ~/.local/bin/pulse symlink")
+    func cliSubcommandsAndSymlink() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pulse-cli-\(UUID().uuidString)", isDirectory: true)
+        let home = root.appendingPathComponent("home", isDirectory: true)
+        let dataDir = root.appendingPathComponent("data", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try SQLiteStore(directory: dataDir)
+        let t0: Int64 = 1_700_000_000_000
+        let key = SessionKey(agent: .claude, sessionID: "cli-1", cwd: "/tmp/demo")
+        _ = try store.appendEvent(PulseEvent(tsMs: t0, agent: .claude, kind: .working, eventName: "UserPromptSubmit", sessionID: "cli-1", cwd: "/tmp/demo", message: "Ship v48"))
+        _ = try store.appendEvent(PulseEvent(tsMs: t0 + 1000, agent: .claude, kind: .turn, eventName: "Stop", sessionID: "cli-1", cwd: "/tmp/demo", message: "Done"))
+        let diff = TurnDiff(
+            repoRoot: "/tmp/demo",
+            branch: "main",
+            summary: DiffSummary(fileCount: 1, additions: 3, deletions: 1, commitState: .uncommitted),
+            files: [DiffFile(path: "App.swift", additions: 3, deletions: 1)],
+            unifiedPatch: "diff --git a/App.swift b/App.swift\n@@ -1 +1,3 @@\n+hello\n",
+            capturedAtMs: t0 + 1000
+        )
+        try store.saveDiff(diff, forKey: key)
+
+        let doctorOut = StatusCLI.renderDoctor(directory: dataDir, nowMs: t0 + 5000)
+        #expect(doctorOut.contains("Pulse Doctor"))
+        #expect(doctorOut.contains("sqlite: OK"))
+        #expect(doctorOut.contains("ready=1"))
+
+        let diffOut = StatusCLI.renderDiff(query: "demo", directory: dataDir, nowMs: t0 + 5000)
+        #expect(diffOut.contains("Ship v48"))
+        #expect(diffOut.contains("+hello"))
+
+        // Symlink install & clean removal
+        let installer = HookInstaller(homeDirectory: home, pulseDirectory: dataDir, runnerBinaryURL: URL(fileURLWithPath: "/usr/bin/true"))
+        #expect(installer.inspectCLISymlink() == .notInstalled)
+        if case .failure(let err) = installer.installCLISymlink() {
+            Issue.record("installCLISymlink failed: \(err)")
+        }
+        #expect(installer.inspectCLISymlink() == .installed)
+        if case .failure(let err) = installer.removeCLISymlink() {
+            Issue.record("removeCLISymlink failed: \(err)")
+        }
+        #expect(installer.inspectCLISymlink() == .notInstalled)
+    }
 }

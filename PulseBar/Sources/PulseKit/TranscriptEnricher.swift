@@ -7,8 +7,15 @@ package struct TranscriptEnrichment: Equatable, Sendable {
     package var failedError: String?
 }
 
-/// Strictly read-only, opt-in, gracefully degrading local session enricher.
-/// Only backfills fields omitted by vendor hooks (e.g. Codex silent errors, pre-Pulse sessions).
+package struct ActiveRunProbe: Equatable, Sendable {
+    package var fileURL: URL
+    package var title: String?
+    package var failedError: String?
+    package var completedSummary: String?
+}
+
+/// Strictly read-only, opt-in, gracefully degrading local session enricher & active-run watchdog.
+/// Only backfills fields omitted by vendor hooks (e.g. Codex silent errors/completions, pre-Pulse sessions).
 /// Uses O_NOFOLLOW and bounded 64 KiB tail reads; never writes, locks, or fails if schemas change.
 package enum TranscriptEnricher {
     private static let maxTailBytes = 64 * 1024
@@ -25,6 +32,102 @@ package enum TranscriptEnricher {
             return enrichClaude(sessionID: sessionID, cwd: cwd, home: homeDirectory)
         case .codex:
             return enrichCodex(sessionID: sessionID, home: homeDirectory)
+        default:
+            return nil
+        }
+    }
+
+    /// Probes an active `.working` Claude or Codex session's JSONL transcript tail (read-only)
+    /// to detect silent errors (`stream_error`, `turn_aborted`) or missed `task_complete` stops.
+    package static func probeActiveRun(
+        agent: AgentID,
+        sessionID: String,
+        cwd: String,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> ActiveRunProbe? {
+        guard !sessionID.isEmpty, isSafeFilename(sessionID) else { return nil }
+        switch agent {
+        case .codex:
+            let sessionsRoot = homeDirectory.appendingPathComponent(".codex/sessions", isDirectory: true)
+            guard let matchURL = findRecentMatchingFile(under: sessionsRoot, containing: sessionID) else {
+                return nil
+            }
+            guard let lines = readTailJSONLines(at: matchURL) else {
+                return ActiveRunProbe(fileURL: matchURL, title: nil, failedError: nil, completedSummary: nil)
+            }
+            var firstPrompt: String?
+            var terminalError: String?
+            var terminalComplete: String?
+
+            for obj in lines {
+                let type = (obj["type"] as? String) ?? ""
+                let payload = (obj["payload"] as? [String: Any]) ?? obj
+                let innerType = (payload["type"] as? String) ?? type
+
+                if innerType == "user_message" || (payload["role"] as? String) == "user" {
+                    // A newer user message resets any previous turn's terminal outcome.
+                    terminalError = nil
+                    terminalComplete = nil
+                    if firstPrompt == nil,
+                       let msg = (payload["message"] as? String) ?? (payload["text"] as? String),
+                       let clean = TitleHeuristics.cleanPromptTitle(msg)
+                    {
+                        firstPrompt = ContentSanitizer.redact(clean)
+                    }
+                } else if innerType == "task_complete" {
+                    let msg = (payload["last_agent_message"] as? String) ?? (payload["message"] as? String) ?? ""
+                    terminalComplete = msg.isEmpty ? "Completed" : ContentSanitizer.redact(msg)
+                    terminalError = nil
+                } else if innerType == "turn_aborted" || innerType == "error" || innerType == "stream_error" {
+                    let err = (payload["message"] as? String) ?? (payload["error"] as? String) ?? (payload["reason"] as? String) ?? innerType
+                    terminalError = ContentSanitizer.redact(err)
+                    terminalComplete = nil
+                }
+            }
+            return ActiveRunProbe(
+                fileURL: matchURL,
+                title: firstPrompt,
+                failedError: terminalError,
+                completedSummary: terminalComplete
+            )
+
+        case .claude:
+            guard !cwd.isEmpty else { return nil }
+            let encoded = encodeClaudeProjectDir(cwd)
+            let path = homeDirectory.appendingPathComponent(".claude/projects/\(encoded)/\(sessionID).jsonl", isDirectory: false)
+            guard FileManager.default.fileExists(atPath: path.path) else { return nil }
+            guard let lines = readTailJSONLines(at: path) else {
+                return ActiveRunProbe(fileURL: path, title: nil, failedError: nil, completedSummary: nil)
+            }
+            var firstPrompt: String?
+            var terminalError: String?
+            for obj in lines {
+                let type = obj["type"] as? String
+                if type == "user" {
+                    terminalError = nil
+                    if firstPrompt == nil,
+                       let text = extractClaudeMessageText(obj["message"]),
+                       let clean = TitleHeuristics.cleanPromptTitle(text)
+                    {
+                        firstPrompt = ContentSanitizer.redact(clean)
+                    }
+                } else if type == "assistant" {
+                    if (obj["isApiErrorMessage"] as? Bool) == true,
+                       let text = extractClaudeMessageText(obj["message"]), !text.isEmpty
+                    {
+                        terminalError = ContentSanitizer.redact(text)
+                    } else {
+                        terminalError = nil
+                    }
+                }
+            }
+            return ActiveRunProbe(
+                fileURL: path,
+                title: firstPrompt,
+                failedError: terminalError,
+                completedSummary: nil
+            )
+
         default:
             return nil
         }

@@ -2,14 +2,15 @@ import AppKit
 import PulseKit
 import SwiftUI
 
-/// Dual-Mode Native Agent Inbox View:
-/// - Compact Mode (420pt): fast glance + keyboard jump + one-click review expand.
+/// Dual-Mode Native macOS 26 Liquid Glass Agent Inbox View:
+/// - Compact Mode (420pt): fast glance + keyboard jump + instant `/` filter + reviewed drawer.
 /// - Expanded Review Split-View (880pt): equal inspection of every session on the left,
-///   full Turn Brief (Markdown + Verification Pill + Embedded NSTextView Diff) on the right.
+///   full Turn Brief (Markdown + Verification Pill + Live 6-Step Trail + Embedded Dual-Gutter Diff) on the right.
 package struct InboxView: View {
     @Bindable var store: AppStore
     @State private var hoveredKey: SessionKey?
     @State private var selectedDiffFile: String?
+    @FocusState private var filterFocused: Bool
 
     package var body: some View {
         TimelineView(.periodic(from: .now, by: 5)) { context in
@@ -17,20 +18,25 @@ package struct InboxView: View {
             ZStack(alignment: .bottom) {
                 VStack(spacing: 0) {
                     headerBar(nowMs: nowMs)
-                    Divider().opacity(0.35)
+                    Divider().opacity(0.28)
+
+                    if store.isFiltering || !store.filterText.isEmpty {
+                        filterBar
+                        Divider().opacity(0.25)
+                    }
 
                     if let banner = setupBannerText {
                         setupBanner(banner)
-                        Divider().opacity(0.35)
+                        Divider().opacity(0.28)
                     }
 
-                    if store.projection.items.isEmpty {
+                    if store.projection.items.isEmpty && store.projection.reviewedHistory.isEmpty {
                         emptyState
                     } else if store.isExpanded {
                         HStack(spacing: 0) {
                             sessionList(nowMs: nowMs)
                                 .frame(width: 280)
-                            Divider().opacity(0.35)
+                            Divider().opacity(0.28)
                             detailPane(nowMs: nowMs)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
@@ -38,39 +44,60 @@ package struct InboxView: View {
                         sessionList(nowMs: nowMs)
                     }
 
-                    Divider().opacity(0.35)
+                    Divider().opacity(0.28)
                     footerBar
                 }
 
                 if let toast = store.toastMessage {
-                    Text(toast)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.white)
+                    GlassEffectContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Text(toast)
+                                .font(.system(size: 11.5, weight: .medium))
+                            if store.toastAllowsUndo && store.canUndo {
+                                Button("\(store.l10n.undoAction) ⌘Z") {
+                                    store.undoLastAction()
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.mini)
+                            }
+                        }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.8), in: Capsule())
-                        .padding(.bottom, 42)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        .glassEffect(.regular, in: Capsule())
+                    }
+                    .padding(.bottom, 42)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
             .animation(.easeOut(duration: 0.16), value: store.toastMessage)
+            .onChange(of: store.isFiltering) { _, active in
+                if active {
+                    filterFocused = true
+                }
+            }
         }
         .frame(
             width: store.isExpanded ? 880 : 420,
-            height: store.isExpanded ? 540 : compactHeight
+            height: store.isExpanded ? 548 : compactHeight
         )
     }
 
     private var compactHeight: CGFloat {
-        if store.projection.items.isEmpty {
+        let hasAny = !store.projection.items.isEmpty || !store.projection.reviewedHistory.isEmpty
+        if !hasAny {
             return setupBannerText == nil ? 230 : 285
         }
         let rows = CGFloat(min(store.visibleItems.count, 7))
-        let base: CGFloat = 104 + rows * 58 + (store.projection.quietCount > 0 ? 34 : 0)
-        return min(520, max(210, base))
+        let filterExtra: CGFloat = (store.isFiltering || !store.filterText.isEmpty) ? 38 : 0
+        let quietExtra: CGFloat = store.projection.quietCount > 0 ? 32 : 0
+        let reviewedExtra: CGFloat = store.projection.reviewedHistory.isEmpty
+            ? 0
+            : (store.reviewedExpanded ? CGFloat(min(store.projection.reviewedHistory.count, 4)) * 46 + 34 : 32)
+        let base: CGFloat = 104 + rows * 58 + filterExtra + quietExtra + reviewedExtra
+        return min(540, max(210, base))
     }
 
-    // MARK: - Header
+    // MARK: - Header (Liquid Glass Control Layer)
 
     private func headerBar(nowMs: Int64) -> some View {
         let p = store.projection
@@ -88,71 +115,118 @@ package struct InboxView: View {
 
             Spacer()
 
-            if store.settings.isQuiet(at: nowMs) {
-                Button {
-                    store.unmuteNotifications()
-                } label: {
-                    Label(l.relativeTime(sinceMs: nowMs, nowMs: store.settings.quietUntilMs), systemImage: "bell.slash.fill")
-                        .font(.system(size: 11))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
+            GlassEffectContainer(spacing: 6) {
+                HStack(spacing: 6) {
+                    if store.settings.isQuiet(at: nowMs) {
+                        Button {
+                            store.unmuteNotifications()
+                        } label: {
+                            Label(l.relativeTime(sinceMs: nowMs, nowMs: store.settings.quietUntilMs), systemImage: "bell.slash.fill")
+                                .font(.system(size: 11))
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                    }
 
-            if p.readyCount > 1 {
-                Button(l.markAllSeen) {
-                    store.markAllSeen()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
+                    if p.readyCount > 1 {
+                        Button(l.markAllSeen) {
+                            store.markAllSeen()
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                    }
 
-            if !p.items.isEmpty {
-                Button {
-                    store.toggleExpanded()
-                } label: {
-                    Image(systemName: store.isExpanded ? "sidebar.left" : "rectangle.split.2x1")
-                        .font(.system(size: 12))
-                }
-                .buttonStyle(.borderless)
-                .help(store.isExpanded ? l.collapseReview : l.expandReview)
-            }
+                    if !p.items.isEmpty {
+                        Button {
+                            store.isFiltering.toggle()
+                            if !store.isFiltering { store.filterText = "" }
+                        } label: {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(store.isFiltering || !store.filterText.isEmpty ? Color.accentColor : Color.secondary)
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                        .help("/")
 
-            Button {
-                store.togglePinned()
-            } label: {
-                Image(systemName: store.isPinned ? "pin.fill" : "pin")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(store.isPinned ? Color.accentColor : Color.secondary)
-            }
-            .buttonStyle(.borderless)
-            .help(store.isPinned ? l.unpinPanel : l.pinPanel)
+                        Button {
+                            store.toggleExpanded()
+                        } label: {
+                            Image(systemName: store.isExpanded ? "sidebar.left" : "rectangle.split.2x1")
+                                .font(.system(size: 11.5))
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                        .help(store.isExpanded ? l.collapseReview : l.expandReview)
+                    }
 
-            Menu {
-                if store.settings.isQuiet(at: nowMs) {
-                    Button(l.unmute) { store.unmuteNotifications() }
-                } else {
-                    Button(l.mute30m) { store.muteNotifications(minutes: 30) }
-                    Button(l.mute1h) { store.muteNotifications(minutes: 60) }
+                    Button {
+                        store.togglePinned()
+                    } label: {
+                        Image(systemName: store.isPinned ? "pin.fill" : "pin")
+                            .font(.system(size: 11))
+                            .foregroundStyle(store.isPinned ? Color.accentColor : Color.secondary)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                    .help(store.isPinned ? l.unpinPanel : l.pinPanel)
+
+                    Menu {
+                        if store.settings.isQuiet(at: nowMs) {
+                            Button(l.unmute) { store.unmuteNotifications() }
+                        } else {
+                            Button(l.mute30m) { store.muteNotifications(minutes: 30) }
+                            Button(l.mute1h) { store.muteNotifications(minutes: 60) }
+                        }
+                        if store.canUndo {
+                            Divider()
+                            Button("\(l.undoAction)  ⌘Z") { store.undoLastAction() }
+                        }
+                        Divider()
+                        Button(l.settingsMenu) {
+                            store.onClosePanel?()
+                            store.onOpenSettings?(nil)
+                        }
+                        Button(l.quitMenu) {
+                            NSApp.terminate(nil)
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .frame(width: 24)
                 }
-                Divider()
-                Button(l.settingsMenu) {
-                    store.onClosePanel?()
-                    store.onOpenSettings?(nil)
-                }
-                Button(l.quitMenu) {
-                    NSApp.terminate(nil)
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
             }
-            .menuStyle(.borderlessButton)
-            .frame(width: 22)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    private var filterBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            TextField(store.l10n.filterPlaceholder, text: $store.filterText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .focused($filterFocused)
+            if !store.filterText.isEmpty {
+                Button {
+                    store.clearFilter()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.05))
     }
 
     // MARK: - Setup Banner
@@ -178,7 +252,7 @@ package struct InboxView: View {
             Button(store.l10n.isZh ? "一键连接" : "Connect") {
                 store.connectAllPresent()
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.glassProminent)
             .controlSize(.small)
             .disabled(store.isInstallingHooks)
         }
@@ -190,27 +264,70 @@ package struct InboxView: View {
     // MARK: - Session List (with ScrollViewReader!)
 
     private func sessionList(nowMs: Int64) -> some View {
+        let isFiltering = !store.filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let filteredItems = store.visibleItems
         let active = store.projection.activeItems
         let quiet = store.projection.quietItems
+        let reviewed = store.projection.reviewedHistory
         let showQuietDirectly = active.isEmpty
 
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 4) {
-                    ForEach(active) { item in
-                        sessionRow(item, nowMs: nowMs)
-                            .id(item.record.key)
-                    }
+                    if isFiltering {
+                        if filteredItems.isEmpty {
+                            Text(store.l10n.isZh ? "没有匹配的会话" : "No matching sessions")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .padding(.vertical, 24)
+                        } else {
+                            ForEach(filteredItems) { item in
+                                sessionRow(item, nowMs: nowMs)
+                                    .id(item.record.key)
+                            }
+                        }
+                    } else {
+                        ForEach(active) { item in
+                            sessionRow(item, nowMs: nowMs)
+                                .id(item.record.key)
+                        }
 
-                    if !quiet.isEmpty {
-                        if !showQuietDirectly {
+                        if !quiet.isEmpty {
+                            if !showQuietDirectly {
+                                Button {
+                                    store.quietExpanded.toggle()
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: store.quietExpanded ? "chevron.down" : "chevron.right")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text(store.l10n.quietFoldLabel(quiet.count))
+                                            .font(.system(size: 11.5, weight: .medium))
+                                        Spacer()
+                                    }
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            if showQuietDirectly || store.quietExpanded {
+                                ForEach(quiet) { item in
+                                    sessionRow(item, nowMs: nowMs)
+                                        .id(item.record.key)
+                                }
+                            }
+                        }
+
+                        if !reviewed.isEmpty {
                             Button {
-                                store.quietExpanded.toggle()
+                                store.reviewedExpanded.toggle()
                             } label: {
                                 HStack(spacing: 6) {
-                                    Image(systemName: store.quietExpanded ? "chevron.down" : "chevron.right")
+                                    Image(systemName: store.reviewedExpanded ? "chevron.down" : "chevron.right")
                                         .font(.system(size: 10, weight: .semibold))
-                                    Text(store.l10n.quietFoldLabel(quiet.count))
+                                    Text(store.l10n.reviewedFoldLabel(reviewed.count))
                                         .font(.system(size: 11.5, weight: .medium))
                                     Spacer()
                                 }
@@ -220,12 +337,11 @@ package struct InboxView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                        }
 
-                        if showQuietDirectly || store.quietExpanded {
-                            ForEach(quiet) { item in
-                                sessionRow(item, nowMs: nowMs)
-                                    .id(item.record.key)
+                            if store.reviewedExpanded {
+                                ForEach(reviewed) { turn in
+                                    reviewedRow(turn, nowMs: nowMs)
+                                }
                             }
                         }
                     }
@@ -321,18 +437,22 @@ package struct InboxView: View {
                         }
                     }
                     Spacer()
-                    Button(l.expandReview) {
-                        store.select(record.key, expand: true)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    GlassEffectContainer(spacing: 6) {
+                        HStack(spacing: 6) {
+                            Button(l.expandReview) {
+                                store.select(record.key, expand: true)
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.mini)
 
-                    if item.landingPlan.canJump {
-                        Button(primaryJumpLabel(item)) {
-                            store.jumpToSession(item)
+                            if item.landingPlan.canJump {
+                                Button(primaryJumpLabel(item)) {
+                                    store.jumpToSession(item)
+                                }
+                                .buttonStyle(.glassProminent)
+                                .controlSize(.mini)
+                            }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.mini)
                     }
                 }
                 .padding(.top, 2)
@@ -456,7 +576,7 @@ package struct InboxView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
 
-                    Divider().opacity(0.35)
+                    Divider().opacity(0.28)
 
                     // Detail content body
                     if store.activeTab == .diff, let diff = store.selectedDiff, diff.summary.hasChanges {
@@ -465,47 +585,180 @@ package struct InboxView: View {
                         summaryContentView(item)
                     }
 
-                    Divider().opacity(0.35)
+                    Divider().opacity(0.28)
 
-                    // Unified bottom action bar
-                    HStack(spacing: 8) {
-                        if item.landingPlan.canJump {
+                    // Unified Liquid Glass bottom action bar
+                    GlassEffectContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            if item.landingPlan.canJump {
+                                Button {
+                                    store.jumpToSession(item)
+                                } label: {
+                                    Label(primaryJumpLabel(item) + " ↩", systemImage: item.landingPlan.attachCommand != nil ? "doc.on.clipboard" : "arrow.up.forward.app")
+                                }
+                                .buttonStyle(.glassProminent)
+                                .controlSize(.regular)
+                            }
+
+                            if record.status.isWaiting {
+                                Button("\(l.dismissWait) ⌘D") {
+                                    store.dismissOrMarkSeen(record.key)
+                                }
+                                .buttonStyle(.glass)
+                            } else if record.status.isReady {
+                                Button("\(l.markSeen) ⌘D") {
+                                    store.dismissOrMarkSeen(record.key)
+                                }
+                                .buttonStyle(.glass)
+                            }
+
+                            Spacer()
+
                             Button {
-                                store.jumpToSession(item)
+                                store.copySelectedText()
                             } label: {
-                                Label(primaryJumpLabel(item) + " ↩", systemImage: item.landingPlan.attachCommand != nil ? "doc.on.clipboard" : "arrow.up.forward.app")
+                                Label("\(l.copyText) ⌘C", systemImage: "doc.on.doc")
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.regular)
+                            .buttonStyle(.glass)
                         }
-
-                        if record.status.isWaiting {
-                            Button("\(l.dismissWait) ⌘D") {
-                                store.dismissOrMarkSeen(record.key)
-                            }
-                            .buttonStyle(.bordered)
-                        } else if record.status.isReady {
-                            Button("\(l.markSeen) ⌘D") {
-                                store.dismissOrMarkSeen(record.key)
-                            }
-                            .buttonStyle(.bordered)
-                        }
-
-                        Spacer()
-
-                        Button {
-                            store.copySelectedText()
-                        } label: {
-                            Label("\(l.copyText) ⌘C", systemImage: "doc.on.doc")
-                        }
-                        .buttonStyle(.bordered)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                 }
+            } else if let reviewed = store.selectedReviewed {
+                reviewedDetailPane(reviewed, nowMs: nowMs)
             } else {
                 emptyState
             }
+        }
+    }
+
+    private func reviewedRow(_ turn: ReviewedTurn, nowMs: Int64) -> some View {
+        let isSelected = store.selectedReviewed?.id == turn.id
+        return HStack(spacing: 8) {
+            Image(systemName: turn.outcome.failed ? "exclamationmark.circle" : "checkmark.circle")
+                .font(.system(size: 11.5))
+                .foregroundStyle(turn.outcome.failed ? Color.orange : Color.secondary)
+            VStack(alignment: .leading, spacing: 1.5) {
+                HStack(spacing: 6) {
+                    Text(turn.title)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(store.l10n.relativeTime(sinceMs: turn.reviewedAtMs, nowMs: nowMs))
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+                Text([turn.agent.shortName, turn.projectName].compactMap { $0 }.joined(separator: " · "))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            selectedDiffFile = nil
+            store.selectReviewed(turn)
+        }
+    }
+
+    private func reviewedDetailPane(_ turn: ReviewedTurn, nowMs: Int64) -> some View {
+        let l = store.l10n
+        return VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(turn.title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(2)
+                    Spacer()
+                    Text(l.relativeTime(sinceMs: turn.reviewedAtMs, nowMs: nowMs))
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+                HStack(spacing: 6) {
+                    Text(turn.agent.displayName).font(.system(size: 11, weight: .medium))
+                    if let project = turn.projectName {
+                        Text("·")
+                        Text(project)
+                    }
+                    if let branch = turn.branch {
+                        Text("(\(branch))").font(.system(size: 11, design: .monospaced))
+                    }
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+
+                HStack(spacing: 8) {
+                    if let v = turn.outcome.verification {
+                        verificationPill(v)
+                    }
+                    if let diff = turn.outcome.diffSummary {
+                        metaChip(l.diffSummaryText(diff), icon: "doc.text.magnifyingglass")
+                    }
+                }
+
+                if let diff = store.selectedDiff, diff.summary.hasChanges {
+                    Picker("", selection: $store.activeTab) {
+                        Text(l.summaryTab).tag(DetailTab.summary)
+                        Text("\(l.diffTab) (\(diff.files.count))").tag(DetailTab.diff)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .padding(.top, 2)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            Divider().opacity(0.28)
+
+            if store.activeTab == .diff, let diff = store.selectedDiff, diff.summary.hasChanges {
+                diffContentView(diff)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !turn.outcome.summary.isEmpty {
+                            MarkdownMessageView(text: turn.outcome.summary, isError: turn.outcome.failed)
+                        } else {
+                            Text(turn.outcome.failed ? (l.isZh ? "回合以错误结束" : "Turn ended with an error.") : (l.isZh ? "回合已完成。" : "Turn completed."))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+
+            Divider().opacity(0.28)
+
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        store.restoreReviewedTurn(turn)
+                    } label: {
+                        Label(l.restoreToInbox, systemImage: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(.glassProminent)
+
+                    Spacer()
+
+                    Button {
+                        store.copySelectedText()
+                    } label: {
+                        Label("\(l.copyText) ⌘C", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.glass)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
         }
     }
 
@@ -529,6 +782,18 @@ package struct InboxView: View {
                         .background(Color.red.opacity(0.07), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                 case .ready(let o):
+                    if let collisions = store.selectedDiff?.worktreeCollisions, !collisions.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(collisions) { col in
+                                Label(store.l10n.worktreeCollisionNotice(col), systemImage: "arrow.triangle.branch")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
                     if !o.summary.isEmpty {
                         MarkdownMessageView(text: o.summary, isError: o.failed)
                     } else {
@@ -548,11 +813,16 @@ package struct InboxView: View {
                     }
 
                 case .working(let w):
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 10) {
                         if let tool = w.currentTool {
-                            Text("\(tool)\(w.currentTarget.map { $0.isEmpty ? "" : " · \($0)" } ?? "")")
-                                .font(.system(size: 12.5, design: .monospaced))
-                                .textSelection(.enabled)
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(Color.green)
+                                    .frame(width: 7, height: 7)
+                                Text("\(tool)\(w.currentTarget.map { $0.isEmpty ? "" : " · \($0)" } ?? "")")
+                                    .font(.system(size: 12.5, design: .monospaced))
+                                    .textSelection(.enabled)
+                            }
                         } else {
                             Text(store.l10n.statusBadge(item.record.status))
                                 .font(.system(size: 12.5))
@@ -566,6 +836,31 @@ package struct InboxView: View {
                                 ProgressView(value: Double(plan.done), total: Double(max(1, plan.total)))
                                     .tint(.green)
                             }
+                        }
+                        if !w.recentSteps.isEmpty {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(store.l10n.recentStepsTitle)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                ForEach(w.recentSteps) { step in
+                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                        Image(systemName: !step.completed ? "circle.dotted" : (step.isError ? "xmark.circle.fill" : "checkmark.circle.fill"))
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(!step.completed ? Color.blue : (step.isError ? Color.red : Color.green))
+                                        Text(step.tool)
+                                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                        if !step.target.isEmpty {
+                                            Text(step.target)
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                     }
 
@@ -584,23 +879,64 @@ package struct InboxView: View {
     }
 
     private func diffContentView(_ diff: TurnDiff) -> some View {
-        VStack(spacing: 0) {
-            // File filter pills bar
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    fileFilterPill(label: store.l10n.isZh ? "全部 (\(diff.files.count))" : "All (\(diff.files.count))", path: nil)
-                    ForEach(diff.files) { file in
-                        let short = URL(fileURLWithPath: file.path).lastPathComponent
-                        fileFilterPill(label: "\(short) +\(file.additions) −\(file.deletions)", path: file.path)
+        let openableFile = selectedDiffFile ?? (diff.files.count == 1 ? diff.files[0].path : nil)
+        return VStack(spacing: 0) {
+            // File filter pills + Open-in-Running-Editor + Hunk Jump controls
+            HStack(spacing: 6) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        fileFilterPill(label: store.l10n.isZh ? "全部 (\(diff.files.count))" : "All (\(diff.files.count))", path: nil)
+                        ForEach(diff.files) { file in
+                            let short = URL(fileURLWithPath: file.path).lastPathComponent
+                            fileFilterPill(label: "\(short) +\(file.additions) −\(file.deletions)", path: file.path)
+                        }
                     }
+                    .padding(.leading, 12)
+                    .padding(.vertical, 6)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-            }
-            Divider().opacity(0.3)
 
-            NativeDiffView(patch: diff.unifiedPatch, selectedFile: selectedDiffFile)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                HStack(spacing: 4) {
+                    if let filePath = openableFile {
+                        Button {
+                            store.openDiffFileInEditor(filePath)
+                        } label: {
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.system(size: 11.5))
+                        }
+                        .buttonStyle(.borderless)
+                        .help(store.l10n.openInEditor)
+                    }
+
+                    Button {
+                        store.jumpDiffHunk(delta: -1)
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .buttonStyle(.borderless)
+                    .help(store.l10n.prevHunkHelp)
+
+                    Button {
+                        store.jumpDiffHunk(delta: 1)
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .buttonStyle(.borderless)
+                    .help(store.l10n.nextHunkHelp)
+                }
+                .padding(.trailing, 10)
+            }
+            Divider().opacity(0.28)
+
+            NativeDiffView(
+                patch: diff.unifiedPatch,
+                selectedFile: selectedDiffFile,
+                hunkNonce: store.diffHunkNonce,
+                hunkDelta: store.diffHunkDelta
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .textBackgroundColor).opacity(0.42))
 
             if diff.truncated {
                 Text(store.l10n.isZh ? "改动过大，已截断至 256 KiB" : "Diff truncated at 256 KiB")
@@ -642,7 +978,7 @@ package struct InboxView: View {
             Spacer()
 
             if !store.projection.items.isEmpty {
-                Text(store.l10n.isZh ? "Space 审阅 · ↩ 跳转 · ⌘D 验收" : "Space Review · ↩ Jump · ⌘D Done")
+                Text(store.l10n.isZh ? "/ 筛选 · Space 审阅 · ↩ 跳转 · ⌘D 验收 · ⌘Z 撤销" : "/ Filter · Space Review · ↩ Jump · ⌘D Done · ⌘Z Undo")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
             }

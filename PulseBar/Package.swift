@@ -1,6 +1,5 @@
-// swift-tools-version: 6.0
-// Pulse 47.0.0 — Clean-slate Agent Inbox architecture.
-// Targets macOS 15+ (Sequoia) with progressive macOS 26 (Tahoe) Liquid Glass support.
+// swift-tools-version: 6.2
+// Pulse 48.0.0 — Native macOS 26 (Tahoe) + Apple Silicon Agent Inbox.
 // Swift 6 strict concurrency everywhere; CI enforces -warnings-as-errors.
 import PackageDescription
 
@@ -8,7 +7,7 @@ let strict: [SwiftSetting] = []
 
 let package = Package(
     name: "PulseBar",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v26)],
     products: [
         .executable(name: "PulseBar", targets: ["PulseBar"]),
         .executable(name: "pulse-hook", targets: ["PulseHook"]),

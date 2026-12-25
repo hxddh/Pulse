@@ -284,11 +284,23 @@ package enum GitDiffEngine {
         )
     }
 
-    /// Measures exact turn changes (commits + working tree edits) with zero live-tree drift.
+    package struct PeerWorktreeSession: Equatable, Sendable {
+        package var agent: String
+        package var cwd: String
+
+        package init(agent: String, cwd: String) {
+            self.agent = agent
+            self.cwd = cwd
+        }
+    }
+
+    /// Measures exact turn changes (commits + working tree edits) with zero live-tree drift,
+    /// and optionally detects file-level collisions with active peer sessions in linked Git worktrees.
     package static func measureTurn(
         cwd: String,
         baseline: GitBaseline?,
         sharedWith: [String] = [],
+        peerSessions: [PeerWorktreeSession] = [],
         nowMs: Int64
     ) async -> TurnDiff? {
         guard !cwd.isEmpty, let git = resolveGitBinary() else { return nil }
@@ -437,6 +449,17 @@ package enum GitDiffEngine {
             sharedWith: sharedWith
         )
 
+        // 5. Cross-worktree collision radar: check if peer sessions in linked worktrees touched the same files.
+        var collisions: [WorktreeCollision] = []
+        if !sortedFiles.isEmpty && !peerSessions.isEmpty {
+            collisions = await detectWorktreeCollisions(
+                git: git,
+                repoRoot: root,
+                changedPaths: Set(sortedFiles.map(\.path)),
+                peerSessions: peerSessions
+            )
+        }
+
         return TurnDiff(
             repoRoot: root,
             branch: end.branch,
@@ -444,8 +467,74 @@ package enum GitDiffEngine {
             files: sortedFiles,
             unifiedPatch: patchChunks.joined(separator: "\n"),
             truncated: truncated,
-            capturedAtMs: nowMs
+            capturedAtMs: nowMs,
+            worktreeCollisions: collisions
         )
+    }
+
+    /// Detects file-level overlaps with peer sessions working inside linked Git worktrees of the same repo.
+    private static func detectWorktreeCollisions(
+        git: URL,
+        repoRoot: String,
+        changedPaths: Set<String>,
+        peerSessions: [PeerWorktreeSession]
+    ) async -> [WorktreeCollision] {
+        let wtOut = await runSafeGit(git, in: repoRoot, args: ["worktree", "list", "--porcelain"])
+        guard wtOut.status == 0 else { return [] }
+
+        var worktrees: [(path: String, branch: String?)] = []
+        var curPath: String?
+        var curBranch: String?
+        for rawLine in wtOut.stdoutString.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine)
+            if line.isEmpty {
+                if let p = curPath {
+                    worktrees.append((SessionKey.normalizePath(p), curBranch))
+                }
+                curPath = nil
+                curBranch = nil
+            } else if line.hasPrefix("worktree ") {
+                curPath = String(line.dropFirst("worktree ".count))
+            } else if line.hasPrefix("branch refs/heads/") {
+                curBranch = String(line.dropFirst("branch refs/heads/".count))
+            }
+        }
+        if let p = curPath {
+            worktrees.append((SessionKey.normalizePath(p), curBranch))
+        }
+
+        // Only inspect linked worktrees distinct from repoRoot that actually host a peer session.
+        let canonical: (String) -> String = { raw in
+            URL(fileURLWithPath: raw).resolvingSymlinksInPath().standardizedFileURL.path
+        }
+        let normalizedRoot = canonical(repoRoot)
+        var collisions: [WorktreeCollision] = []
+        var inspected = 0
+
+        for wt in worktrees {
+            let wtCanonical = canonical(wt.path)
+            guard wtCanonical != normalizedRoot else { continue }
+            let matchingPeers = peerSessions.filter { peer in
+                let pcwd = canonical(peer.cwd)
+                return pcwd == wtCanonical || pcwd.hasPrefix(wtCanonical + "/")
+            }
+            guard !matchingPeers.isEmpty else { continue }
+            inspected += 1
+            if inspected > 8 { break }
+
+            let peerDirty = await readDirtyFingerprints(git: git, repoRoot: wtCanonical)
+            let overlap = changedPaths.intersection(peerDirty.keys).sorted()
+            guard !overlap.isEmpty else { continue }
+
+            let agents = Array(Set(matchingPeers.map(\.agent))).sorted().joined(separator: ", ")
+            collisions.append(WorktreeCollision(
+                agent: agents,
+                branch: wt.branch,
+                worktreePath: wtCanonical,
+                files: overlap
+            ))
+        }
+        return collisions
     }
 
     // MARK: - Sandbox-Hardened Git Invocation

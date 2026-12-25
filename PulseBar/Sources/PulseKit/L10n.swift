@@ -203,4 +203,36 @@ package struct L10n: Sendable {
     package var tier1Title: String { isZh ? "主力适配（Tier 1）" : "First-Class (Tier 1)" }
     package var tier2Title: String { isZh ? "声明式扩展（Tier 2）" : "Declarative Profiles (Tier 2)" }
     package var noWaitsSupported: String { isZh ? "不报告等待" : "Doesn't report waits" }
+
+    // v48 Review Craft, Undo, Filter, Live Trail, Worktree Radar & CLI
+    package var undoAction: String { isZh ? "撤销" : "Undo" }
+    package var undoneToast: String { isZh ? "已撤销" : "Undone" }
+    package var markedSeenToast: String { isZh ? "已验收" : "Marked seen" }
+    package var dismissedToast: String { isZh ? "已忽略等待" : "Dismissed wait" }
+    package var restoreToInbox: String { isZh ? "放回待验收" : "Restore" }
+    package func reviewedFoldLabel(_ count: Int) -> String {
+        isZh ? "今日已验收 (\(count))" : "Reviewed Today (\(count))"
+    }
+    package var filterPlaceholder: String { isZh ? "筛选项目、分支或标题… (Esc 清除)" : "Filter project, branch, or title… (Esc)" }
+    package var openInEditor: String { isZh ? "在编辑器打开" : "Open in Editor" }
+    package var noRunningEditorToast: String { isZh ? "未检测到运行中的编辑器" : "No running editor detected" }
+    package var prevHunkHelp: String { isZh ? "上一处改动 ([)" : "Previous hunk ([)" }
+    package var nextHunkHelp: String { isZh ? "下一处改动 (])" : "Next hunk (])" }
+    package var recentStepsTitle: String { isZh ? "本轮执行轨迹" : "Recent Steps" }
+    package func worktreeCollisionNotice(_ collision: WorktreeCollision) -> String {
+        let branchText = collision.branch.map { " (\($0))" } ?? ""
+        let previewFiles = collision.files.prefix(3).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
+        let more = collision.files.count > 3 ? (isZh ? " 等 \(collision.files.count) 个文件" : " +\(collision.files.count - 3) more") : ""
+        return isZh
+            ? "跨 Worktree 撞车：\(collision.agent)\(branchText) 也修改了 \(previewFiles)\(more)"
+            : "Worktree overlap: \(collision.agent)\(branchText) also modified \(previewFiles)\(more)"
+    }
+    package var cliSectionTitle: String { isZh ? "命令行伙伴 (pulse)" : "Command Line (pulse)" }
+    package var cliInstallButton: String { isZh ? "安装 ~/.local/bin/pulse" : "Install ~/.local/bin/pulse" }
+    package var cliRemoveButton: String { isZh ? "移除软链" : "Remove Symlink" }
+    package var cliHint: String {
+        isZh
+            ? "支持 `pulse status [--json | --tmux]`、`pulse doctor` 与 `pulse diff`，便于集成到 tmux / SketchyBar / Raycast。"
+            : "Provides `pulse status [--json | --tmux]`, `pulse doctor`, and `pulse diff` for tmux, SketchyBar, and Raycast."
+    }
 }

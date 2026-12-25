@@ -156,6 +156,79 @@ package final class HookInstaller: @unchecked Sendable {
         }
     }
 
+    package enum CLISymlinkState: Equatable, Sendable {
+        case installed
+        case notInstalled
+        case conflict(String)
+    }
+
+    package var cliSymlinkURL: URL {
+        homeDirectory.appendingPathComponent(".local/bin/pulse", isDirectory: false)
+    }
+
+    package func inspectCLISymlink() -> CLISymlinkState {
+        queue.sync {
+            let linkPath = cliSymlinkURL.path
+            var st = stat()
+            guard Darwin.lstat(linkPath, &st) == 0 else { return .notInstalled }
+            if (st.st_mode & S_IFMT) == S_IFLNK,
+               let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: linkPath)
+            {
+                if dest == launcherURL.path {
+                    return .installed
+                }
+                return .conflict("points to \(dest)")
+            }
+            return .conflict("non-symlink file exists at \(linkPath)")
+        }
+    }
+
+    package func installCLISymlink() -> Result<Void, Error> {
+        queue.sync {
+            do {
+                try ensureLauncherUnlocked()
+                let binDir = cliSymlinkURL.deletingLastPathComponent()
+                try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+                let linkPath = cliSymlinkURL.path
+                var st = stat()
+                if Darwin.lstat(linkPath, &st) == 0 {
+                    if (st.st_mode & S_IFMT) == S_IFLNK {
+                        try FileManager.default.removeItem(atPath: linkPath)
+                    } else {
+                        throw NSError(
+                            domain: "PulseCLI",
+                            code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: "Existing non-symlink file at \(linkPath)"]
+                        )
+                    }
+                }
+                try FileManager.default.createSymbolicLink(atPath: linkPath, withDestinationPath: launcherURL.path)
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }
+    }
+
+    package func removeCLISymlink() -> Result<Void, Error> {
+        queue.sync {
+            do {
+                let linkPath = cliSymlinkURL.path
+                var st = stat()
+                if Darwin.lstat(linkPath, &st) == 0,
+                   (st.st_mode & S_IFMT) == S_IFLNK,
+                   let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: linkPath),
+                   dest == launcherURL.path
+                {
+                    try FileManager.default.removeItem(atPath: linkPath)
+                }
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }
+    }
+
     /// Renders a JS module with the concrete launcher path baked in.
     package static func renderJSModule(templateName: String, launcherPath: String) -> String {
         let raw = HookModules.template(named: templateName)

@@ -166,4 +166,62 @@ struct SessionReducerTests {
         #expect(preserved.contains("First summary sentence"))
         #expect(preserved.contains("should I relax the timeout?"))
     }
+
+    @Test("WorkingState records a bounded 6-step execution trail and upgrades in-flight steps")
+    func liveSixStepExecutionTrail() {
+        var book = SessionBook()
+        let t0: Int64 = 1_700_000_000_000
+
+        book.apply(PulseEvent(tsMs: t0, agent: .claude, kind: .working, eventName: "UserPromptSubmit", sessionID: "trail-1", cwd: "/tmp/p", message: "Refactor"))
+        // Start + complete step 1 (in-flight .status upgraded by .tool)
+        book.apply(PulseEvent(tsMs: t0 + 100, agent: .claude, kind: .status, eventName: "PreToolUse", sessionID: "trail-1", cwd: "/tmp/p", tool: "Edit", message: "AppStore.swift"))
+        book.apply(PulseEvent(tsMs: t0 + 200, agent: .claude, kind: .tool, eventName: "PostToolUse", sessionID: "trail-1", cwd: "/tmp/p", tool: "Edit", isError: false, message: "AppStore.swift"))
+
+        // Add 6 more distinct tool steps -> ring buffer caps at 6!
+        for i in 1...6 {
+            book.apply(PulseEvent(tsMs: t0 + Int64(i * 1000), agent: .claude, kind: .tool, eventName: "PostToolUse", sessionID: "trail-1", cwd: "/tmp/p", tool: "Bash", isError: i == 3, message: "step-\(i)"))
+        }
+
+        let proj = book.project(nowMs: t0 + 9_000)
+        guard case .working(let w) = proj.items.first?.record.status else {
+            Issue.record("expected working state")
+            return
+        }
+        #expect(w.recentSteps.count == 6)
+        #expect(w.recentSteps.first?.target == "step-1")
+        #expect(w.recentSteps.last?.target == "step-6")
+        #expect(w.recentSteps[2].isError == true)
+    }
+
+    @Test("ReviewedTurn history captures marked-seen turns and supports undo & restore")
+    func reviewedHistoryAndUndoRestore() {
+        var book = SessionBook()
+        let t0: Int64 = 1_700_000_000_000
+        let key = SessionKey(agent: .claude, sessionID: "rev-1", cwd: "/tmp/p")
+
+        book.apply(PulseEvent(tsMs: t0, agent: .claude, kind: .working, eventName: "UserPromptSubmit", sessionID: "rev-1", cwd: "/tmp/p", pid: 42, message: "Add Liquid Glass"))
+        book.apply(PulseEvent(tsMs: t0 + 5_000, agent: .claude, kind: .turn, eventName: "Stop", sessionID: "rev-1", cwd: "/tmp/p", pid: 42, message: "Adopted NSGlassEffectView."))
+
+        let preSnapshot = book.sessions[key]!
+        book.apply(PulseEvent(tsMs: t0 + 6_000, agent: .claude, kind: .seen, eventName: "pulse.seen", sessionID: "rev-1", cwd: "/tmp/p"))
+
+        let afterSeen = book.project(nowMs: t0 + 7_000)
+        #expect(afterSeen.readyCount == 0)
+        #expect(afterSeen.reviewedHistory.count == 1)
+        #expect(afterSeen.reviewedHistory[0].title == "Add Liquid Glass")
+
+        // Cmd+Z undo restores pre-action snapshot and clears reviewed entry.
+        book.restoreSessions([preSnapshot], removingReviewedKeys: [key])
+        let afterUndo = book.project(nowMs: t0 + 8_000)
+        #expect(afterUndo.readyCount == 1)
+        #expect(afterUndo.reviewedHistory.isEmpty)
+
+        // Mark seen again, then restore directly from reviewedHistory.
+        book.apply(PulseEvent(tsMs: t0 + 9_000, agent: .claude, kind: .seen, eventName: "pulse.seen", sessionID: "rev-1", cwd: "/tmp/p"))
+        let revTurn = book.reviewedHistory[0]
+        book.restoreReviewedTurn(revTurn)
+        let afterRestore = book.project(nowMs: t0 + 10_000)
+        #expect(afterRestore.readyCount == 1)
+        #expect(afterRestore.reviewedHistory.isEmpty)
+    }
 }

@@ -145,6 +145,7 @@ package struct InboxProjection: Equatable, Sendable {
     package var failedCount: Int
     package var workingCount: Int
     package var quietCount: Int
+    package var reviewedHistory: [ReviewedTurn]
 
     package static let empty = InboxProjection(
         items: [],
@@ -153,7 +154,8 @@ package struct InboxProjection: Equatable, Sendable {
         readyCount: 0,
         failedCount: 0,
         workingCount: 0,
-        quietCount: 0
+        quietCount: 0,
+        reviewedHistory: []
     )
 
     package var activeItems: [InboxItem] {
@@ -173,15 +175,19 @@ package struct SessionBook: Equatable, Sendable {
     package static let multiSessionIdleMs: Int64 = 15 * 60 * 1000
     package static let pidlessWorkingTimeoutMs: Int64 = 30 * 60 * 1000
     package static let workingSilentIdleMs: Int64 = 2 * 60 * 60 * 1000
+    package static let maxReviewedHistory = 30
 
     package private(set) var sessions: [SessionKey: SessionRecord] = [:]
     /// Maps child session keys (e.g. Droid Task subagents) to their root caller session key.
     package private(set) var subagentCallers: [SessionKey: SessionKey] = [:]
+    /// Recently reviewed turns kept for 24h for quick inspection and undo (`⌘Z`).
+    package private(set) var reviewedHistory: [ReviewedTurn] = []
 
-    package init(sessions: [SessionRecord] = []) {
+    package init(sessions: [SessionRecord] = [], reviewedHistory: [ReviewedTurn] = []) {
         for s in sessions {
             self.sessions[s.key] = s
         }
+        self.reviewedHistory = reviewedHistory
     }
 
     package mutating func load(_ records: [SessionRecord]) {
@@ -193,6 +199,41 @@ package struct SessionBook: Equatable, Sendable {
 
     package var allSessions: [SessionRecord] {
         Array(sessions.values)
+    }
+
+    /// Restores pre-action session snapshots (for `⌘Z` undo or re-opening a reviewed turn).
+    package mutating func restoreSessions(_ snapshots: [SessionRecord], removingReviewedKeys keys: Set<SessionKey> = []) {
+        for snap in snapshots {
+            sessions[snap.key] = snap
+        }
+        if !keys.isEmpty {
+            reviewedHistory.removeAll { keys.contains($0.key) }
+        }
+    }
+
+    /// Restores a reviewed turn back into `.ready` status so the user can review it again.
+    package mutating func restoreReviewedTurn(_ turn: ReviewedTurn) {
+        reviewedHistory.removeAll { $0.id == turn.id }
+        if var existing = sessions[turn.key] {
+            existing.status = .ready(turn.outcome)
+            existing.lastWords = turn.outcome.summary
+            sessions[turn.key] = existing
+        } else {
+            let restored = SessionRecord(
+                key: turn.key,
+                agent: turn.agent,
+                sessionID: turn.key.scope == .session ? turn.key.identifier : "",
+                cwd: turn.cwd,
+                branch: turn.branch,
+                status: .ready(turn.outcome),
+                explicitName: turn.title,
+                lastWords: turn.outcome.summary,
+                lastEventMs: turn.outcome.endedAtMs,
+                latestVerification: turn.outcome.verification,
+                closed: true
+            )
+            sessions[turn.key] = restored
+        }
     }
 
     // MARK: - Event Application
@@ -362,18 +403,25 @@ package struct SessionBook: Equatable, Sendable {
             }
 
             if !isSubagent {
+                let target = ContentSanitizer.flatten(event.message, maxChars: 120)
                 if case .working(var w) = session.status {
                     w.currentTool = toolName
-                    w.currentTarget = ContentSanitizer.flatten(event.message, maxChars: 120)
+                    w.currentTarget = target
                     w.plan = currentPlan(for: session, meta: event.meta) ?? w.plan
+                    if let toolName, !toolName.isEmpty {
+                        w.recordStep(tool: toolName, target: target, isError: event.isError, completed: true, tsMs: event.tsMs)
+                    }
                     session.status = .working(w)
                 } else if !session.status.isWaiting {
                     // Cursor sends no prompt event; a tool after idle/ready begins a turn.
                     startNewTurn(on: &session, at: event.tsMs)
                     if case .working(var w) = session.status {
                         w.currentTool = toolName
-                        w.currentTarget = ContentSanitizer.flatten(event.message, maxChars: 120)
+                        w.currentTarget = target
                         w.plan = currentPlan(for: session, meta: event.meta)
+                        if let toolName, !toolName.isEmpty {
+                            w.recordStep(tool: toolName, target: target, isError: event.isError, completed: true, tsMs: event.tsMs)
+                        }
                         session.status = .working(w)
                     }
                 }
@@ -388,8 +436,10 @@ package struct SessionBook: Equatable, Sendable {
             }
             if case .working(var w) = session.status {
                 if let tool = event.tool, !tool.isEmpty {
+                    let target = ContentSanitizer.flatten(event.message, maxChars: 120)
                     w.currentTool = tool
-                    w.currentTarget = ContentSanitizer.flatten(event.message, maxChars: 120)
+                    w.currentTarget = target
+                    w.recordStep(tool: tool, target: target, isError: false, completed: false, tsMs: event.tsMs)
                 }
                 if let plan = currentPlan(for: session, meta: event.meta) {
                     w.plan = plan
@@ -399,8 +449,10 @@ package struct SessionBook: Equatable, Sendable {
                 // Tool-start status starts a turn if not already working.
                 startNewTurn(on: &session, at: event.tsMs)
                 if case .working(var w) = session.status {
+                    let target = ContentSanitizer.flatten(event.message, maxChars: 120)
                     w.currentTool = tool
-                    w.currentTarget = ContentSanitizer.flatten(event.message, maxChars: 120)
+                    w.currentTarget = target
+                    w.recordStep(tool: tool, target: target, isError: false, completed: false, tsMs: event.tsMs)
                     session.status = .working(w)
                 }
             }
@@ -423,12 +475,12 @@ package struct SessionBook: Equatable, Sendable {
             if session.status.isWaiting {
                 resolveWait(on: &session, speaker: nil, at: event.tsMs, viaDismiss: true)
             } else if session.status.isReady {
-                if markReadySeen(on: &session) { return }
+                if markReadySeen(on: &session, at: event.tsMs) { return }
             }
 
         case .seen:
             if session.status.isReady {
-                if markReadySeen(on: &session) { return }
+                if markReadySeen(on: &session, at: event.tsMs) { return }
             }
 
         case .turn, .failed:
@@ -524,11 +576,12 @@ package struct SessionBook: Equatable, Sendable {
         sessions[key] = session
     }
 
-    /// Backfills missing title or turn words from optional read-only local transcript enrichment.
+    /// Backfills missing title, turn words, silent errors, or missed completions from read-only local transcript inspection.
     package mutating func applyEnrichment(
         title: String?,
         lastWords: String?,
         failedError: String?,
+        completedSummary: String? = nil,
         forKey key: SessionKey,
         nowMs: Int64
     ) {
@@ -542,6 +595,16 @@ package struct SessionBook: Equatable, Sendable {
                 failed: true,
                 endedAtMs: nowMs,
                 summary: TurnText.preserveHeadAndTail(failedError),
+                hasBackgroundWork: false
+            )
+        } else if let completedSummary, !completedSummary.isEmpty, session.status.isWorking {
+            let preserved = TurnText.preserveHeadAndTail(completedSummary)
+            session.lastWords = preserved
+            finishTurn(
+                on: &session,
+                failed: false,
+                endedAtMs: nowMs,
+                summary: preserved,
                 hasBackgroundWork: false
             )
         } else if let lastWords, !lastWords.isEmpty {
@@ -623,8 +686,9 @@ package struct SessionBook: Equatable, Sendable {
         for key in toRemove {
             sessions.removeValue(forKey: key)
         }
-        // Clean orphaned caller links.
+        // Clean orphaned caller links & prune 24h reviewed history.
         subagentCallers = subagentCallers.filter { sessions[$0.value] != nil }
+        reviewedHistory.removeAll { nowMs - $0.reviewedAtMs >= Self.resultRetentionMs }
     }
 
     // MARK: - Projection
@@ -743,7 +807,8 @@ package struct SessionBook: Equatable, Sendable {
             readyCount: readyCount,
             failedCount: failedCount,
             workingCount: workingCount,
-            quietCount: quietCount
+            quietCount: quietCount,
+            reviewedHistory: reviewedHistory
         )
     }
 
@@ -805,10 +870,27 @@ package struct SessionBook: Equatable, Sendable {
         session.status = .ready(outcome)
     }
 
-    private mutating func markReadySeen(on session: inout SessionRecord) -> Bool {
+    private mutating func markReadySeen(on session: inout SessionRecord, at tsMs: Int64) -> Bool {
+        if case .ready(let outcome) = session.status {
+            let entry = ReviewedTurn(
+                key: session.key,
+                agent: session.agent,
+                title: session.displayTitle,
+                projectName: session.projectName,
+                cwd: session.cwd,
+                branch: session.branch,
+                outcome: outcome,
+                reviewedAtMs: tsMs
+            )
+            reviewedHistory.removeAll { $0.key == session.key && $0.outcome.endedAtMs == outcome.endedAtMs }
+            reviewedHistory.insert(entry, at: 0)
+            if reviewedHistory.count > Self.maxReviewedHistory {
+                reviewedHistory.removeLast(reviewedHistory.count - Self.maxReviewedHistory)
+            }
+        }
         session.status = .idle(.atPrompt)
         if session.closed {
-            // Closed results leave once looked at.
+            // Closed results leave active list once looked at (preserved in reviewedHistory for 24h).
             sessions.removeValue(forKey: session.key)
             return true
         }
