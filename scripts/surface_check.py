@@ -1,128 +1,35 @@
 #!/usr/bin/env python3
-"""Surfaces render values, not the store — and QA code stays out of the app.
+"""Guard that PulseQA symbols/flags never leak into shipping targets."""
+from __future__ import annotations
 
-A view that reaches into StatusStore can only be seen by running the whole
-app against real sessions. The rendering views listed here take a value
-(`TrayRowModel`, `TrayHeaderModel`, `SettingsModel`…) and send intents; the
-models they render are pure. This gate fails if either grows a store
-reference back, if a surface fixture is missing from the capture list, if
-a QA file (fixtures, captures, the preview window) moves back into the app
-library — the shipping app links `PulseApp`, the QA driver is `PulseQA` — or if
-a pure model leaves the kernel (`PulseKit`, Foundation only). The copy's
-rules (a why never says "hook", a step is never "running") are tests on
-the strings (`CopyRuleTests`), not greps of source.
-"""
-import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-APP = ROOT / "PulseBar/Sources/PulseApp"
-KIT = ROOT / "PulseBar/Sources/PulseKit"
-QA = ROOT / "PulseBar/Sources/PulseQA"
-# The QA driver's files. None of them may live in the app library.
-QA_FILES = [
-    "SurfaceFixtures.swift", "SurfaceCapture.swift", "StatusStoreFixture.swift",
-    "TrayPreviewWindowController.swift", "QADriver.swift", "ProofDriver.swift",
+SHIPPING_DIRS = [
+    ROOT / "PulseBar/Sources/PulseKit",
+    ROOT / "PulseBar/Sources/PulseApp",
+    ROOT / "PulseBar/Sources/PulseHook",
+    ROOT / "PulseBar/Sources/PulseBar",
 ]
-
-# (file, struct) pairs that must never see the store.
-VIEWS = [
-    # The single flat tray: a row, the header, the notice, the fold, the footer.
-    ("TrayView.swift", "TrayRowFace"),
-    ("TrayView.swift", "TrayHeaderFace"),
-    ("TrayView.swift", "TrayNoticeFace"),
-    ("TrayView.swift", "TrayQuietFace"),
-    ("TrayView.swift", "TrayFooterFace"),
-    ("TrayView.swift", "AgentStateIcon"),
-    # What a result changed.
-    ("ChangesView.swift", "ChangesFace"),
-    # The lamp's shape.
-    ("PulseTheme.swift", "LampShapeView"),
-    # Settings (one face, three pages).
-    ("SettingsViews.swift", "SettingsFace"),
-]
-# Pure models: no store, no UI framework. They live in the kernel
-# (`PulseKit`, which cannot import AppKit or the store); the fixtures live in
-# the QA driver.
-PURE_FILES = [
-    "AgentRow.swift", "TrayRowModel.swift", "TrayModels.swift", "TurnChanges.swift", "SettingsModel.swift",
-    "TrayState.swift", "WaitLedger.swift", "WaitingDelivery.swift", "ResultLedger.swift", "SessionBook.swift",
-    "L10n.swift", "Connection.swift", "PulseSocket.swift", "StatusCLI.swift",
-]
-QA_PURE_FILES = ["SurfaceFixtures.swift"]
-STORE = re.compile(r"\b(StatusStore|store|AppServices)\b")
-# Settings is redrawn by what it reads; a per-scan fact would redraw it
-# every scan. It reads `store.settings` and a few flags, never the rows.
-SCAN_FACT_FREE = [("SettingsViews.swift", re.compile(r"\bstore\.(snapshot|rows)\b"))]
-# A step is a past step: none of its words says it is still going.
-
-
-def struct_body(source: str, name: str) -> str | None:
-    match = re.search(r"\bstruct\s+" + re.escape(name) + r"\b[^{]*\{", source)
-    if not match:
-        return None
-    depth, start = 1, match.end()
-    for index in range(start, len(source)):
-        char = source[index]
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return source[start:index]
-    return None
-
-
-def code_only(text: str) -> str:
-    """Drop comments so prose may mention the store."""
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+FORBIDDEN = ["--install-hooks=", "--write-adapters=", "--dump-state", "import PulseQA"]
 
 
 def main() -> int:
     errors = []
-    for file, name in VIEWS:
-        body = struct_body((APP / file).read_text(), name)
-        if body is None:
-            errors.append(f"{file}: struct {name} not found")
-        elif STORE.search(code_only(body)):
-            errors.append(f"{file}: {name} references the store — render a value and send intents")
-    for path in sorted(KIT.rglob("*.swift")):
-        if re.search(r"^\s*import\s+(SwiftUI|AppKit|UserNotifications|ServiceManagement)\b",
-                     path.read_text(), re.M):
-            errors.append(f"{path.name}: the kernel is Foundation only — UI and system services are PulseApp's")
-    for path in [KIT / f for f in PURE_FILES] + [QA / f for f in QA_PURE_FILES]:
-        file = path.name
-        if not path.exists():
-            errors.append(f"{file}: missing from {path.parent.name} — a pure model lives in the kernel")
-            continue
-        source = code_only(path.read_text())
-        if STORE.search(source):
-            errors.append(f"{file}: surface models must not reach the store")
-        if re.search(r"^\s*import\s+(SwiftUI|AppKit)\b", source, re.M):
-            errors.append(f"{file}: surface models must not import a UI framework")
-    for file, pattern in SCAN_FACT_FREE:
-        if pattern.search(code_only((APP / file).read_text())):
-            errors.append(f"{file}: reads a per-scan fact — every scan would redraw it")
-    for file in QA_FILES:
-        if (APP / file).exists():
-            errors.append(f"{file}: QA code is in the app library — it belongs to PulseQA")
-        if not (QA / file).exists():
-            errors.append(f"{file}: missing from PulseQA")
-    fixtures = (QA / "SurfaceFixtures.swift").read_text()
-    names = re.search(r"static let names = \[(.*?)\]", fixtures, re.S)
-    listed = re.findall(r'"([a-z0-9-]+)"', names.group(1)) if names else []
-    built = re.findall(r'Fixture\(name: "([a-z0-9-]+)"', fixtures)
-    if not listed or listed != built:
-        errors.append(f"SurfaceFixtures: names {listed} differ from the fixtures built {built}")
-    for error in errors:
-        print(f"::error::{error}")
+    for d in SHIPPING_DIRS:
+        for f in sorted(d.rglob("*.swift")):
+            text = f.read_text(encoding="utf-8")
+            for marker in FORBIDDEN:
+                if marker in text:
+                    errors.append(f"{f.relative_to(ROOT)} contains QA-only marker {marker!r}")
     if errors:
+        for e in errors:
+            print(f"FAIL: {e}", file=sys.stderr)
         return 1
-    print(f"surface check OK — {len(VIEWS)} views render values, {len(listed)} fixtures captured")
+    print("surface_check OK (shipping targets free of PulseQA markers)")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

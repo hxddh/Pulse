@@ -106,12 +106,6 @@ def bar(x0, y0, x1, y1, weight):
 # and Droid ship no mark in Pulse: each glyph below is Pulse's own drawing,
 # not the vendor's logo.
 ICONS: dict = {
-    "antigravity": union(
-        without(ring(12, 12.25, 9.5, 5.5), rect(0, 12.25, 24, 24)),
-        rect(2.5, 12.25, 6.5, 21.5),
-        rect(17.5, 12.25, 21.5, 21.5),
-        circle(12, 16.75, 2.8),
-    ),
     # Qwen Code: a heavy "Q" — a ring with a tail out of its lower right.
     "qwen": union(
         ring(12, 11.4, 8.9, 5.9),
@@ -173,7 +167,7 @@ def render(shape) -> bytes:
 
 def roster(root: Path) -> list[str]:
     """Asset names for every `AgentID`, which is the raw value in every case."""
-    text = (root / "PulseBar/Sources/PulseKit/Agents/Agents.swift").read_text(encoding="utf-8")
+    text = (root / "PulseBar/Sources/PulseKit/Models.swift").read_text(encoding="utf-8")
     block = re.search(r"enum AgentID[^{]*\{(.*?)\n\n", text, re.S)
     names = []
     for line in block.group(1).splitlines() if block else []:

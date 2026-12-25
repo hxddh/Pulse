@@ -1,0 +1,258 @@
+import Foundation
+
+// MARK: - Credential Sanitizer
+
+package enum ContentSanitizer {
+    private static let patterns: [NSRegularExpression] = {
+        let raw = [
+            // API tokens & provider keys
+            #"\b(sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_\-]{16,})\b"#,
+            #"\b(gh[pousr]_[A-Za-z0-9_]{20,})\b"#,
+            #"\b(github_pat_[A-Za-z0-9_]{20,})\b"#,
+            #"\b(glpat-[A-Za-z0-9_\-]{16,})\b"#,
+            #"\b(hf_[A-Za-z0-9]{20,})\b"#,
+            #"\b(ya29\.[A-Za-z0-9_\-\.]{20,})\b"#,
+            #"\b(AKIA[0-9A-Z]{16})\b"#,
+            #"\b(xox[baprs]-[A-Za-z0-9\-]{10,})\b"#,
+            // Authorization headers
+            #"(?i)(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s"'`]+)"#,
+            #"(?i)\b(Bearer\s+)([A-Za-z0-9_\-\.=+/]{16,})"#,
+            // CLI basic auth & database env vars
+            #"(-u\s+|--user[=\s]+)([^\s"'`]+:[^\s"'`]+)"#,
+            #"(?i)\b((?:PGPASSWORD|MYSQL_PWD|API_KEY|API_TOKEN|ACCESS_TOKEN|SECRET_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN)\s*=\s*)([^\s"'`;]+)"#,
+            // URL embedded credentials
+            #"(https?://)([^/\s:@]+:[^/\s@]+)(@)"#,
+        ]
+        return raw.compactMap { try? NSRegularExpression(pattern: $0) }
+    }()
+
+    /// Redact secrets and tokens before persisting or displaying text.
+    package static func redact(_ input: String) -> String {
+        guard !input.isEmpty else { return input }
+        var result = input
+        for regex in patterns {
+            let range = NSRange(result.startIndex..<result.endIndex, in: result)
+            let groupCount = regex.numberOfCaptureGroups
+            if groupCount == 1 {
+                result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "[REDACTED]")
+            } else if groupCount == 2 {
+                result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "$1[REDACTED]")
+            } else if groupCount == 3 {
+                result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "$1[REDACTED]$3")
+            }
+        }
+        return result
+    }
+
+    package static func flatten(_ input: String, maxChars: Int = 200) -> String {
+        let single = input
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\t", with: " ")
+            .replacingOccurrences(of: "\u{2028}", with: " ")
+            .replacingOccurrences(of: "\u{0085}", with: " ")
+            .split(whereSeparator: { $0 == " " })
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard single.count > maxChars else { return single }
+        return String(single.prefix(max(1, maxChars - 1))) + "…"
+    }
+}
+
+// MARK: - Turn Text (Never Cut From Tail)
+
+package enum TurnText {
+    package static let maxStoredBytes = 4096
+
+    /// Preserves both the beginning (what was done) and the end (remaining work / questions),
+    /// trimming only the middle when a response exceeds `maxBytes`.
+    package static func preserveHeadAndTail(_ raw: String, maxBytes: Int = maxStoredBytes) -> String {
+        let normalized = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard normalized.utf8.count > maxBytes else { return normalized }
+        let separator = "\n…\n"
+        let budget = max(32, maxBytes - separator.utf8.count)
+        let headBudget = Int(Double(budget) * 0.58)
+        let tailBudget = budget - headBudget
+
+        let head = prefixUTF8(normalized, maxBytes: headBudget)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let tail = suffixUTF8(normalized, maxBytes: tailBudget)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return head + separator + tail
+    }
+
+    /// Extract a clean one-line summary (first meaningful line, skipping markdown headings/fences).
+    package static func firstMeaningfulLine(_ text: String, maxChars: Int = 120) -> String {
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            var line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("```") || line.hasPrefix("---") || line.hasPrefix("===") {
+                continue
+            }
+            while line.hasPrefix("#") || line.hasPrefix(">") || line.hasPrefix("-") || line.hasPrefix("*") {
+                line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
+            }
+            line = stripInlineMarkdown(line)
+            if !line.isEmpty {
+                return ContentSanitizer.flatten(line, maxChars: maxChars)
+            }
+        }
+        return ContentSanitizer.flatten(text, maxChars: maxChars)
+    }
+
+    /// Last meaningful line — ideal for notifications so trailing questions aren't lost.
+    package static func lastMeaningfulLine(_ text: String, maxChars: Int = 120) -> String {
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true).reversed() {
+            var line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("```") || line.hasPrefix("---") || line.hasPrefix("===") {
+                continue
+            }
+            while line.hasPrefix("#") || line.hasPrefix(">") || line.hasPrefix("-") || line.hasPrefix("*") {
+                line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
+            }
+            line = stripInlineMarkdown(line)
+            if !line.isEmpty {
+                return ContentSanitizer.flatten(line, maxChars: maxChars)
+            }
+        }
+        return ""
+    }
+
+    private static func stripInlineMarkdown(_ s: String) -> String {
+        s.replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
+    }
+
+    private static func prefixUTF8(_ text: String, maxBytes: Int) -> String {
+        var count = 0
+        var end = text.startIndex
+        for idx in text.indices {
+            let charBytes = text[idx].utf8.count
+            if count + charBytes > maxBytes { break }
+            count += charBytes
+            end = text.index(after: idx)
+        }
+        return String(text[..<end])
+    }
+
+    private static func suffixUTF8(_ text: String, maxBytes: Int) -> String {
+        var count = 0
+        var start = text.endIndex
+        var idx = text.endIndex
+        while idx > text.startIndex {
+            let prev = text.index(before: idx)
+            let charBytes = text[prev].utf8.count
+            if count + charBytes > maxBytes { break }
+            count += charBytes
+            start = prev
+            idx = prev
+        }
+        return String(text[start...])
+    }
+}
+
+// MARK: - Title Heuristics
+
+package enum TitleHeuristics {
+    private static let placeholders: Set<String> = [
+        "continue", "go", "go on", "proceed", "yes", "ok", "okay", "y", "sure",
+        "继续", "好的", "好", "开始", "可以", "嗯", "行", "收到", "确认",
+        "new chat", "untitled", "new session", "session",
+    ]
+
+    package static func isUsefulTitle(_ raw: String) -> Bool {
+        let clean = ContentSanitizer.flatten(raw, maxChars: 120)
+        guard clean.count >= 2 else { return false }
+        let lower = clean.lowercased()
+        if placeholders.contains(lower) { return false }
+        if lower.hasPrefix("/") && !lower.contains(" ") { return false }
+        if lower.hasPrefix("~/") && !lower.contains(" ") { return false }
+        for agent in AgentID.allCases {
+            if lower == agent.rawValue || lower == agent.displayName.lowercased()
+                || lower == agent.shortName.lowercased()
+                || lower == "\(agent.rawValue) session"
+            {
+                return false
+            }
+        }
+        return true
+    }
+
+    package static func cleanPromptTitle(_ raw: String) -> String? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip common wrapper headers (e.g. IDE prompt prefixes)
+        if let range = text.range(of: "## My request for Codex:\n") {
+            text = String(text[range.upperBound...])
+        }
+        let first = ContentSanitizer.flatten(text, maxChars: 80)
+        return isUsefulTitle(first) ? first : nil
+    }
+
+    package static func projectName(cwd: String, home: String = NSHomeDirectory()) -> String? {
+        let normalized = SessionKey.normalizePath(cwd)
+        let normHome = SessionKey.normalizePath(home)
+        guard !normalized.isEmpty, normalized != "/", normalized != normHome else { return nil }
+        let name = URL(fileURLWithPath: normalized).lastPathComponent
+        return name.isEmpty ? nil : name
+    }
+}
+
+// MARK: - Verification Signal Detector
+
+package enum VerificationDetector {
+    private static let testPatterns: [(label: String, pattern: String)] = [
+        ("swift test", #"\bswift\s+test\b"#),
+        ("swift build", #"\bswift\s+build\b"#),
+        ("cargo test", #"\bcargo\s+test\b"#),
+        ("cargo check", #"\bcargo\s+(?:check|clippy)\b"#),
+        ("go test", #"\bgo\s+test\b"#),
+        ("pytest", #"\bpytest\b"#),
+        ("npm test", #"\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b"#),
+        ("vitest", #"\bvitest\b"#),
+        ("jest", #"\bjest\b"#),
+        ("xcodebuild test", #"\bxcodebuild\b.*\btest\b"#),
+        ("make test", #"\bmake\s+test\b"#),
+        ("tsc", #"\btsc\b"#),
+        ("eslint", #"\beslint\b"#),
+        ("ruff", #"\bruff\s+check\b"#),
+        ("gates", #"\bgates\.sh\b"#),
+    ]
+
+    private static let compiled: [(label: String, regex: NSRegularExpression)] = {
+        testPatterns.compactMap { label, pattern in
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+                return nil
+            }
+            return (label, regex)
+        }
+    }()
+
+    /// Detects test / build / lint shell commands to surface a crisp verification pill on finished turns.
+    package static func detect(tool: String?, target: String, isError: Bool, nowMs: Int64) -> VerificationSignal? {
+        let lowerTool = (tool ?? "").lowercased()
+        let shellTools: Set<String> = [
+            "bash", "shell", "sh", "exec_command", "run_command", "terminal", "execute", "powershell",
+        ]
+        guard shellTools.contains(lowerTool) || lowerTool.contains("bash") || lowerTool.contains("shell") else {
+            return nil
+        }
+        let cleanTarget = ContentSanitizer.flatten(target, maxChars: 160)
+        guard !cleanTarget.isEmpty else { return nil }
+        let range = NSRange(cleanTarget.startIndex..<cleanTarget.endIndex, in: cleanTarget)
+        for item in compiled {
+            if item.regex.firstMatch(in: cleanTarget, range: range) != nil {
+                return VerificationSignal(
+                    command: item.label,
+                    passed: !isError,
+                    summary: cleanTarget,
+                    recordedAtMs: nowMs
+                )
+            }
+        }
+        return nil
+    }
+}

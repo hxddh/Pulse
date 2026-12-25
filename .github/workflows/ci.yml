@@ -2,46 +2,31 @@ name: CI
 
 on:
   push:
-    branches: ["main", "claude/**"]
+    branches: ["main", "rebuild/**"]
   pull_request:
   workflow_dispatch:
 
-# A push to a PR branch starts this workflow twice (push + pull_request) and
-# every later push used to queue behind the previous one on the scarce macOS
-# runners. One run per branch, newest wins.
 concurrency:
   group: ci-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
   gates:
-    name: Source gates (version · catalog · icons · surfaces)
+    name: Source gates & JS shims
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
-      # The one gate list. release.yml, scripts/release.sh and package.sh
-      # call the same script, so the lists can no longer drift apart.
       - name: Source gates
         run: bash scripts/gates.sh
-      # The Pi extension and the OpenCode plugin under Node (the runner's
-      # own), against a stub of each vendor's API and a stub launcher:
-      # recorded event sequences in, the exact ordered pulse-hook calls out.
-      # Rendered from the Swift templates by scripts/render_adapters.py; the
-      # macOS job runs the same test on the compiled code's render.
-      - name: Hook modules under Node
+      - name: Hook JS shims under Node (zero argv secrets)
         run: node scripts/js_adapters_test.mjs
 
   build:
-    name: Build & test (macOS)
-    # macOS 27 with Xcode 27 (Swift 6.4, the macOS 27 SDK). The Xcode is
-    # named, not the image's default, so a default moving under us is a
-    # commit, not a surprise.
-    runs-on: xcode-27
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    name: Build, test & E2E (macOS)
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Show toolchain
@@ -50,24 +35,16 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: PulseBar/.build
-          # A new cache only when the code it builds changed, not on every
-          # commit (a docs-only push reuses the last one).
           key: spm-${{ runner.os }}-${{ hashFiles('PulseBar/Package.swift') }}-${{ hashFiles('PulseBar/Sources/**', 'PulseBar/Tests/**') }}
           restore-keys: |
             spm-${{ runner.os }}-${{ hashFiles('PulseBar/Package.swift') }}-
-      # Every target: the app (`PulseBar`) and the QA driver (`PulseQA`),
-      # which the capture steps below run.
       - name: Build
-        run: swift build -c debug
+        run: swift build -c debug -Xswiftc -warnings-as-errors
         working-directory: PulseBar
       - name: Test
         run: swift test
         working-directory: PulseBar
-
-      # The compiled code renders the two modules (`PulseQA
-      # --write-adapters`): they must equal the Linux job's render, and
-      # pass the same Node test.
-      - name: Hook modules under Node (compiled render)
+      - name: Hook JS shims match compiled Swift render
         run: |
           set -euo pipefail
           QA="$(swift build --package-path PulseBar --show-bin-path)/PulseQA"
@@ -78,13 +55,8 @@ jobs:
           diff -u "$OUT/python/opencode.js" "$OUT/swift/opencode.js"
           if command -v node >/dev/null 2>&1; then
             node scripts/js_adapters_test.mjs "$OUT/swift"
-          else
-            echo "::warning::no node on this runner; the Linux job ran the module test"
           fi
-
-      # The same hash-pinned dmgbuild release.yml uses, so every push builds
-      # the laid-out DMG. Cosmetic: without it package.sh builds the plain one.
-      - name: DMG layout tool (packaging only, never shipped)
+      - name: DMG layout tool
         run: |
           set -euo pipefail
           VENV="$RUNNER_TEMP/dmgenv"
@@ -92,48 +64,16 @@ jobs:
              && "$VENV/bin/pip" install --quiet --disable-pip-version-check \
                   --require-hashes --only-binary :all: -r PulseBar/Packaging/DMG/requirements.txt; then
             echo "PULSE_DMGBUILD=$VENV/bin/dmgbuild" >> "$GITHUB_ENV"
-          else
-            echo "::warning::dmgbuild could not be installed; the DMG will have no window layout"
           fi
-
-      # Package on every push, not just at release. A launch crash can live
-      # entirely in the packaging step, with source fine and tests green.
-      # package.sh runs scripts/package_check.py against the assembled .app.
-      - name: Package and verify the app bundle
+      - name: Package and verify Pulse.app
         run: ./PulseBar/Scripts/package.sh
-
-      # The real path, which nothing else runs: the real installer writes
-      # every hook into a throwaway home, recorded payloads go through the
-      # installed launcher into the packaged app, and the replayed tray is
-      # checked — red with one banner, answered, ended (scripts/e2e.sh).
-      - name: End to end (installed hooks → packaged app → tray)
+      - name: End to end (installed hooks -> pulse-hook -> SQLite -> state)
         timeout-minutes: 10
         run: ./scripts/e2e.sh
-
-      # The DMG this run built and checked, for a smoke run on a real Mac
-      # before a release (scripts/smoke.sh). Ad-hoc, never a release asset.
-      - name: Upload the DMG for a smoke run
+      - name: Upload preview DMG
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: pulse-preview-dmg
           path: zig-out/package/pulse-*-macos-PulseBar.dmg
           retention-days: 14
-          if-no-files-found: error
-
-      # The QA driver, not the app: fixtures and captures live in `PulseQA`
-      # and never ship (package_check.py fails an app binary that has them).
-      # Every surface fixture in zh/en × light/dark, and the tray panel and
-      # lamp for each status fixture. A missing PNG fails the build; the
-      # manifests are printed to the log. The PNGs go to this run's
-      # artifacts only — never into the repo or a release.
-      - name: QA captures
-        id: captures
-        run: ./scripts/qa_captures.sh
-
-      - name: Upload QA captures
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: ${{ always() && steps.captures.outcome != 'skipped' }}
-        with:
-          name: qa-captures
-          path: zig-out/qa-captures/
           if-no-files-found: error

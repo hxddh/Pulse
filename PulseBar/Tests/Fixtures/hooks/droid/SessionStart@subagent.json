@@ -1,9 +1,0 @@
-{
-  "session_id": "fx-droid-sub",
-  "transcript_path": "/Users/me/.factory/projects/-Users-me-code-app/fx-droid-1.jsonl",
-  "cwd": "/Users/me/code/app",
-  "permission_mode": "auto-low",
-  "hook_event_name": "SessionStart",
-  "source": "startup",
-  "calling_session_id": "fx-droid-1"
-}

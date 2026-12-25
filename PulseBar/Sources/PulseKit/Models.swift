@@ -1,0 +1,733 @@
+import CryptoKit
+import Foundation
+
+// MARK: - Agents
+
+package enum AgentTier: String, Codable, Sendable {
+    case tier1
+    case tier2
+}
+
+package enum AgentID: String, CaseIterable, Codable, Hashable, Comparable, Sendable {
+    case claude
+    case codex
+    case cursor
+    case opencode
+    case qwen
+    case copilot
+    case pi
+    case droid
+
+    package static func < (lhs: AgentID, rhs: AgentID) -> Bool {
+        lhs.sortRank < rhs.sortRank
+    }
+
+    private var sortRank: Int {
+        switch self {
+        case .claude: 0
+        case .codex: 1
+        case .cursor: 2
+        case .opencode: 3
+        case .qwen: 4
+        case .copilot: 5
+        case .pi: 6
+        case .droid: 7
+        }
+    }
+
+    package var tier: AgentTier {
+        switch self {
+        case .claude, .codex, .cursor, .opencode: .tier1
+        case .qwen, .copilot, .pi, .droid: .tier2
+        }
+    }
+
+    package var displayName: String {
+        switch self {
+        case .claude: "Claude Code"
+        case .codex: "Codex"
+        case .cursor: "Cursor"
+        case .opencode: "OpenCode"
+        case .qwen: "Qwen Code"
+        case .copilot: "Copilot CLI"
+        case .pi: "Pi"
+        case .droid: "Droid"
+        }
+    }
+
+    package var shortName: String {
+        switch self {
+        case .claude: "Claude"
+        case .codex: "Codex"
+        case .cursor: "Cursor"
+        case .opencode: "OpenCode"
+        case .qwen: "Qwen"
+        case .copilot: "Copilot"
+        case .pi: "Pi"
+        case .droid: "Droid"
+        }
+    }
+
+    package var iconName: String { rawValue }
+
+    /// Whether this agent can report genuine user-blocking prompts via hooks.
+    package var reportsWaits: Bool {
+        switch self {
+        case .claude, .opencode, .qwen, .copilot, .pi, .droid: true
+        case .codex, .cursor: false
+        }
+    }
+
+    /// Whether one OS process runs at most one active conversation at a time.
+    package var singleSessionPerProcess: Bool {
+        switch self {
+        case .claude, .codex, .copilot, .pi, .qwen: true
+        case .cursor, .opencode, .droid: false
+        }
+    }
+
+    package static func parse(_ raw: String) -> AgentID? {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let direct = AgentID(rawValue: lower) { return direct }
+        switch lower {
+        case "claude-code", "claude_code": return .claude
+        case "cursor-agent", "cursor_agent": return .cursor
+        case "qwen-code", "qwen_code": return .qwen
+        case "github-copilot", "copilot-cli": return .copilot
+        case "factory", "factory-droid", "factory_droid": return .droid
+        default: return nil
+        }
+    }
+}
+
+// MARK: - Session Identity
+
+/// Typed, path-safe session key. Its `description` never exposes filesystem paths.
+package struct SessionKey: Hashable, Comparable, Codable, CustomStringConvertible, Sendable {
+    package enum Scope: String, Codable, Hashable, Sendable {
+        case session
+        case folder
+        case process
+    }
+
+    package let agent: AgentID
+    package let scope: Scope
+    package let identifier: String
+
+    package init(agent: AgentID, sessionID: String, cwd: String = "") {
+        self.agent = agent
+        let trimmed = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            self.scope = .session
+            self.identifier = trimmed
+        } else {
+            self.scope = .folder
+            let normalized = Self.normalizePath(cwd)
+            self.identifier = Self.shortHash(normalized)
+        }
+    }
+
+    package init(agent: AgentID, processID: Int32) {
+        self.agent = agent
+        self.scope = .process
+        self.identifier = String(processID)
+    }
+
+    package init(agent: AgentID, scope: Scope, identifier: String) {
+        self.agent = agent
+        self.scope = scope
+        self.identifier = identifier
+    }
+
+    package var description: String {
+        switch scope {
+        case .session: "\(agent.rawValue):s:\(identifier)"
+        case .folder: "\(agent.rawValue):f:\(identifier)"
+        case .process: "\(agent.rawValue):p:\(identifier)"
+        }
+    }
+
+    package var shortDigest: String {
+        Self.shortHash(description)
+    }
+
+    package static func < (lhs: SessionKey, rhs: SessionKey) -> Bool {
+        if lhs.agent != rhs.agent { return lhs.agent < rhs.agent }
+        if lhs.scope.rawValue != rhs.scope.rawValue { return lhs.scope.rawValue < rhs.scope.rawValue }
+        return lhs.identifier < rhs.identifier
+    }
+
+    package static func normalizePath(_ path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "" }
+        return URL(fileURLWithPath: trimmed).standardizedFileURL.path
+    }
+
+    package static func shortHash(_ input: String) -> String {
+        let digest = SHA256.hash(data: Data(input.utf8))
+        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+// MARK: - Unified 4-State Model
+
+package enum WaitKind: String, Codable, Hashable, Sendable {
+    case permission
+    case question
+    case input
+}
+
+package struct WaitingPrompt: Equatable, Hashable, Codable, Sendable {
+    package var kind: WaitKind
+    package var prompt: String
+    package var tool: String?
+    package var raisedAtMs: Int64
+    package var subagentID: String?
+
+    package init(
+        kind: WaitKind,
+        prompt: String,
+        tool: String? = nil,
+        raisedAtMs: Int64,
+        subagentID: String? = nil
+    ) {
+        self.kind = kind
+        self.prompt = prompt
+        self.tool = tool
+        self.raisedAtMs = raisedAtMs
+        self.subagentID = subagentID
+    }
+}
+
+package struct VerificationSignal: Equatable, Hashable, Codable, Sendable {
+    package var command: String
+    package var passed: Bool
+    package var summary: String?
+    package var recordedAtMs: Int64
+
+    package init(command: String, passed: Bool, summary: String? = nil, recordedAtMs: Int64) {
+        self.command = command
+        self.passed = passed
+        self.summary = summary
+        self.recordedAtMs = recordedAtMs
+    }
+}
+
+package struct PlanProgress: Equatable, Hashable, Codable, Sendable {
+    package var done: Int
+    package var total: Int
+    package var activeStep: String?
+
+    package init(done: Int, total: Int, activeStep: String? = nil) {
+        self.done = done
+        self.total = total
+        self.activeStep = activeStep
+    }
+}
+
+package enum CommitState: String, Codable, Hashable, Sendable {
+    case committed
+    case uncommitted
+    case mixed
+    case none
+}
+
+package struct DiffSummary: Equatable, Hashable, Codable, Sendable {
+    package var fileCount: Int
+    package var additions: Int
+    package var deletions: Int
+    package var commitState: CommitState
+    package var commitCount: Int
+    package var sharedWith: [String]
+
+    package init(
+        fileCount: Int,
+        additions: Int,
+        deletions: Int,
+        commitState: CommitState,
+        commitCount: Int = 0,
+        sharedWith: [String] = []
+    ) {
+        self.fileCount = fileCount
+        self.additions = additions
+        self.deletions = deletions
+        self.commitState = commitState
+        self.commitCount = commitCount
+        self.sharedWith = sharedWith
+    }
+
+    package var hasChanges: Bool {
+        fileCount > 0 || commitCount > 0
+    }
+}
+
+package struct DiffFile: Equatable, Hashable, Codable, Sendable, Identifiable {
+    package var id: String { path }
+    package var path: String
+    package var additions: Int
+    package var deletions: Int
+    package var isBinary: Bool
+    package var isUntracked: Bool
+    package var isDeleted: Bool
+
+    package init(
+        path: String,
+        additions: Int,
+        deletions: Int,
+        isBinary: Bool = false,
+        isUntracked: Bool = false,
+        isDeleted: Bool = false
+    ) {
+        self.path = path
+        self.additions = additions
+        self.deletions = deletions
+        self.isBinary = isBinary
+        self.isUntracked = isUntracked
+        self.isDeleted = isDeleted
+    }
+}
+
+package struct TurnDiff: Equatable, Codable, Sendable {
+    package var repoRoot: String
+    package var branch: String?
+    package var summary: DiffSummary
+    package var files: [DiffFile]
+    package var unifiedPatch: String
+    package var truncated: Bool
+    package var capturedAtMs: Int64
+
+    package init(
+        repoRoot: String,
+        branch: String?,
+        summary: DiffSummary,
+        files: [DiffFile],
+        unifiedPatch: String,
+        truncated: Bool = false,
+        capturedAtMs: Int64
+    ) {
+        self.repoRoot = repoRoot
+        self.branch = branch
+        self.summary = summary
+        self.files = files
+        self.unifiedPatch = unifiedPatch
+        self.truncated = truncated
+        self.capturedAtMs = capturedAtMs
+    }
+}
+
+package struct TurnOutcome: Equatable, Hashable, Codable, Sendable {
+    package var failed: Bool
+    package var endedAtMs: Int64
+    package var durationMs: Int64?
+    package var summary: String
+    package var verification: VerificationSignal?
+    package var diffSummary: DiffSummary?
+    package var deniedCount: Int
+    package var hasBackgroundWork: Bool
+
+    package init(
+        failed: Bool,
+        endedAtMs: Int64,
+        durationMs: Int64? = nil,
+        summary: String,
+        verification: VerificationSignal? = nil,
+        diffSummary: DiffSummary? = nil,
+        deniedCount: Int = 0,
+        hasBackgroundWork: Bool = false
+    ) {
+        self.failed = failed
+        self.endedAtMs = endedAtMs
+        self.durationMs = durationMs
+        self.summary = summary
+        self.verification = verification
+        self.diffSummary = diffSummary
+        self.deniedCount = deniedCount
+        self.hasBackgroundWork = hasBackgroundWork
+    }
+}
+
+package struct WorkingState: Equatable, Hashable, Codable, Sendable {
+    package var startedAtMs: Int64
+    package var currentTool: String?
+    package var currentTarget: String?
+    package var plan: PlanProgress?
+
+    package init(
+        startedAtMs: Int64,
+        currentTool: String? = nil,
+        currentTarget: String? = nil,
+        plan: PlanProgress? = nil
+    ) {
+        self.startedAtMs = startedAtMs
+        self.currentTool = currentTool
+        self.currentTarget = currentTarget
+        self.plan = plan
+    }
+}
+
+package enum IdleReason: String, Codable, Hashable, Sendable {
+    case atPrompt
+    case dismissed
+    case discovered
+}
+
+/// The single unified session status used across kernel, store, CLI, and UI.
+package enum SessionStatus: Equatable, Hashable, Codable, Sendable {
+    case waiting(WaitingPrompt)
+    case ready(TurnOutcome)
+    case working(WorkingState)
+    case idle(IdleReason)
+
+    package var priority: Int {
+        switch self {
+        case .waiting: 0
+        case .ready(let outcome): outcome.failed ? 1 : 2
+        case .working: 3
+        case .idle(.atPrompt), .idle(.dismissed): 4
+        case .idle(.discovered): 5
+        }
+    }
+
+    package var isWaiting: Bool {
+        if case .waiting = self { return true }
+        return false
+    }
+
+    package var isReady: Bool {
+        if case .ready = self { return true }
+        return false
+    }
+
+    package var isWorking: Bool {
+        if case .working = self { return true }
+        return false
+    }
+
+    package var isIdle: Bool {
+        if case .idle = self { return true }
+        return false
+    }
+
+    package var isQuiet: Bool {
+        isIdle
+    }
+}
+
+/// Clean 3-tier menu bar lamp (plus quiet outline).
+package enum LampState: Equatable, Hashable, Codable, Sendable {
+    case needsYou(count: Int, oldestWaitMs: Int64?)
+    case ready(count: Int, hasFailure: Bool)
+    case active(count: Int)
+    case quiet
+}
+
+// MARK: - Landing Handle
+
+package struct LandingHandle: Equatable, Hashable, Codable, Sendable {
+    package var detached: Bool
+    package var tmuxPane: String?
+    package var tmuxSocket: String?
+    package var zellijPane: String?
+    package var zellijSession: String?
+    package var weztermPane: String?
+    package var weztermSocket: String?
+    package var kittyWindow: String?
+    package var kittySocket: String?
+    package var itermSessionID: String?
+    package var warpFocusURL: String?
+    package var tty: String?
+    package var termProgram: String?
+    package var hostBundleID: String?
+    package var attachID: String?
+    package var conversationURL: String?
+
+    package init(
+        detached: Bool = false,
+        tmuxPane: String? = nil,
+        tmuxSocket: String? = nil,
+        zellijPane: String? = nil,
+        zellijSession: String? = nil,
+        weztermPane: String? = nil,
+        weztermSocket: String? = nil,
+        kittyWindow: String? = nil,
+        kittySocket: String? = nil,
+        itermSessionID: String? = nil,
+        warpFocusURL: String? = nil,
+        tty: String? = nil,
+        termProgram: String? = nil,
+        hostBundleID: String? = nil,
+        attachID: String? = nil,
+        conversationURL: String? = nil
+    ) {
+        self.detached = detached
+        self.tmuxPane = tmuxPane
+        self.tmuxSocket = tmuxSocket
+        self.zellijPane = zellijPane
+        self.zellijSession = zellijSession
+        self.weztermPane = weztermPane
+        self.weztermSocket = weztermSocket
+        self.kittyWindow = kittyWindow
+        self.kittySocket = kittySocket
+        self.itermSessionID = itermSessionID
+        self.warpFocusURL = warpFocusURL
+        self.tty = tty
+        self.termProgram = termProgram
+        self.hostBundleID = hostBundleID
+        self.attachID = attachID
+        self.conversationURL = conversationURL
+    }
+
+    package var isEmpty: Bool {
+        tmuxPane == nil && zellijPane == nil && weztermPane == nil && kittyWindow == nil
+            && itermSessionID == nil && warpFocusURL == nil && tty == nil
+            && termProgram == nil && hostBundleID == nil && attachID == nil
+            && conversationURL == nil
+    }
+
+    /// After a session's process exits, strip volatile IDs (tty, tmux/zellij/wezterm/kitty panes)
+    /// that can be recycled by a later terminal, keeping globally unique IDs and host info.
+    package func afterExit() -> LandingHandle {
+        LandingHandle(
+            detached: detached,
+            itermSessionID: itermSessionID,
+            warpFocusURL: warpFocusURL,
+            termProgram: termProgram,
+            hostBundleID: hostBundleID,
+            attachID: attachID,
+            conversationURL: conversationURL
+        )
+    }
+
+    package func merged(with fallback: LandingHandle) -> LandingHandle {
+        if detached {
+            return LandingHandle(
+                detached: true,
+                hostBundleID: hostBundleID ?? fallback.hostBundleID,
+                attachID: attachID ?? fallback.attachID,
+                conversationURL: conversationURL ?? fallback.conversationURL
+            )
+        }
+        return LandingHandle(
+            detached: false,
+            tmuxPane: tmuxPane ?? fallback.tmuxPane,
+            tmuxSocket: tmuxSocket ?? fallback.tmuxSocket,
+            zellijPane: zellijPane ?? fallback.zellijPane,
+            zellijSession: zellijSession ?? fallback.zellijSession,
+            weztermPane: weztermPane ?? fallback.weztermPane,
+            weztermSocket: weztermSocket ?? fallback.weztermSocket,
+            kittyWindow: kittyWindow ?? fallback.kittyWindow,
+            kittySocket: kittySocket ?? fallback.kittySocket,
+            itermSessionID: itermSessionID ?? fallback.itermSessionID,
+            warpFocusURL: warpFocusURL ?? fallback.warpFocusURL,
+            tty: tty ?? fallback.tty,
+            termProgram: termProgram ?? fallback.termProgram,
+            hostBundleID: hostBundleID ?? fallback.hostBundleID,
+            attachID: attachID ?? fallback.attachID,
+            conversationURL: conversationURL ?? fallback.conversationURL
+        )
+    }
+}
+
+// MARK: - Event Protocol (NDJSON / SQLite)
+
+package enum EventKind: String, Codable, Hashable, Sendable {
+    case start
+    case working
+    case tool
+    case status
+    case permission
+    case question
+    case input
+    case done
+    case turn
+    case failed
+    case stopped
+    case idle
+    case title
+    case dismiss
+    case seen
+    case end
+    case ignored
+
+    package var waitKind: WaitKind? {
+        switch self {
+        case .permission: .permission
+        case .question: .question
+        case .input: .input
+        default: nil
+        }
+    }
+}
+
+package enum EndReason: String, Codable, Hashable, Sendable {
+    case clear
+    case logout
+    case exitAtPrompt
+    case quit
+    case closed
+    case archived
+    case error
+    case unknown
+
+    /// Reasons that prove the person themselves ended the session at its prompt.
+    package var isPersonInitiated: Bool {
+        switch self {
+        case .clear, .logout, .exitAtPrompt, .quit, .archived: true
+        case .closed, .error, .unknown: false
+        }
+    }
+
+    package static func parse(_ raw: String?) -> EndReason {
+        guard let raw else { return .unknown }
+        switch raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "clear", "/clear", "new", "/new": return .clear
+        case "logout", "signout": return .logout
+        case "prompt_input_exit", "exit", "user_exit": return .exitAtPrompt
+        case "quit", "user_quit": return .quit
+        case "archived", "archive": return .archived
+        case "closed", "close", "other": return .closed
+        case "error", "crash": return .error
+        default: return .unknown
+        }
+    }
+}
+
+package struct EventMeta: Equatable, Hashable, Codable, Sendable {
+    package var plan: PlanProgress?
+    package var taskID: String?
+    package var taskStatus: String?
+    package var hasBackgroundWork: Bool
+    package var autoDenied: Bool
+    package var endReason: EndReason?
+    package var sessionName: String?
+    package var callerSessionID: String?
+
+    package init(
+        plan: PlanProgress? = nil,
+        taskID: String? = nil,
+        taskStatus: String? = nil,
+        hasBackgroundWork: Bool = false,
+        autoDenied: Bool = false,
+        endReason: EndReason? = nil,
+        sessionName: String? = nil,
+        callerSessionID: String? = nil
+    ) {
+        self.plan = plan
+        self.taskID = taskID
+        self.taskStatus = taskStatus
+        self.hasBackgroundWork = hasBackgroundWork
+        self.autoDenied = autoDenied
+        self.endReason = endReason
+        self.sessionName = sessionName
+        self.callerSessionID = callerSessionID
+    }
+
+    package var isEmpty: Bool {
+        plan == nil && taskID == nil && taskStatus == nil && !hasBackgroundWork
+            && !autoDenied && endReason == nil && sessionName == nil && callerSessionID == nil
+    }
+}
+
+package struct PulseEvent: Equatable, Codable, Sendable {
+    package var seq: Int64
+    package var tsMs: Int64
+    package var agent: AgentID
+    package var kind: EventKind
+    package var eventName: String
+    package var sessionID: String
+    package var subagentID: String?
+    package var cwd: String
+    package var pid: Int32
+    package var landing: LandingHandle
+    package var tool: String?
+    package var isError: Bool
+    package var meta: EventMeta
+    package var message: String
+
+    package init(
+        seq: Int64 = 0,
+        tsMs: Int64,
+        agent: AgentID,
+        kind: EventKind,
+        eventName: String,
+        sessionID: String = "",
+        subagentID: String? = nil,
+        cwd: String = "",
+        pid: Int32 = 0,
+        landing: LandingHandle = LandingHandle(),
+        tool: String? = nil,
+        isError: Bool = false,
+        meta: EventMeta = EventMeta(),
+        message: String = ""
+    ) {
+        self.seq = seq
+        self.tsMs = tsMs
+        self.agent = agent
+        self.kind = kind
+        self.eventName = eventName
+        self.sessionID = sessionID
+        self.subagentID = subagentID
+        self.cwd = cwd
+        self.pid = pid
+        self.landing = landing
+        self.tool = tool
+        self.isError = isError
+        self.meta = meta
+        self.message = message
+    }
+
+    package var sessionKey: SessionKey {
+        SessionKey(agent: agent, sessionID: sessionID, cwd: cwd)
+    }
+}
+
+// MARK: - Settings
+
+package enum ShortcutPreset: String, CaseIterable, Codable, Sendable {
+    case ctrlOptCmdP
+    case optCmdP
+    case ctrlOptSpace
+
+    package var label: String {
+        switch self {
+        case .ctrlOptCmdP: "⌃⌥⌘P"
+        case .optCmdP: "⌥⌘P"
+        case .ctrlOptSpace: "⌃⌥Space"
+        }
+    }
+}
+
+package struct PulseSettings: Equatable, Codable, Sendable {
+    package var launchAtLogin: Bool
+    package var shortcutEnabled: Bool
+    package var shortcut: ShortcutPreset
+    package var notifyLongTurns: Bool
+    package var quietUntilMs: Int64
+    package var dismissedSetup: Bool
+    package var transcriptEnrichment: Bool
+    package var panelPinned: Bool
+
+    package init(
+        launchAtLogin: Bool = false,
+        shortcutEnabled: Bool = true,
+        shortcut: ShortcutPreset = .ctrlOptCmdP,
+        notifyLongTurns: Bool = true,
+        quietUntilMs: Int64 = 0,
+        dismissedSetup: Bool = false,
+        transcriptEnrichment: Bool = true,
+        panelPinned: Bool = false
+    ) {
+        self.launchAtLogin = launchAtLogin
+        self.shortcutEnabled = shortcutEnabled
+        self.shortcut = shortcut
+        self.notifyLongTurns = notifyLongTurns
+        self.quietUntilMs = quietUntilMs
+        self.dismissedSetup = dismissedSetup
+        self.transcriptEnrichment = transcriptEnrichment
+        self.panelPinned = panelPinned
+    }
+
+    package func isQuiet(at nowMs: Int64) -> Bool {
+        quietUntilMs > nowMs
+    }
+}
