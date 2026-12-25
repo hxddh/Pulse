@@ -54,7 +54,14 @@ switches on an agent or spells a vendor word (`catalog_check`).
   typing into terminals. A session Claude runs in the background has no
   terminal: its row copies `claude attach <id>`, and Pulse never runs it.
   A subprocess runs only on a click (`TerminalFocus`,
-  `ConnectionTest`).
+  `ConnectionTest`) — with one owner exception: `GitChanges` runs `git` as a
+  turn ends, read-only: no lock, no network, and nothing the repository's own
+  config names (fsmonitor, hooks, external diff, textconv, filters).
+- **What changed is Git's answer, not the agent's.** A result's files, lines
+  and "committed" come from the folder's HEAD log and file times
+  (`TurnChanges`), in memory only. An incomplete answer is none; "no file
+  changed" is said only when Git answered whole and no event named a file.
+  Two sessions in one folder cannot be told apart, and the row says so.
 - **No network.** "Releases…" opens the browser.
 - **No record of its own.** Hooks write `events.tsv` (+ one rotation
   `events.1.tsv`); beside it only `settings.json`, the install ledger,
@@ -104,7 +111,7 @@ switches on an agent or spells a vendor word (`catalog_check`).
 | --- | --- |
 | `PulseKit` (Foundation only) | adapters (with real JS templates in `Agents/JS/` synced via `scripts/sync_js_modules.py`), protocol, `EventLog`, `BookSnapshot`, `PulseSocket` (0600 POSIX `AF_UNIX`: a ping and the front question), receiver + installer, libproc, `SessionBook` → `TrayState`, every surface model, `L10n` |
 | `PulseHook` | lightweight native hook receiver (`Contents/MacOS/pulse-hook`, links only `PulseKit` + `Foundation` + `Darwin` — zero AppKit) |
-| `PulseApp` | `SocketBridge`, `ScanEngine`, `StatusStore`, `WaitNotifier`, `TerminalFocus`, `GlobalShortcut`, `AutomationCheck`, single flat 408pt `TrayView` + three-page `SettingsViews`, resources (`PulseResources`, never `Bundle.module`) |
+| `PulseApp` | `SocketBridge`, `ScanEngine`, `StatusStore`, `WaitNotifier`, `ChangeWatcher`, `TerminalFocus`, `GlobalShortcut`, `AutomationCheck`, single flat 408pt `TrayView` + three-page `SettingsViews`, the `ChangesView` window, resources (`PulseResources`, never `Bundle.module`) |
 | `PulseBar` | the shipping app executable |
 | `PulseQA` | fixtures, captures, preview, `QADriver` |
 
@@ -122,7 +129,7 @@ node scripts/js_adapters_test.mjs
 ```
 
 Tests: one file per component (`CoreTests`, `VendorFormatTests`,
-`AttentionTests`, `SessionTests`, `NotifierTests`, `TrayTests`,
+`AttentionTests`, `SessionTests`, `NotifierTests`, `TrayTests`, `ChangesTests`,
 `SettingsTests`, `DiagnosticsTests`, `EngineTests`, `SocketTests`). A wrong state is fixed
 with a failing test, not a source gate. Copy rules are string tests
 (`CopyRuleTests`). A gate earns its place by guarding a real fact.

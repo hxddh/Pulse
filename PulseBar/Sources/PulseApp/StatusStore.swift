@@ -77,6 +77,12 @@ final class StatusStore {
     /// state) — read when Settings opens, never on the scan path.
     var automation: [String: AutomationState] = [:]
 
+    /// What Git says each finished turn changed (`ChangeWatcher`): read once
+    /// as the turn ends, kept while its result is listed.
+    var changes: [SessionKey: TurnChanges] = [:]
+    /// Turns going on in one folder: each with the agents beside it.
+    var together: [SessionKey: [AgentID]] = [:]
+
     // MARK: Not observed
 
     /// One-shot tray selection seed: a banner or shortcut opens the tray on
@@ -104,6 +110,7 @@ final class StatusStore {
     let engine: ScanEngine
     let notifier: WaitNotifier
     let socket: SocketBridge
+    let changeWatcher: ChangeWatcher
     /// The interface's language: the system's (`ResolvedLanguage.system`),
     /// read once. A test passes one.
     let lang: ResolvedLanguage
@@ -113,7 +120,9 @@ final class StatusStore {
         engine = ScanEngine()
         notifier = WaitNotifier()
         socket = SocketBridge(socketPath: socketPath)
+        changeWatcher = ChangeWatcher()
         engine.model = self
+        changeWatcher.model = self
         notifier.model = self
         socket.model = self
     }
@@ -164,6 +173,7 @@ final class StatusStore {
     /// one.
     func land(_ state: TrayState, nowMs: Int64, baseline: Bool = false) {
         land(\.rows, state.rows)
+        changeWatcher.landed(nowMs: nowMs)
         notifier.scanLanded(state, nowMs: nowMs, baseline: baseline)
         land(\.snapshot, state.snapshot)
     }
@@ -469,6 +479,8 @@ final class StatusStore {
         TrayRowModel.make(TrayRowModel.Input(
             row: row,
             facts: facts(for: row.key),
+            changes: changes[row.key],
+            together: together[row.key] ?? [],
             actionNotice: rowActionNotices[row.key],
             showBranch: showBranch,
             expanded: expanded,
@@ -488,6 +500,19 @@ final class StatusStore {
         pasteboard.clearContents()
         pasteboard.setString(words, forType: .string)
         DebugLog.write("words copied")
+    }
+
+    /// The window with what this result changed. Opening it is not having
+    /// looked at the result: the card stays, with the way to its terminal.
+    func showChanges(_ row: AgentRow) {
+        let since = facts(for: row.key).turnStartMs
+        guard TrayRowModel.canShowChanges(row: row, facts: facts(for: row.key), changes: changes[row.key]) else { return }
+        let face = trayRowModel(row)
+        ChangesWindowController.shared.show(
+            ChangesModel(lang: lang, title: face.title, place: face.place, changes: changes[row.key]),
+            cwd: row.cwd, sinceMs: since
+        )
+        DebugLog.write("changes opened")
     }
 
     /// The command that attaches a terminal to a background session, on the

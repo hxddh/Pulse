@@ -186,6 +186,7 @@ package enum TrayOrder {
 /// | -------- | --------------------------------------------- |
 /// | ↑ ↓      | move selection                                |
 /// | ↩        | go to its terminal                            |
+/// | ⌘Y      | see what a result changed                     |
 /// | ⌘D / ⌘⌫  | looked at (a result) · ignore (a wait)        |
 /// | ⌘R ⌘, ⌘Q | refresh · settings · quit                     |
 /// | Esc / ⌘W | close popover                                 |
@@ -194,6 +195,8 @@ package enum TrayKeys {
         case up, down, enter, escape
         /// The space bar: a card's words, whole or folded.
         case words
+        /// ⌘Y, the Finder's Quick Look: what the turn changed.
+        case changes
         case dismiss
         case refresh
         case settings
@@ -218,22 +221,25 @@ package enum TrayKeys {
         package var canAttach: Bool
         /// Its card has more to say than it shows.
         package var canExpand: Bool
+        /// A result with changes to see.
+        package var hasChanges: Bool
 
         package init(
             key: SessionKey, dismissable: Bool = false, canFocus: Bool = false,
-            canAttach: Bool = false, canExpand: Bool = false
+            canAttach: Bool = false, canExpand: Bool = false, hasChanges: Bool = false
         ) {
             self.key = key
             self.dismissable = dismissable
             self.canFocus = canFocus
             self.canAttach = canAttach
             self.canExpand = canExpand
+            self.hasChanges = hasChanges
         }
 
-        package init(_ row: AgentRow, canExpand: Bool = false) {
+        package init(_ row: AgentRow, canExpand: Bool = false, hasChanges: Bool = false) {
             self.init(
                 key: row.key, dismissable: row.isBlocked || row.isYourTurn, canFocus: row.canFocusTerminal,
-                canAttach: row.isBackground, canExpand: canExpand
+                canAttach: row.isBackground, canExpand: canExpand, hasChanges: hasChanges
             )
         }
     }
@@ -242,6 +248,7 @@ package enum TrayKeys {
         case focus(SessionKey)
         case copyAttach(SessionKey)
         case toggleWords(SessionKey)
+        case showChanges(SessionKey)
         case dismiss(SessionKey)
         case refresh
         case openSettings
@@ -283,6 +290,9 @@ package enum TrayKeys {
             // Only a card with more to show has a use for the space bar.
             guard let selected, selected.canExpand else { return done() }
             return done(.toggleWords(selected.key))
+        case .changes:
+            guard let selected, selected.hasChanges else { return done() }
+            return done(.showChanges(selected.key))
         case .dismiss:
             guard let selected, selected.dismissable else { return done() }
             return done(.dismiss(selected.key))
@@ -316,6 +326,7 @@ package enum TrayKeys {
             case "q": return .quit
             case "w": return .close
             case "d": return .dismiss
+            case "y": return .changes
             default: return nil
             }
         }

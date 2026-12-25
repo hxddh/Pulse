@@ -226,6 +226,19 @@ package enum L10n {
         case factDenied1
         case factDenied
         case factBackground
+        case factCommitted
+        case factUncommitted
+        case factPartlyCommitted
+        case factNoChanges
+        case cautionShared
+        case cautionClash
+        case cautionMoreFiles
+        case cautionTogether
+        case showChanges
+        case changesUnreadable
+        case changesNoLines
+        case changesCut
+        case changesNote
         case bannerDone
         case bannerFailed
         case markSeen
@@ -404,6 +417,19 @@ extension L10n.Key {
         case .factDenied1: return ("%d call refused", "被拦下 %d 次")
         case .factDenied: return ("%d calls refused", "被拦下 %d 次")
         case .factBackground: return ("background work still open", "还有后台任务")
+        case .factCommitted: return ("committed", "已提交")
+        case .factUncommitted: return ("not committed", "未提交")
+        case .factPartlyCommitted: return ("partly committed", "部分未提交")
+        case .factNoChanges: return ("No file changed in this repository", "这个仓库里没有文件改动")
+        case .cautionShared: return ("%@ also worked in this folder — some of these changes may be its", "%@ 也在这个文件夹里干活，改动里可能有它的")
+        case .cautionClash: return ("%@ also changed %@", "%@ 也改了 %@")
+        case .cautionMoreFiles: return ("%@ and %d more", "%@ 等，另有 %d 个")
+        case .cautionTogether: return ("In the same folder as %@", "和 %@ 在同一个文件夹里")
+        case .showChanges: return ("See changes", "看改动")
+        case .changesUnreadable: return ("Git could not read this repository", "没能用 Git 读到这个仓库")
+        case .changesNoLines: return ("No lines to show — a binary or very large file, or only its mode changed", "没有可显示的行——二进制或过大的文件，或只改了权限")
+        case .changesCut: return ("The rest is not shown", "后面的没有显示")
+        case .changesNote: return ("As the files are now. Edits you had not committed before this turn are included in files it touched.", "按文件现在的样子显示。这一轮碰过的文件里，如果你之前就有没提交的改动，也会算进来。")
         case .bannerDone: return ("%@ is done", "%@ 做完了")
         case .bannerFailed: return ("%@ hit an error", "%@ 出错了")
         case .markSeen: return ("Looked at", "看过了")

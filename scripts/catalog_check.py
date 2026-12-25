@@ -187,11 +187,18 @@ def check_processes(text: str, problems: list[str]) -> None:
         # A subprocess is a click's action, never an observation: only the
         # landing runs one (tmux, open, osascript, a terminal's own CLI), and
         # Settings' "Test connection" runs the installed launcher once —
-        # through the bounded ProcessIO, and never through a shell.
+        # through the bounded ProcessIO, and never through a shell. The one
+        # exception (an owner decision): GitChanges reads what a turn changed
+        # as it ends, with nothing the repository's config names run.
         if path.name != "ProcessIO.swift" and re.search(r"\bProcess\s*\(\s*\)", source):
             problems.append(f"{path.name}: a subprocess runs only through ProcessIO")
-        if path.name not in ("TerminalFocus.swift", "ConnectionTest.swift", "ProcessIO.swift") and "ProcessIO.run" in source:
-            problems.append(f"{path.name}: only TerminalFocus and ConnectionTest run a subprocess — on a click, never to observe")
+        if path.name not in ("TerminalFocus.swift", "ConnectionTest.swift", "GitChanges.swift", "ProcessIO.swift") and "ProcessIO.run" in source:
+            problems.append(f"{path.name}: only TerminalFocus and ConnectionTest (on a click) and GitChanges (as a turn ends) run a subprocess")
+    git = re.sub(r"//[^\n]*", "", swift_file("GitChanges.swift").read_text(encoding="utf-8"))
+    for guard in ('"GIT_OPTIONAL_LOCKS": "0"', '"GIT_ALLOW_PROTOCOL": "none"', '"core.fsmonitor", "false"',
+                  '"--no-ext-diff"', '"--no-textconv"', '"--no-show-signature"'):
+        if guard not in git:
+            problems.append(f"GitChanges must keep {guard}: it writes nothing, connects to nothing and runs nothing the repository names")
     focus = re.sub(r"//[^\n]*", "", swift_file("TerminalFocus.swift").read_text(encoding="utf-8"))
     if re.search(r'"/(usr/)?bin/(env|sh|bash|zsh|dash|fish)"', focus):
         problems.append("TerminalFocus runs a program directly, never a shell or env (a GUI app has no PATH)")

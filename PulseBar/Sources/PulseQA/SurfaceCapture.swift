@@ -59,6 +59,8 @@ enum SurfaceCapture {
             return AnyView(TrayHeaderFace(model: model) { _ in })
         case .notice(let model):
             return AnyView(TrayNoticeFace(model: model) { _ in })
+        case .changes(let model):
+            return AnyView(ChangesFace(model: model) { _ in }.frame(height: 480))
         case .settings(let model, let page, let diagnostics):
             return AnyView(
                 SettingsFace(model: model, page: page, diagnosticsOpen: diagnostics) { _ in }
