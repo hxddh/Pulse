@@ -2,6 +2,30 @@
 
 All notable changes to Pulse are documented here.
 
+## 48.0.0 — Tahoe（琉璃与闭环）
+
+面向 **macOS 26（Tahoe）+ Apple Silicon（`arm64`）Only** 的原生跃升：卸下 macOS 15 兼容层与 Intel 历史包袱，以原生 Liquid Glass 面板、0ms 进程退出监听、Codex 运行中静默报错 Watchdog 与极致 5 秒审阅闭环，把 Agent Inbox 打磨至系统级质感。
+
+不兼容之处：最低系统要求升级至 **macOS 26（Tahoe）** 且仅支持 **Apple Silicon（`arm64`）**，不再提供 macOS 15 兼容与 Intel `x86_64` 二进制。
+
+### 原生 macOS 26 Liquid Glass
+- **AppKit 原生玻璃外壳**：[`InboxPanelController`](PulseBar/Sources/PulseApp/InboxPanelController.swift) 彻底告别 `NSVisualEffectView`，采用 `NSGlassEffectView`（`.regular`、`cornerRadius = 18`）直接承载 `NSHostingController`（`sizingOptions = []`，先组装后挂载杜绝布局抖动与 AttributeGraph 异常），并修正全屏 Space 行为（`[.moveToActiveSpace, .fullScreenAuxiliary, .transient]`）。
+- **克制分层设计**：顶栏工具控件、底部动作栏与可撤销 Toast 统一使用 `GlassEffectContainer` + `.glassEffect` / `.buttonStyle(.glass / .glassProminent)`；高密度列表、Markdown 正文与代码 Diff 保持清晰高对比底衬，绝不在代码文字下滥用透明。
+
+### 零延迟内核闭环
+- **0ms 瞬时进程退出**：使用内核 `kqueue` `DispatchSource.makeProcessSource(.exit)` 监听所有活跃 Agent PID，终端关闭瞬间收口状态，后台扫描彻底降为冷发现兜底。
+- **Codex / Claude 运行中 Watchdog**：当 `.working` 会话静默超过阈值时，自动以只读 `O_EVTONLY` `DispatchSourceFileSystemObject` 监听 rollout JSONL 尾部，1 秒内捕获 `stream_error` / `turn_aborted` / 漏发 `task_complete` 并转入待验收。
+- **跨 Worktree 撞车雷达**：回合结束测量 Git 改动时，自动以防沙箱篡改方式检查同仓库下其他活跃会话所在 linked worktree 的脏文件集合，命中同文件直接在简报顶部告警。
+
+### 5 秒审阅手感与极客 CLI
+- **`⌘Z` 撤销 + 「今日已验收」折叠区**：验收或忽略操作进入 10 步撤销栈，Toast 内嵌可点「撤销 ⌘Z」按钮；收件箱底部可随时折叠回看 24 小时内已验收会话及缓存 Diff，并支持一键「放回待验收」。
+- **Diff 审阅增强**：[`NativeDiffView`](PulseBar/Sources/PulseApp/MarkdownAndDiffViews.swift) 新增旧/新双列行号槽、`[`/`]` 按 hunk 跳转（带原生高亮闪烁），以及**仅针对运行中编辑器**的单文件直开按钮（绝不冷启动未运行的 IDE）。
+- **运行中 6 步轨迹卡 & `/` 快筛**：展开运行中会话可实时查看本轮最近 6 步工具执行轨迹；多会话并行时按 `/` 秒筛项目名、分支或标题。
+- **命令行伙伴 `pulse`**：`pulse-hook` 新增 `pulse status [--json | --tmux]`、`pulse doctor` 与 `pulse diff [query]` 子命令，可在「设置 → 通用」一键安全安装/移除 `~/.local/bin/pulse` 软链。
+
+### 验证
+- Swift 6.2 严格并发零警告编译、全套 Swift Testing 单元测试（含 6 步轨迹、撤销与已验收回溯、真实 `git worktree` 跨 worktree 撞车测试、Codex Watchdog 探针、`pulse doctor`/`diff` 及软链测试）、Node JS 插件测试与 macOS 26 端到端打包 E2E。
+
 ## 47.0.0 — Inbox（收件箱）
 
 彻底推倒重来的一次大版本重构：抛弃过去 46 个版本积累的 17 列手写 TSV、408pt `NSPopover` 黑客排版与孤立 Diff 窗，把 Pulse 从「被动菜单栏小灯」重建为真正高频可用的 **「外周信号灯 + 5 秒交付收件箱（Agent Inbox）」**，同时将核心源码量砍掉一半以上、系统门槛降至 macOS 15+。

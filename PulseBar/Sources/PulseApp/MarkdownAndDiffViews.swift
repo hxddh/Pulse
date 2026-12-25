@@ -220,11 +220,32 @@ package struct MarkdownMessageView: View {
     }
 }
 
-// MARK: - Native NSTextView Unified Diff Viewer (True Multi-Line Selection & 60fps Scroll)
+// MARK: - Native NSTextView Unified Diff Viewer (Dual Line Numbers, Hunk Navigation & 60fps Scroll)
 
 package struct NativeDiffView: NSViewRepresentable {
     let patch: String
     let selectedFile: String?
+    let hunkNonce: Int
+    let hunkDelta: Int
+
+    package init(patch: String, selectedFile: String?, hunkNonce: Int = 0, hunkDelta: Int = 0) {
+        self.patch = patch
+        self.selectedFile = selectedFile
+        self.hunkNonce = hunkNonce
+        self.hunkDelta = hunkDelta
+    }
+
+    package final class Coordinator {
+        var lastPatch: String = ""
+        var lastFile: String?
+        var hunkRanges: [NSRange] = []
+        var currentHunkIndex: Int = -1
+        var lastHunkNonce: Int = 0
+    }
+
+    package func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     package func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
@@ -251,11 +272,32 @@ package struct NativeDiffView: NSViewRepresentable {
 
     package func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
-        let filtered = filterPatch(patch, file: selectedFile)
-        let attributed = Self.colorize(diff: filtered)
-        if textView.attributedString() != attributed {
+        let coord = context.coordinator
+
+        if coord.lastPatch != patch || coord.lastFile != selectedFile {
+            coord.lastPatch = patch
+            coord.lastFile = selectedFile
+            let filtered = filterPatch(patch, file: selectedFile)
+            let (attributed, hunks) = Self.colorizeWithLineNumbers(diff: filtered)
+            coord.hunkRanges = hunks
+            coord.currentHunkIndex = -1
             textView.textStorage?.setAttributedString(attributed)
             textView.scrollToBeginningOfDocument(nil)
+        }
+
+        if hunkNonce != coord.lastHunkNonce {
+            coord.lastHunkNonce = hunkNonce
+            let count = coord.hunkRanges.count
+            if count > 0 {
+                if coord.currentHunkIndex < 0 {
+                    coord.currentHunkIndex = hunkDelta >= 0 ? 0 : count - 1
+                } else {
+                    coord.currentHunkIndex = (coord.currentHunkIndex + hunkDelta + count) % count
+                }
+                let targetRange = coord.hunkRanges[coord.currentHunkIndex]
+                textView.scrollRangeToVisible(targetRange)
+                textView.showFindIndicator(for: targetRange)
+            }
         }
     }
 
@@ -272,37 +314,112 @@ package struct NativeDiffView: NSViewRepresentable {
         return matched.isEmpty ? full : matched.joined(separator: "\n")
     }
 
-    private static func colorize(diff: String) -> NSAttributedString {
+    private static func colorizeWithLineNumbers(diff: String) -> (NSAttributedString, [NSRange]) {
         let font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
         let boldFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold)
+        let gutterFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
         let result = NSMutableAttributedString()
+        var hunks: [NSRange] = []
 
         let addBg = NSColor.systemGreen.withAlphaComponent(0.14)
         let delBg = NSColor.systemRed.withAlphaComponent(0.14)
         let hunkBg = NSColor.systemBlue.withAlphaComponent(0.10)
+        let gutterColor = NSColor.tertiaryLabelColor
+
+        var oldLine = 0
+        var newLine = 0
+        var inHunk = false
 
         let lines = diff.split(separator: "\n", omittingEmptySubsequences: false)
         for (idx, rawLine) in lines.enumerated() {
-            let line = String(rawLine) + (idx + 1 < lines.count ? "\n" : "")
-            var attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: NSColor.labelColor,
-            ]
-            if line.hasPrefix("diff --git ") || line.hasPrefix("+++ ") || line.hasPrefix("--- ") {
-                attrs[.font] = boldFont
-                attrs[.foregroundColor] = NSColor.secondaryLabelColor
-            } else if line.hasPrefix("@@") {
-                attrs[.foregroundColor] = NSColor.systemBlue
-                attrs[.backgroundColor] = hunkBg
-            } else if line.hasPrefix("+") {
-                attrs[.foregroundColor] = NSColor.systemGreen
-                attrs[.backgroundColor] = addBg
-            } else if line.hasPrefix("-") {
-                attrs[.foregroundColor] = NSColor.systemRed
-                attrs[.backgroundColor] = delBg
+            let text = String(rawLine)
+            let newline = idx + 1 < lines.count ? "\n" : ""
+
+            if text.hasPrefix("diff --git ") || text.hasPrefix("+++ ") || text.hasPrefix("--- ") || text.hasPrefix("index ") || text.hasPrefix("new file") || text.hasPrefix("deleted file") {
+                inHunk = false
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: boldFont,
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                ]
+                result.append(NSAttributedString(string: text + newline, attributes: attrs))
+                continue
             }
-            result.append(NSAttributedString(string: line, attributes: attrs))
+
+            if text.hasPrefix("@@") {
+                if let (o, n) = parseHunkHeader(text) {
+                    oldLine = o
+                    newLine = n
+                    inHunk = true
+                }
+                let startLoc = result.length
+                let full = "          │ " + text + newline
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: NSColor.systemBlue,
+                    .backgroundColor: hunkBg,
+                ]
+                result.append(NSAttributedString(string: full, attributes: attrs))
+                hunks.append(NSRange(location: startLoc, length: (full as NSString).length))
+                continue
+            }
+
+            if inHunk {
+                let gutter: String
+                var codeAttrs: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: NSColor.labelColor,
+                ]
+                var bgColor: NSColor?
+
+                if text.hasPrefix("+") {
+                    gutter = String(format: "     %4d │ ", newLine)
+                    newLine += 1
+                    codeAttrs[.foregroundColor] = NSColor.systemGreen
+                    bgColor = addBg
+                } else if text.hasPrefix("-") {
+                    gutter = String(format: "%4d      │ ", oldLine)
+                    oldLine += 1
+                    codeAttrs[.foregroundColor] = NSColor.systemRed
+                    bgColor = delBg
+                } else if text.hasPrefix("\\") {
+                    gutter = "          │ "
+                    codeAttrs[.foregroundColor] = NSColor.tertiaryLabelColor
+                } else {
+                    gutter = String(format: "%4d %4d │ ", oldLine, newLine)
+                    oldLine += 1
+                    newLine += 1
+                }
+
+                var gutterAttrs: [NSAttributedString.Key: Any] = [
+                    .font: gutterFont,
+                    .foregroundColor: gutterColor,
+                ]
+                if let bgColor {
+                    gutterAttrs[.backgroundColor] = bgColor
+                    codeAttrs[.backgroundColor] = bgColor
+                }
+                result.append(NSAttributedString(string: gutter, attributes: gutterAttrs))
+                result.append(NSAttributedString(string: text + newline, attributes: codeAttrs))
+            } else {
+                result.append(NSAttributedString(string: text + newline, attributes: [
+                    .font: font,
+                    .foregroundColor: NSColor.labelColor,
+                ]))
+            }
         }
-        return result
+        return (result, hunks)
+    }
+
+    private static func parseHunkHeader(_ header: String) -> (Int, Int)? {
+        // Parses `@@ -oldStart[,oldCount] +newStart[,newCount] @@`
+        let pattern = #"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: header, range: NSRange(header.startIndex..<header.endIndex, in: header)),
+              let oldRange = Range(match.range(at: 1), in: header),
+              let newRange = Range(match.range(at: 2), in: header),
+              let oldVal = Int(header[oldRange]),
+              let newVal = Int(header[newRange])
+        else { return nil }
+        return (oldVal, newVal)
     }
 }

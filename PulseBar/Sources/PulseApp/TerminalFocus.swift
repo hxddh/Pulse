@@ -104,6 +104,44 @@ package actor TerminalFocus {
         return .failed
     }
 
+    /// Opens a specific changed file from the Diff viewer inside an ALREADY-RUNNING editor/IDE.
+    /// Never cold-launches an unrunning IDE (hard invariant).
+    package func openFileInRunningEditor(filePath: String, preferredHostBundle: String? = nil) async -> Bool {
+        guard FileManager.default.fileExists(atPath: filePath) else { return false }
+        var candidates: [String] = []
+        if let preferredHostBundle, !preferredHostBundle.isEmpty, Self.editorBundles.contains(preferredHostBundle) {
+            candidates.append(preferredHostBundle)
+        }
+        candidates.append(contentsOf: Self.editorBundles)
+
+        guard let appURL = await runningAppBundleURL(bundleIDs: candidates) else { return false }
+        let fileURL = URL(fileURLWithPath: filePath, isDirectory: false)
+        return await MainActor.run {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.open([fileURL], withApplicationAt: appURL, configuration: config, completionHandler: nil)
+            return true
+        }
+    }
+
+    private static let editorBundles: [String] = [
+        "com.todesktop.230313mzl4w4u92", // Cursor
+        "com.microsoft.VSCode",
+        "com.microsoft.VSCodeInsiders",
+        "com.exafunction.windsurf",
+        "dev.zed.Zed",
+        "com.apple.dt.Xcode",
+        "com.jetbrains.fleet",
+        "com.jetbrains.intellij",
+        "com.jetbrains.pycharm",
+        "com.jetbrains.WebStorm",
+        "com.jetbrains.goland",
+        "com.jetbrains.CLion",
+        "com.jetbrains.rustrover",
+        "com.panic.Nova",
+        "com.sublimetext.4",
+    ]
+
     // MARK: - Multiplexers & CLI Terminals
 
     private func focusTmux(pane: String, socket: String?, outerBundles: [String]) async -> Bool {

@@ -83,4 +83,32 @@ struct GitDiffEngineTests {
         #expect(!FileManager.default.fileExists(atPath: marker.path))
         #expect(GitDiffEngine.quickBranch(cwd: dir.path) == "main")
     }
+
+    @Test("Cross-worktree radar detects overlapping file edits in linked Git worktrees")
+    func crossWorktreeCollisionDetection() async throws {
+        let mainRepo = try await makeRepo()
+        let peerWT = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pulse-wt-peer-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: peerWT)
+            try? FileManager.default.removeItem(at: mainRepo)
+        }
+
+        try await runGit(mainRepo, "worktree", "add", "-b", "feat/auth", peerWT.path)
+
+        let t0: Int64 = 1_700_000_000_000
+        let baseline = await GitDiffEngine.captureBaseline(cwd: mainRepo.path, nowMs: t0)
+
+        // Both worktrees modify keep.txt simultaneously!
+        try "line1\nline2\nmain-edit\n".write(to: mainRepo.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
+        try "line1\nline2\npeer-edit\n".write(to: peerWT.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
+
+        let peers = [GitDiffEngine.PeerWorktreeSession(agent: "Codex", cwd: peerWT.path)]
+        let diff = await GitDiffEngine.measureTurn(cwd: mainRepo.path, baseline: baseline, peerSessions: peers, nowMs: t0 + 2000)
+        #expect(diff != nil)
+        #expect(diff!.worktreeCollisions.count == 1)
+        #expect(diff!.worktreeCollisions[0].agent == "Codex")
+        #expect(diff!.worktreeCollisions[0].branch == "feat/auth")
+        #expect(diff!.worktreeCollisions[0].files == ["keep.txt"])
+    }
 }

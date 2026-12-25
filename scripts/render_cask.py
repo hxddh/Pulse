@@ -21,7 +21,7 @@ TEMPLATE = """cask "pulse" do
   homepage "https://github.com/hxddh/Pulse"
 
   depends_on arch: :arm64
-  depends_on macos: ">= :sequoia"
+  depends_on macos: ">= :tahoe"
 
   app "Pulse.app"
 

@@ -143,6 +143,35 @@ private struct SettingsRootView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Section(l.cliSectionTitle) {
+                HStack {
+                    switch store.cliSymlinkState {
+                    case .installed:
+                        Label("~/.local/bin/pulse", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .font(.callout.monospaced())
+                        Spacer()
+                        Button(l.cliRemoveButton) {
+                            store.removeCLISymlink()
+                        }
+                    case .notInstalled:
+                        Text(l.isZh ? "未安装命令行软链" : "CLI symlink not installed")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button(l.cliInstallButton) {
+                            store.installCLISymlink()
+                        }
+                    case .conflict(let reason):
+                        Text(reason)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                Text(l.cliHint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
     }
@@ -315,12 +344,13 @@ private struct SettingsRootView: View {
             Text("\(PulseVersion.displayVersion) · \(PulseVersion.distributionChannel) · \(PulseVersion.gitCommit)")
                 .font(.caption.monospaced())
                 .foregroundStyle(PulseVersion.distributionChannel == "stable" ? Color.secondary : Color.orange)
-            Text(l.isZh ? "macOS 菜单栏外周灯与 Agent 交付收件箱 · 本地运行，零网络请求" : "macOS menu-bar lamp & Agent Inbox · 100% local, zero network")
+            Text(l.isZh ? "macOS 26 (Tahoe) · Apple Silicon 原生 Agent 交付收件箱 · 本地运行，零网络请求" : "macOS 26 (Tahoe) · Apple Silicon native Agent Inbox · 100% local, zero network")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Button(l.releasesLink) {
                 NSWorkspace.shared.open(PulseVersion.releasesURL)
             }
+            .buttonStyle(.glass)
             Spacer()
         }
         .frame(maxWidth: .infinity)

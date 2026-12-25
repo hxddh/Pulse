@@ -3,9 +3,9 @@ import Observation
 import PulseKit
 import SwiftUI
 
-/// Custom borderless floating NSPanel replacing the brittle NSPopover + ChangesWindowController split.
+/// Custom borderless floating NSPanel built natively on macOS 26 Liquid Glass (`NSGlassEffectView`).
 /// Smoothly resizes between Compact (420pt) and Split-View (880pt), supports Pin mode,
-/// native macOS 15 vibrancy / macOS 26 Liquid Glass, and clean focus restoration.
+/// native Space anchoring, and clean focus restoration.
 @MainActor
 package final class InboxPanelController: NSObject, NSWindowDelegate {
     private let store: AppStore
@@ -65,17 +65,36 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
         previousApp = nil
     }
 
-    // MARK: - Panel Setup
+    // MARK: - Panel Setup (Native macOS 26 Liquid Glass)
 
     private func ensurePanel() -> KeyablePanel {
         if let panel { return panel }
 
         let view = InboxView(store: store)
         let hc = NSHostingController(rootView: view)
+        // Prevent SwiftUI intrinsic sizing from fighting NSPanel resize / glass edges.
+        hc.sizingOptions = []
         self.hosting = hc
 
+        let initialSize = hc.sizeThatFits(in: NSSize(width: 920, height: 640))
+        let initialRect = NSRect(
+            x: 0,
+            y: 0,
+            width: max(420, initialSize.width),
+            height: max(210, initialSize.height)
+        )
+
+        // Assemble NSGlassEffectView + hosted SwiftUI content BEFORE attaching to NSPanel
+        // to avoid implicit layout animation conflicts during first presentation.
+        let glass = NSGlassEffectView(frame: initialRect)
+        glass.style = .regular
+        glass.cornerRadius = 18
+        hc.view.frame = glass.bounds
+        hc.view.autoresizingMask = [.width, .height]
+        glass.contentView = hc.view
+
         let p = KeyablePanel(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 320),
+            contentRect: initialRect,
             styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -83,39 +102,19 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
         p.delegate = self
         p.isFloatingPanel = true
         p.level = .statusBar
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
+        p.contentView = glass
 
-        // Native translucent macOS container with crisp rounded corners.
-        let visual = NSVisualEffectView()
-        visual.material = .popover
-        visual.blendingMode = .behindWindow
-        visual.state = .active
-        visual.wantsLayer = true
-        visual.layer?.cornerRadius = 14
-        visual.layer?.masksToBounds = true
-        visual.layer?.borderWidth = 0.5
-        visual.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.45).cgColor
-
-        hc.view.translatesAutoresizingMaskIntoConstraints = false
-        visual.addSubview(hc.view)
-        NSLayoutConstraint.activate([
-            hc.view.leadingAnchor.constraint(equalTo: visual.leadingAnchor),
-            hc.view.trailingAnchor.constraint(equalTo: visual.trailingAnchor),
-            hc.view.topAnchor.constraint(equalTo: visual.topAnchor),
-            hc.view.bottomAnchor.constraint(equalTo: visual.bottomAnchor),
-        ])
-
-        p.contentView = visual
         self.panel = p
         return p
     }
 
     private func positionPanel(_ panel: NSPanel, animated: Bool) {
         guard let hosting else { return }
-        let targetSize = hosting.view.fittingSize
+        let targetSize = hosting.sizeThatFits(in: NSSize(width: 920, height: 640))
         let width = max(420, targetSize.width)
         let height = max(210, targetSize.height)
 
@@ -146,7 +145,11 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
         withObservationTracking {
             _ = store.isExpanded
             _ = store.projection.items.count
+            _ = store.projection.reviewedHistory.count
             _ = store.quietExpanded
+            _ = store.reviewedExpanded
+            _ = store.isFiltering
+            _ = store.filterText
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, let panel = self.panel, panel.isVisible else { return }

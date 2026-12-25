@@ -65,8 +65,21 @@ package enum HookReceiver {
         if args.contains("--ping") {
             return runPing(directory: directory, nowMs: nowMs)
         }
-        if args.contains("--status") {
+        if args.contains("--status") || args.first == "status" {
             let output = StatusCLI.render(arguments: args, directory: directory, nowMs: nowMs)
+            if !output.isEmpty {
+                try? FileHandle.standardOutput.write(contentsOf: Data((output + "\n").utf8))
+            }
+            return 0
+        }
+        if args.first == "doctor" || args.contains("--doctor") {
+            let output = StatusCLI.renderDoctor(directory: directory, nowMs: nowMs)
+            try? FileHandle.standardOutput.write(contentsOf: Data((output + "\n").utf8))
+            return 0
+        }
+        if args.first == "diff" || args.contains("--diff") {
+            let query = args.dropFirst().first { !$0.hasPrefix("-") }
+            let output = StatusCLI.renderDiff(query: query, directory: directory, nowMs: nowMs)
             if !output.isEmpty {
                 try? FileHandle.standardOutput.write(contentsOf: Data((output + "\n").utf8))
             }
@@ -348,5 +361,99 @@ package enum StatusCLI {
         case .active(let c): return "working \(c)"
         case .quiet: return "quiet"
         }
+    }
+
+    /// `pulse doctor` — concise local health check (SQLite, launcher, hook ping, active sessions).
+    package static func renderDoctor(
+        directory: URL = SQLiteStore.defaultDirectory(),
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> String {
+        var lines: [String] = ["Pulse Doctor"]
+        let dbPath = directory.appendingPathComponent("pulse.sqlite").path
+        let launcherPath = directory.appendingPathComponent("pulse-hook").path
+        let pingPath = directory.appendingPathComponent("hook-ping").path
+
+        lines.append("  data_dir: \(directory.path)")
+        lines.append("  launcher: \(FileManager.default.isExecutableFile(atPath: launcherPath) ? "OK (\(launcherPath))" : "missing")")
+        if let pingRaw = try? String(contentsOfFile: pingPath, encoding: .utf8),
+           let pingMs = Int64(pingRaw.trimmingCharacters(in: .whitespacesAndNewlines))
+        {
+            let ageSec = max(0, (nowMs - pingMs) / 1000)
+            lines.append("  hook_ping: OK (\(ageSec)s ago)")
+        } else {
+            lines.append("  hook_ping: not yet tested (run `pulse-hook --ping`)")
+        }
+
+        guard let store = try? SQLiteStore(directory: directory) else {
+            lines.append("  sqlite: FAILED to open \(dbPath)")
+            return lines.joined(separator: "\n")
+        }
+        let diag = store.diagnostics()
+        lines.append("  sqlite: OK (\(diag.eventCount) events, lastSeq=\(diag.lastSeq), \(diag.databaseBytes) bytes)")
+
+        var book = SessionBook()
+        if let snap = try? store.loadSnapshot() {
+            book.load(snap.sessions)
+            if let tail = try? store.readEvents(afterSeq: snap.lastSeq) {
+                for ev in tail { book.apply(ev) }
+            }
+        } else if let all = try? store.readEvents(afterSeq: 0) {
+            for ev in all { book.apply(ev) }
+        }
+        book.tick(nowMs: nowMs)
+        let proj = book.project(nowMs: nowMs)
+        lines.append("  sessions: waiting=\(proj.waitingCount) ready=\(proj.readyCount) working=\(proj.workingCount) quiet=\(proj.quietCount)")
+        if !diag.agents.isEmpty {
+            lines.append("  agents_heard:")
+            for agent in diag.agents.keys.sorted() {
+                if let d = diag.agents[agent] {
+                    let last = d.lastHeardEvent ?? "none"
+                    let age = d.lastHeardMs.map { "\(max(0, (nowMs - $0) / 1000))s ago" } ?? "never"
+                    lines.append("    - \(agent.rawValue): last=\(last) (\(age))")
+                }
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// `pulse diff [query]` — prints the latest cached TurnDiff matching optional query (agent, project, title, or key).
+    package static func renderDiff(
+        query: String? = nil,
+        directory: URL = SQLiteStore.defaultDirectory(),
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> String {
+        guard let store = try? SQLiteStore(directory: directory) else { return "" }
+        var book = SessionBook()
+        if let snap = try? store.loadSnapshot() {
+            book.load(snap.sessions)
+            if let tail = try? store.readEvents(afterSeq: snap.lastSeq) {
+                for ev in tail { book.apply(ev) }
+            }
+        } else if let all = try? store.readEvents(afterSeq: 0) {
+            for ev in all { book.apply(ev) }
+        }
+        book.tick(nowMs: nowMs)
+        let proj = book.project(nowMs: nowMs)
+
+        let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let candidates = proj.items.filter { item in
+            guard !needle.isEmpty else { return true }
+            let hay = [
+                item.record.agent.rawValue,
+                item.record.displayTitle,
+                item.record.projectName ?? "",
+                item.record.branch ?? "",
+                item.record.key.description,
+            ].joined(separator: " ").lowercased()
+            return hay.contains(needle)
+        }
+
+        for item in candidates {
+            if let diff = try? store.loadDiff(forKey: item.record.key), !diff.unifiedPatch.isEmpty {
+                let header = "# \(item.record.agent.displayName) · \(item.record.displayTitle) (\(diff.summary.fileCount) files, +\(diff.summary.additions) -\(diff.summary.deletions))\n"
+                return header + diff.unifiedPatch
+            }
+        }
+        return needle.isEmpty ? "No cached turn diff available." : "No cached turn diff matching '\(needle)'."
     }
 }

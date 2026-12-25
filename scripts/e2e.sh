@@ -74,4 +74,17 @@ assert s["lamp"] == "ready", f"expected ready, got {s}"
 assert s["ready"] == 1, s
 PY
 
-echo "e2e OK (install -> ping -> wait -> tool -> ready verified via SQLite)"
+# 4. Verify v48 CLI subcommands (`status --json` & `doctor`).
+CLI_STATUS="$("$LAUNCHER" status --json)"
+python3 - "$CLI_STATUS" <<'PY'
+import json, sys
+s = json.loads(sys.argv[1])
+assert s["lamp"] == "ready", f"expected ready in status --json, got {s}"
+assert s["ready"] == 1, s
+PY
+
+DOCTOR_OUT="$("$LAUNCHER" doctor)"
+grep -q "sqlite: OK" <<<"$DOCTOR_OUT" || { echo "error: doctor missing sqlite OK: $DOCTOR_OUT" >&2; exit 1; }
+grep -q "ready=1" <<<"$DOCTOR_OUT" || { echo "error: doctor missing ready=1: $DOCTOR_OUT" >&2; exit 1; }
+
+echo "e2e OK (install -> ping -> wait -> tool -> ready -> status/doctor verified via SQLite)"
