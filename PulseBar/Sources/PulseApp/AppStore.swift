@@ -515,12 +515,12 @@ package final class AppStore {
     private func bootstrapFromStore() {
         guard let db else { return }
         ioQueue.async { [weak self] in
-            let snap = (try? db.loadSnapshot()) ?? ([], 0)
-            let tail = (try? db.readEvents(afterSeq: snap.lastSeq)) ?? []
+            let (sessions, lastSeq) = (try? db.loadSnapshot()) ?? ([], 0)
+            let tail = (try? db.readEvents(afterSeq: lastSeq)) ?? []
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.book.load(snap.sessions)
-                self.lastAppliedSeq = snap.lastSeq
+                self.book.load(sessions)
+                self.lastAppliedSeq = lastSeq
                 for ev in tail {
                     self.book.apply(ev)
                     self.lastAppliedSeq = max(self.lastAppliedSeq, ev.seq)

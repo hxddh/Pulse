@@ -145,7 +145,14 @@ package final class SingleInstanceGuard {
         let lockPath = directory.appendingPathComponent("pulse.lock").path
         let fd = Darwin.open(lockPath, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { return true }
-        if Darwin.flock(fd, LOCK_EX | LOCK_NB) == 0 {
+        var fl = Darwin.flock(
+            l_start: 0,
+            l_len: 0,
+            l_pid: 0,
+            l_type: Int16(F_WRLCK),
+            l_whence: Int16(SEEK_SET)
+        )
+        if Darwin.fcntl(fd, F_SETLK, &fl) == 0 {
             self.lockFD = fd
             return true
         }
