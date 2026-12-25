@@ -119,7 +119,11 @@ package struct L10n: Sendable {
     }
 
     package func verificationLabel(_ signal: VerificationSignal) -> String {
-        let mark = signal.passed ? (isZh ? "通过" : "passed") : (isZh ? "失败" : "failed")
+        let mark: String = switch signal.status {
+        case .passed: isZh ? "通过" : "passed"
+        case .failed: isZh ? "失败" : "failed"
+        case .ran: isZh ? "已运行" : "ran"
+        }
         return "\(signal.command) · \(mark)"
     }
 
@@ -138,13 +142,37 @@ package struct L10n: Sendable {
 
     package func durationText(ms: Int64) -> String? {
         let sec = ms / 1000
-        guard sec >= 60 else { return nil }
+        guard sec >= 1 else { return nil }
+        if sec < 60 { return isZh ? "\(sec)秒" : "\(sec)s" }
         let mins = sec / 60
-        if mins < 60 { return isZh ? "用时 \(mins)分钟" : "\(mins)m" }
+        let remSec = sec % 60
+        if mins < 60 {
+            if remSec == 0 { return isZh ? "\(mins)分钟" : "\(mins)m" }
+            return isZh ? "\(mins)分\(remSec)秒" : "\(mins)m \(remSec)s"
+        }
         let hours = mins / 60
         let remMins = mins % 60
-        if remMins == 0 { return isZh ? "用时 \(hours)小时" : "\(hours)h" }
-        return isZh ? "用时 \(hours)小时\(remMins)分" : "\(hours)h \(remMins)m"
+        if remMins == 0 { return isZh ? "\(hours)小时" : "\(hours)h" }
+        return isZh ? "\(hours)小时\(remMins)分" : "\(hours)h \(remMins)m"
+    }
+
+    package func localizedCaveat(_ raw: String) -> String {
+        guard isZh else { return raw }
+        switch raw {
+        case "installed — nothing heard yet":
+            return "已安装，尚未收到事件"
+        case "installed — approve in Codex /hooks if quiet":
+            return "已安装——如无响应请在 Codex 内运行 /hooks 信任"
+        case "hooks disabled", "hooks disabled (disableAllHooks)":
+            return "Hook 已被用户配置禁用"
+        case "blocked by managed policy":
+            return "被组织策略拦截"
+        default:
+            if raw.hasPrefix("shadowed by ") {
+                return "被 \(raw.dropFirst("shadowed by ".count)) 覆盖"
+            }
+            return raw
+        }
     }
 
     // MARK: - Actions & Labels
@@ -158,27 +186,29 @@ package struct L10n: Sendable {
     package var copyText: String { isZh ? "复制" : "Copy" }
     package var copiedToast: String { isZh ? "已复制到剪贴板" : "Copied to clipboard" }
     package var copiedAttachToast: String { isZh ? "已复制接入命令，粘贴到任意终端即可接入" : "Copied attach command — paste into any terminal" }
-    package var summaryTab: String { isZh ? "总结" : "Summary" }
-    package var diffTab: String { isZh ? "改动" : "Changes" }
-    package var expandReview: String { isZh ? "展开审阅" : "Review" }
+    package var summaryTab: String { isZh ? "简报" : "Brief" }
+    package var diffTab: String { isZh ? "代码改动" : "Changes" }
+    package var terminalTab: String { isZh ? "实时终端" : "Live Terminal" }
+    package var expandReview: String { isZh ? "打开工作台" : "Workbench" }
     package var collapseReview: String { isZh ? "收起" : "Compact" }
     package var pinPanel: String { isZh ? "置顶固定" : "Pin" }
     package var unpinPanel: String { isZh ? "取消固定" : "Unpin" }
     package var settingsMenu: String { isZh ? "Pulse 设置…" : "Pulse Settings…" }
     package var quitMenu: String { isZh ? "退出 Pulse" : "Quit Pulse" }
-    package var openPulse: String { isZh ? "打开 Pulse" : "Open Pulse" }
+    package var openPulse: String { isZh ? "打开快速弹窗" : "Open Quick Popover" }
+    package var openWorkbench: String { isZh ? "打开指挥台窗口" : "Open Workbench Window" }
     package var jumpOldestWait: String { isZh ? "跳到最早等待" : "Jump to Oldest Wait" }
     package var mute30m: String { isZh ? "静音 30 分钟" : "Mute for 30 Minutes" }
     package var mute1h: String { isZh ? "静音 1 小时" : "Mute for 1 Hour" }
     package var unmute: String { isZh ? "恢复通知" : "Resume Notifications" }
     package var emptyTitle: String { isZh ? "当前没有活动中的编码 Agent" : "No active coding agents" }
-    package var emptySubtitle: String { isZh ? "启动 Claude Code、Codex、Cursor 或 OpenCode 后，结果会自动出现在这里。" : "Start Claude Code, Codex, Cursor, or OpenCode and results will appear here." }
+    package var emptySubtitle: String { isZh ? "启动 Claude Code、Codex、Cursor 或 OpenCode 后，会话会实时出现在这里。" : "Start Claude Code, Codex, Cursor, or OpenCode and live sessions will appear here." }
     package func quietFoldLabel(_ count: Int) -> String {
-        isZh ? "\(count) 个安静的" : (count == 1 ? "1 quiet" : "\(count) quiet")
+        isZh ? "安静会话 (\(count))" : "Quiet (\(count))"
     }
     package func sharedFolderNotice(_ peers: [String]) -> String {
         let joined = peers.joined(separator: "、")
-        return isZh ? "与 \(joined) 在同一个文件夹里" : "Sharing folder with \(peers.joined(separator: ", "))"
+        return isZh ? "与 \(joined) 共享同一目录" : "Sharing folder with \(peers.joined(separator: ", "))"
     }
 
     // Settings
@@ -186,13 +216,13 @@ package struct L10n: Sendable {
     package var tabAgents: String { isZh ? "Agent" : "Agents" }
     package var tabAbout: String { isZh ? "关于" : "About" }
     package var launchAtLogin: String { isZh ? "登录时自动打开" : "Launch at Login" }
-    package var globalShortcut: String { isZh ? "全局快捷键开关面板" : "Toggle Inbox with Global Shortcut" }
-    package var notifyLongTurns: String { isZh ? "长任务完成或出错时通知" : "Notify when long turns finish or fail" }
-    package var transcriptEnrichment: String { isZh ? "只读本地会话补全" : "Read-only local session enrichment" }
+    package var globalShortcut: String { isZh ? "全局快捷键开关面板" : "Toggle Pulse with Global Shortcut" }
+    package var notifyLongTurns: String { isZh ? "长任务完成或出错时通知" : "Notify when turns finish or fail" }
+    package var transcriptEnrichment: String { isZh ? "只读本地会话补全与上下文监测" : "Read-only transcript enrichment & context %" }
     package var transcriptEnrichmentHint: String {
         isZh
-            ? "当厂商 Hook 缺少标题或静默出错时（如 Codex、启动前已打开的 Claude 会话），以只读方式补全信息。"
-            : "Gracefully backfills missing titles or silent errors from local Claude/Codex JSONL files when hooks omit them."
+            ? "以只读方式解析 Claude/Codex 本地 JSONL，补全标题、静默报错、模型名与上下文窗口占用百分比。"
+            : "Reads local Claude/Codex JSONL files (read-only) to backfill titles, silent errors, model name, and context usage %."
     }
     package var connectAll: String { isZh ? "全部连接" : "Connect All" }
     package var disconnectAll: String { isZh ? "全部断开" : "Disconnect All" }
@@ -204,21 +234,21 @@ package struct L10n: Sendable {
     package var tier2Title: String { isZh ? "声明式扩展（Tier 2）" : "Declarative Profiles (Tier 2)" }
     package var noWaitsSupported: String { isZh ? "不报告等待" : "Doesn't report waits" }
 
-    // v48 Review Craft, Undo, Filter, Live Trail, Worktree Radar & CLI
+    // v48 & v49 Cockpit Actions
     package var undoAction: String { isZh ? "撤销" : "Undo" }
     package var undoneToast: String { isZh ? "已撤销" : "Undone" }
     package var markedSeenToast: String { isZh ? "已验收" : "Marked seen" }
     package var dismissedToast: String { isZh ? "已忽略等待" : "Dismissed wait" }
     package var restoreToInbox: String { isZh ? "放回待验收" : "Restore" }
     package func reviewedFoldLabel(_ count: Int) -> String {
-        isZh ? "今日已验收 (\(count))" : "Reviewed Today (\(count))"
+        isZh ? "已验收历史 (\(count))" : "Reviewed History (\(count))"
     }
-    package var filterPlaceholder: String { isZh ? "筛选项目、分支或标题… (Esc 清除)" : "Filter project, branch, or title… (Esc)" }
+    package var filterPlaceholder: String { isZh ? "搜索会话、项目、分支或历史… (Esc)" : "Search sessions, projects, branches, history… (Esc)" }
     package var openInEditor: String { isZh ? "在编辑器打开" : "Open in Editor" }
     package var noRunningEditorToast: String { isZh ? "未检测到运行中的编辑器" : "No running editor detected" }
     package var prevHunkHelp: String { isZh ? "上一处改动 ([)" : "Previous hunk ([)" }
     package var nextHunkHelp: String { isZh ? "下一处改动 (])" : "Next hunk (])" }
-    package var recentStepsTitle: String { isZh ? "本轮执行轨迹" : "Recent Steps" }
+    package var recentStepsTitle: String { isZh ? "本轮执行轨迹" : "Execution Timeline" }
     package func worktreeCollisionNotice(_ collision: WorktreeCollision) -> String {
         let branchText = collision.branch.map { " (\($0))" } ?? ""
         let previewFiles = collision.files.prefix(3).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
@@ -235,4 +265,22 @@ package struct L10n: Sendable {
             ? "支持 `pulse status [--json | --tmux]`、`pulse doctor` 与 `pulse diff`，便于集成到 tmux / SketchyBar / Raycast。"
             : "Provides `pulse status [--json | --tmux]`, `pulse doctor`, and `pulse diff` for tmux, SketchyBar, and Raycast."
     }
+
+    // v49 Actionable Cockpit Copy
+    package var approveAction: String { isZh ? "批准" : "Approve" }
+    package var denyAction: String { isZh ? "拒绝" : "Deny" }
+    package var interruptAction: String { isZh ? "中止 Ctrl-C" : "Stop Ctrl-C" }
+    package var sendFollowUpPlaceholder: String { isZh ? "向该会话发送追问… (⌘↩)" : "Send follow-up to session… (⌘↩)" }
+    package var queueNextPlaceholder: String { isZh ? "排队下一条指令（本轮结束后自动发送）… (⌘↩)" : "Queue next prompt (auto-sent when turn finishes)… (⌘↩)" }
+    package var sendAction: String { isZh ? "发送" : "Send" }
+    package var queueAction: String { isZh ? "入队" : "Queue" }
+    package var stageFileAction: String { isZh ? "暂存" : "Stage" }
+    package var revertFileAction: String { isZh ? "安全回滚" : "Safe Revert" }
+    package var refreshDiffAction: String { isZh ? "刷新改动" : "Refresh Diff" }
+    package var spawnWorktreeAction: String { isZh ? "派生 Worktree" : "Spawn Worktree" }
+    package var archiveSessionAction: String { isZh ? "归档隐藏" : "Archive" }
+    package var groupByProjectLabel: String { isZh ? "按项目分组" : "Group by Project" }
+    package var historySearchLabel: String { isZh ? "14 天历史检索" : "14-Day History Search" }
+    package var currentPromptTitle: String { isZh ? "本轮指令" : "Turn Prompt" }
+    package var commitsTitle: String { isZh ? "本轮提交" : "Commits" }
 }

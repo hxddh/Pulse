@@ -62,9 +62,11 @@ package enum ProcessMonitor {
             guard let exePath = executablePath(pid: pid) else { continue }
             let base = URL(fileURLWithPath: exePath).lastPathComponent.lowercased()
 
-            // Fast pre-filter: only pay for KERN_PROCARGS2 on known agents or script interpreters.
+            // Fast pre-filter: only pay for KERN_PROCARGS2 on known agents, versioned Claude installs, or script interpreters.
+            let lowerExe = exePath.lowercased()
             let candidate = knownAgentBasenames.contains(base)
                 || interpreterNames.contains(base)
+                || lowerExe.contains("/claude/versions/")
                 || base.contains("claude")
                 || base.contains("codex")
                 || base.contains("opencode")
@@ -101,6 +103,12 @@ package enum ProcessMonitor {
             ))
         }
         return found
+    }
+
+    /// Returns the process start time in epoch milliseconds (for PID-reuse protection on hook sessions).
+    package static func processStartMs(pid: Int32) -> Int64? {
+        guard pid > 1, let info = bsdInfo(pid: pid) else { return nil }
+        return Int64(info.pbi_start_tvsec) * 1000 + Int64(info.pbi_start_tvusec) / 1000
     }
 
     /// Walks up from `startPID` (used by `pulse-hook`) to find the enclosing agent process PID.
@@ -160,7 +168,12 @@ package enum ProcessMonitor {
             return nil
         }
 
-        // Direct binary match.
+        // Native versioned Claude installer (`~/.local/share/claude/versions/2.x.y`).
+        if lowerPath.contains("/claude/versions/") {
+            return .claude
+        }
+
+        // Direct binary match (handles platform-suffixed binaries like `codex-aarch64-apple-darwin`).
         if let direct = matchToken(exeBase) { return direct }
         if let direct = matchToken(firstBase) { return direct }
 
@@ -169,12 +182,25 @@ package enum ProcessMonitor {
             // Node's `process.title = "pi"` overwrites argv[0] leaving remaining args empty.
             if firstBase == "pi" { return .pi }
 
+            let valueFlags: Set<String> = [
+                "-r", "--require", "--loader", "--import", "--conditions", "--env-file",
+                "-C", "--cwd", "--config", "-e", "--eval", "-p", "--print",
+            ]
+            var skipNext = false
             for arg in argv.dropFirst() {
-                if arg.isEmpty || arg.hasPrefix("-") { continue }
+                if skipNext {
+                    skipNext = false
+                    continue
+                }
+                if arg.isEmpty { continue }
+                if arg.hasPrefix("-") {
+                    if valueFlags.contains(arg) { skipNext = true }
+                    continue
+                }
                 let scriptBase = URL(fileURLWithPath: arg).lastPathComponent.lowercased()
                 if let matched = matchToken(scriptBase) { return matched }
                 let lowerArg = arg.lowercased()
-                if lowerArg.contains("/@anthropic-ai/claude-code/") { return .claude }
+                if lowerArg.contains("/@anthropic-ai/claude-code/") || lowerArg.contains("/claude/versions/") { return .claude }
                 if lowerArg.contains("/@openai/codex/") { return .codex }
                 if lowerArg.contains("/opencode") { return .opencode }
                 if lowerArg.contains("/@github/copilot") { return .copilot }
@@ -244,13 +270,35 @@ package enum ProcessMonitor {
         case "copilot", "github-copilot": return .copilot
         case "pi": return .pi
         case "droid": return .droid
-        default: return nil
+        default:
+            if token.hasPrefix("codex-") { return .codex }
+            if token.hasPrefix("claude-") { return .claude }
+            if token.hasPrefix("opencode-") { return .opencode }
+            if token.hasPrefix("cursor-agent-") { return .cursor }
+            if token.hasPrefix("droid-") { return .droid }
+            return nil
         }
     }
 
     private static func firstSubcommand(_ args: [String]) -> String? {
+        let valueFlags: Set<String> = [
+            "-m", "--model", "-c", "--config", "-p", "--profile",
+            "-C", "--cd", "--cwd", "-s", "--sandbox", "-a", "--ask-for-approval",
+            "--approval-mode", "--reasoning-effort",
+        ]
+        var skipNext = false
         for arg in args {
-            if arg.isEmpty || arg.hasPrefix("-") { continue }
+            if skipNext {
+                skipNext = false
+                continue
+            }
+            if arg.isEmpty { continue }
+            if arg.hasPrefix("-") {
+                if !arg.contains("=") && valueFlags.contains(arg) {
+                    skipNext = true
+                }
+                continue
+            }
             return arg.lowercased()
         }
         return nil

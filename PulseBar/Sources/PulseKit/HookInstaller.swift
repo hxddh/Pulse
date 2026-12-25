@@ -8,6 +8,11 @@ package enum InstallState: Equatable, Sendable {
     case needsUpdate(reason: String)
     case notInstalled
     case failed(String)
+
+    package var isNeedsUpdate: Bool {
+        if case .needsUpdate = self { return true }
+        return false
+    }
 }
 
 package struct AgentConnection: Equatable, Sendable, Identifiable {
@@ -51,15 +56,28 @@ package final class HookInstaller: @unchecked Sendable {
     package let homeDirectory: URL
     package let pulseDirectory: URL
     package let runnerBinaryURL: URL
+    private var interactiveApproval: Bool
+    private var approvalTimeoutSec: Int
 
     package init(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         pulseDirectory: URL = SQLiteStore.defaultDirectory(),
-        runnerBinaryURL: URL? = nil
+        runnerBinaryURL: URL? = nil,
+        interactiveApproval: Bool = true,
+        approvalTimeoutSec: Int = 45
     ) {
         self.homeDirectory = homeDirectory
         self.pulseDirectory = pulseDirectory
         self.runnerBinaryURL = runnerBinaryURL ?? Self.defaultRunnerBinaryURL()
+        self.interactiveApproval = interactiveApproval
+        self.approvalTimeoutSec = max(10, min(120, approvalTimeoutSec))
+    }
+
+    package func configureApproval(enabled: Bool, timeoutSec: Int) {
+        queue.sync {
+            self.interactiveApproval = enabled
+            self.approvalTimeoutSec = max(10, min(120, timeoutSec))
+        }
     }
 
     package var launcherURL: URL {
@@ -273,10 +291,14 @@ package final class HookInstaller: @unchecked Sendable {
     }
 
     private func inspectUnlocked(_ agent: AgentID, diagnostic: AgentDiagnostic) -> AgentConnection {
-        let contract = AgentRegistry.contract(for: agent)
+        let contract = AgentRegistry.contract(
+            for: agent,
+            interactiveApproval: interactiveApproval,
+            approvalTimeoutSec: approvalTimeoutSec
+        )
         let present = isVendorPresentUnlocked(agent)
         let configURL = homeDirectory.appendingPathComponent(contract.configPath)
-        var caveat = checkCaveatUnlocked(contract: contract)
+        var caveat = checkCaveatUnlocked(agent: agent, contract: contract)
 
         guard FileManager.default.fileExists(atPath: configURL.path),
               let raw = try? String(contentsOf: configURL, encoding: .utf8)
@@ -331,7 +353,7 @@ package final class HookInstaller: @unchecked Sendable {
                 state = .failed("invalid JSON")
             }
 
-        case .nestedJSON, .versionedJSON:
+        case .nestedJSON(let asyncEntries, let syncEvents, _):
             do {
                 let obj = try JSONPatcher.parseObject(raw)
                 guard let hooks = obj["hooks"] as? [String: Any] else {
@@ -340,6 +362,7 @@ package final class HookInstaller: @unchecked Sendable {
                 }
                 var installedEvents: Set<String> = []
                 var launchers: Set<String> = []
+                var optionsDrifted = false
                 for (eventName, value) in hooks {
                     guard let arr = value as? [[String: Any]] else { continue }
                     for item in arr {
@@ -356,8 +379,55 @@ package final class HookInstaller: @unchecked Sendable {
                                 {
                                     installedEvents.insert(eventName)
                                     launchers.insert(path)
+                                    let isSyncExpected = syncEvents.contains(eventName)
+                                    let hasAsyncFlag = (sub["async"] as? Bool) == true
+                                    if asyncEntries && isSyncExpected && hasAsyncFlag {
+                                        optionsDrifted = true
+                                    }
+                                    if agent == .claude && eventName == "PermissionRequest" {
+                                        let hasSyncFlag = cmd.contains("--sync-decision")
+                                        if interactiveApproval != hasSyncFlag {
+                                            optionsDrifted = true
+                                        }
+                                    }
                                 }
                             }
+                        }
+                    }
+                }
+                let expectedEvents = Set(contract.events.map(\.name))
+                if installedEvents.isEmpty {
+                    state = .notInstalled
+                } else if launchers != [expectedLauncher] {
+                    state = .needsUpdate(reason: "points to another Pulse")
+                } else if installedEvents != expectedEvents {
+                    state = .needsUpdate(reason: "\(installedEvents.intersection(expectedEvents).count)/\(expectedEvents.count) events")
+                } else if optionsDrifted {
+                    state = .needsUpdate(reason: "hook options changed")
+                } else {
+                    state = .installed
+                }
+            } catch {
+                state = .failed("invalid JSON")
+            }
+
+        case .versionedJSON:
+            do {
+                let obj = try JSONPatcher.parseObject(raw)
+                guard let hooks = obj["hooks"] as? [String: Any] else {
+                    state = .notInstalled
+                    break
+                }
+                var installedEvents: Set<String> = []
+                var launchers: Set<String> = []
+                for (eventName, value) in hooks {
+                    guard let arr = value as? [[String: Any]] else { continue }
+                    for item in arr {
+                        if let cmd = item["command"] as? String,
+                           let path = JSONPatcher.extractPulseLauncherPath(from: cmd)
+                        {
+                            installedEvents.insert(eventName)
+                            launchers.insert(path)
                         }
                     }
                 }
@@ -390,7 +460,11 @@ package final class HookInstaller: @unchecked Sendable {
     }
 
     private func installUnlocked(_ agent: AgentID) throws {
-        let contract = AgentRegistry.contract(for: agent)
+        let contract = AgentRegistry.contract(
+            for: agent,
+            interactiveApproval: interactiveApproval,
+            approvalTimeoutSec: approvalTimeoutSec
+        )
         let configURL = homeDirectory.appendingPathComponent(contract.configPath)
         try FileManager.default.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
@@ -443,9 +517,13 @@ package final class HookInstaller: @unchecked Sendable {
             // Strip any previous Pulse entries cleanly (keeping user hooks in shared groups intact!).
             hooks = stripPulseNestedHooks(hooks)
 
+            let clampedTimeout = max(10, min(120, approvalTimeoutSec))
             for ev in contract.events {
                 var arr = (hooks[ev.name] as? [[String: Any]]) ?? []
-                let cmd = "\(JSONPatcher.shellQuote(launcherURL.path)) \(agent.rawValue) \(ev.name)"
+                var cmd = "\(JSONPatcher.shellQuote(launcherURL.path)) \(agent.rawValue) \(ev.name)"
+                if agent == .claude && interactiveApproval && ev.name == "PermissionRequest" {
+                    cmd += " --sync-decision --decision-timeout=\(clampedTimeout)"
+                }
                 var handler: [String: Any] = [
                     "type": "command",
                     "command": cmd,
@@ -481,7 +559,11 @@ package final class HookInstaller: @unchecked Sendable {
     }
 
     private func uninstallUnlocked(_ agent: AgentID) throws {
-        let contract = AgentRegistry.contract(for: agent)
+        let contract = AgentRegistry.contract(
+            for: agent,
+            interactiveApproval: interactiveApproval,
+            approvalTimeoutSec: approvalTimeoutSec
+        )
         let configURL = homeDirectory.appendingPathComponent(contract.configPath)
         var ledger = loadLedgerUnlocked()
         let entry = ledger.entries[agent.rawValue]
@@ -513,7 +595,9 @@ package final class HookInstaller: @unchecked Sendable {
                 try FileManager.default.removeItem(at: configURL)
             }
         case .ownedExecJSON:
-            try FileManager.default.removeItem(at: configURL)
+            if current.contains(launcherURL.path) || current.contains("pulse-hook") {
+                try FileManager.default.removeItem(at: configURL)
+            }
         case .versionedJSON:
             let (bom, _) = JSONPatcher.splitBOM(current)
             let crlf = current.contains("\r\n")
@@ -573,7 +657,7 @@ package final class HookInstaller: @unchecked Sendable {
         return result
     }
 
-    private func checkCaveatUnlocked(contract: AgentContract) -> String? {
+    private func checkCaveatUnlocked(agent: AgentID, contract: AgentContract) -> String? {
         // Check shadow config file (e.g. Droid ~/.factory/hooks.json overriding settings.json).
         if let shadow = contract.shadowConfigPath {
             let shadowURL = homeDirectory.appendingPathComponent(shadow)
@@ -581,7 +665,17 @@ package final class HookInstaller: @unchecked Sendable {
                 return "shadowed by ~/\(shadow)"
             }
         }
-        // Check BOM-safe JSON off-switches (disableAllHooks / allowManagedHooksOnly).
+        // Check Codex config.toml for explicitly disabled hooks feature flag.
+        if agent == .codex {
+            let codexConfig = homeDirectory.appendingPathComponent(".codex/config.toml")
+            if let toml = try? String(contentsOf: codexConfig, encoding: .utf8) {
+                let lowered = toml.lowercased()
+                if lowered.contains("codex_hooks = false") || lowered.contains("codex_hooks=false") {
+                    return "hooks disabled (codex_hooks = false)"
+                }
+            }
+        }
+        // Check BOM-safe JSON off-switches (disableAllHooks / hooksDisabled / allowManagedHooksOnly).
         for rawPath in contract.offSwitchPaths {
             let url = rawPath.hasPrefix("~/")
                 ? homeDirectory.appendingPathComponent(String(rawPath.dropFirst(2)))
@@ -589,7 +683,7 @@ package final class HookInstaller: @unchecked Sendable {
             guard let text = try? String(contentsOf: url, encoding: .utf8),
                   let obj = try? JSONPatcher.parseObject(text)
             else { continue }
-            if (obj["disableAllHooks"] as? Bool) == true {
+            if (obj["disableAllHooks"] as? Bool) == true || (obj["hooksDisabled"] as? Bool) == true {
                 return "hooks disabled (disableAllHooks)"
             }
             if (obj["allowManagedHooksOnly"] as? Bool) == true || (obj["strictPluginOnlyCustomization"] as? Bool) == true {

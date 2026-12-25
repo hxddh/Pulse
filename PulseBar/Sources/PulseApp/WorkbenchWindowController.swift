@@ -1,0 +1,104 @@
+import AppKit
+import Observation
+import PulseKit
+import SwiftUI
+
+/// Independent, resizable, movable native macOS 26 Review & Command Workbench window.
+/// Remembers its frame (`PulseWorkbenchWindow`), supports optional `.floating` pin without blocking Spotlight,
+/// and scopes keyboard shortcuts cleanly to itself.
+@MainActor
+package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
+    private let store: AppStore
+    private var window: NSWindow?
+    private var localKeyMonitor: Any?
+
+    package var isVisible: Bool {
+        window?.isVisible ?? false
+    }
+
+    package init(store: AppStore) {
+        self.store = store
+        super.init()
+    }
+
+    package func open(selectKey: SessionKey?, tab: DetailTab?) {
+        if let selectKey {
+            store.select(selectKey, tab: tab)
+        } else if let tab {
+            store.setActiveTab(tab)
+        }
+
+        let win = ensureWindow()
+        win.level = store.workbenchPinned ? .floating : .normal
+        NSApp.activate()
+        win.makeKeyAndOrderFront(nil)
+        store.workbenchOpen = true
+        installMonitors()
+        observePinState()
+    }
+
+    package func close() {
+        window?.close()
+    }
+
+    private func ensureWindow() -> NSWindow {
+        if let window { return window }
+
+        let view = WorkbenchView(store: store)
+        let hosting = NSHostingController(rootView: view)
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1120, height: 720),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "Pulse Workbench"
+        win.titleVisibility = .hidden
+        win.titlebarAppearsTransparent = true
+        win.isMovableByWindowBackground = true
+        win.minSize = NSSize(width: 880, height: 580)
+        win.contentViewController = hosting
+        win.isReleasedWhenClosed = false
+        win.delegate = self
+        win.setFrameAutosaveName("PulseWorkbenchWindow")
+        if !win.setFrameUsingName("PulseWorkbenchWindow") {
+            win.center()
+        }
+
+        self.window = win
+        return win
+    }
+
+    private func observePinState() {
+        withObservationTracking {
+            _ = store.workbenchPinned
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, let win = self.window, win.isVisible else { return }
+                win.level = self.store.workbenchPinned ? .floating : .normal
+                self.observePinState()
+            }
+        }
+    }
+
+    private func installMonitors() {
+        removeMonitors()
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let win = self.window, win.isVisible, event.window === win else { return event }
+            return self.store.handleKeyDown(event, inWorkbench: true) ? nil : event
+        }
+    }
+
+    private func removeMonitors() {
+        if let localKeyMonitor {
+            NSEvent.removeMonitor(localKeyMonitor)
+            self.localKeyMonitor = nil
+        }
+    }
+
+    package func windowWillClose(_ notification: Notification) {
+        removeMonitors()
+        store.workbenchOpen = false
+    }
+}

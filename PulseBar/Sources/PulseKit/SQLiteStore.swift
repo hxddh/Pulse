@@ -47,7 +47,8 @@ package struct StoreDiagnostics: Equatable, Codable, Sendable {
 /// Thread-safe, atomic across processes (`pulse-hook` + `PulseBar`), 0600 permissions inside 0700 dir.
 package final class SQLiteStore: @unchecked Sendable {
     package static let schemaVersion = 1
-    package static let retentionMs: Int64 = 24 * 60 * 60 * 1000 // 24 hours
+    package static let retentionMs: Int64 = 24 * 60 * 60 * 1000 // 24 hours for raw events
+    package static let historyRetentionMs: Int64 = 14 * 24 * 60 * 60 * 1000 // 14 days for reviewed turns & diffs
     package static let maxRetainedEvents = 5000
 
     package let directory: URL
@@ -118,7 +119,7 @@ package final class SQLiteStore: @unchecked Sendable {
 
             try execUnlocked("PRAGMA journal_mode=WAL;")
             try execUnlocked("PRAGMA synchronous=NORMAL;")
-            try execUnlocked("PRAGMA busy_timeout=150;")
+            try execUnlocked("PRAGMA busy_timeout=1000;")
             try execUnlocked("PRAGMA temp_store=MEMORY;")
 
             try execUnlocked("""
@@ -151,6 +152,26 @@ package final class SQLiteStore: @unchecked Sendable {
                     session_key TEXT PRIMARY KEY,
                     ended_ms INTEGER NOT NULL,
                     json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS reviewed_turns (
+                    id TEXT PRIMARY KEY,
+                    session_key TEXT NOT NULL,
+                    agent TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    project TEXT NOT NULL,
+                    branch TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    reviewed_ms INTEGER NOT NULL,
+                    json TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_reviewed_ms ON reviewed_turns(reviewed_ms DESC);
+
+                CREATE TABLE IF NOT EXISTS queued_prompts (
+                    id TEXT PRIMARY KEY,
+                    session_key TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    created_ms INTEGER NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS meta (
@@ -275,9 +296,26 @@ package final class SQLiteStore: @unchecked Sendable {
         }
     }
 
+    package func readAllEvents(afterSeq: Int64) throws -> [PulseEvent] {
+        var all: [PulseEvent] = []
+        var cursor = afterSeq
+        while true {
+            let batch = try readEvents(afterSeq: cursor, limit: 1000)
+            if batch.isEmpty { break }
+            all.append(contentsOf: batch)
+            if let last = batch.last { cursor = last.seq }
+            if batch.count < 1000 { break }
+        }
+        return all
+    }
+
     // MARK: - Materialized Sessions (Instant <3ms Launch)
 
-    package func saveSnapshot(sessions: [SessionRecord], lastSeq: Int64) throws {
+    package func saveSnapshot(
+        sessions: [SessionRecord],
+        lastSeq: Int64,
+        subagentCallers: [String: SessionKey] = [:]
+    ) throws {
         try lock.withLock {
             guard let db else { throw StoreError.closed }
             try execUnlocked("BEGIN IMMEDIATE;")
@@ -301,6 +339,8 @@ package final class SQLiteStore: @unchecked Sendable {
                         throw StoreError.sqlite(lastErrorUnlocked())
                     }
                 }
+                let callersJSON = String(data: (try? encoder.encode(subagentCallers)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+                try setMetaUnlocked("subagent_callers", callersJSON)
                 try setMetaUnlocked("last_applied_seq", String(lastSeq))
                 try setMetaUnlocked("schema_version", String(Self.schemaVersion))
                 try execUnlocked("COMMIT;")
@@ -312,14 +352,21 @@ package final class SQLiteStore: @unchecked Sendable {
     }
 
     package func loadSnapshot() throws -> (sessions: [SessionRecord], lastSeq: Int64) {
+        let full = try loadFullSnapshot()
+        return (full.sessions, full.lastSeq)
+    }
+
+    package func loadFullSnapshot() throws -> (sessions: [SessionRecord], lastSeq: Int64, subagentCallers: [String: SessionKey]) {
         try lock.withLock {
             guard let db else { throw StoreError.closed }
             guard let versionStr = getMetaUnlocked("schema_version"),
                   Int(versionStr) == Self.schemaVersion
             else {
-                return ([], 0)
+                return ([], 0, [:])
             }
             let lastSeq = getMetaUnlocked("last_applied_seq").flatMap(Int64.init) ?? 0
+            let callers: [String: SessionKey] = getMetaUnlocked("subagent_callers")
+                .flatMap { try? decoder.decode([String: SessionKey].self, from: Data($0.utf8)) } ?? [:]
             let sql = "SELECT json FROM sessions;"
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -334,7 +381,172 @@ package final class SQLiteStore: @unchecked Sendable {
                 else { continue }
                 loaded.append(record)
             }
-            return (loaded, lastSeq)
+            return (loaded, lastSeq, callers)
+        }
+    }
+
+    // MARK: - Durable Cross-Day Reviewed History & Full-Text Search
+
+    package func saveReviewedTurn(_ turn: ReviewedTurn) throws {
+        try lock.withLock {
+            guard let db else { throw StoreError.closed }
+            let json = String(data: try encoder.encode(turn), encoding: .utf8) ?? "{}"
+            let sql = """
+                INSERT INTO reviewed_turns (id, session_key, agent, title, project, branch, summary, reviewed_ms, json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    title = excluded.title,
+                    summary = excluded.summary,
+                    reviewed_ms = excluded.reviewed_ms,
+                    json = excluded.json;
+                """
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                throw StoreError.sqlite(lastErrorUnlocked())
+            }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_text(stmt, 1, turn.id, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 2, turn.key.description, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 3, turn.agent.rawValue, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 4, turn.title, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 5, turn.projectName ?? "", -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 6, turn.branch ?? "", -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 7, turn.outcome.summary, -1, sqliteTransient)
+            sqlite3_bind_int64(stmt, 8, turn.reviewedAtMs)
+            sqlite3_bind_text(stmt, 9, json, -1, sqliteTransient)
+            guard sqlite3_step(stmt) == SQLITE_DONE else {
+                throw StoreError.sqlite(lastErrorUnlocked())
+            }
+        }
+    }
+
+    package func deleteReviewedTurn(id: String) {
+        lock.withLock {
+            guard let db else { return }
+            let sql = "DELETE FROM reviewed_turns WHERE id = ?;"
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
+                defer { sqlite3_finalize(stmt) }
+                sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
+                _ = sqlite3_step(stmt)
+            }
+        }
+    }
+
+    package func deleteReviewedTurns(forKey key: SessionKey) {
+        lock.withLock {
+            guard let db else { return }
+            let sql = "DELETE FROM reviewed_turns WHERE session_key = ?;"
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
+                defer { sqlite3_finalize(stmt) }
+                sqlite3_bind_text(stmt, 1, key.description, -1, sqliteTransient)
+                _ = sqlite3_step(stmt)
+            }
+        }
+    }
+
+    package func searchReviewedTurns(query: String = "", limit: Int = 100) throws -> [ReviewedTurn] {
+        try lock.withLock {
+            guard let db else { throw StoreError.closed }
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sql: String
+            if trimmed.isEmpty {
+                sql = "SELECT json FROM reviewed_turns ORDER BY reviewed_ms DESC LIMIT ?;"
+            } else {
+                sql = """
+                    SELECT json FROM reviewed_turns
+                    WHERE title LIKE ? COLLATE NOCASE
+                       OR project LIKE ? COLLATE NOCASE
+                       OR branch LIKE ? COLLATE NOCASE
+                       OR agent LIKE ? COLLATE NOCASE
+                       OR summary LIKE ? COLLATE NOCASE
+                    ORDER BY reviewed_ms DESC
+                    LIMIT ?;
+                    """
+            }
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                throw StoreError.sqlite(lastErrorUnlocked())
+            }
+            defer { sqlite3_finalize(stmt) }
+
+            if trimmed.isEmpty {
+                sqlite3_bind_int(stmt, 1, Int32(limit))
+            } else {
+                let pattern = "%\(trimmed)%"
+                for idx: Int32 in 1...5 {
+                    sqlite3_bind_text(stmt, idx, pattern, -1, sqliteTransient)
+                }
+                sqlite3_bind_int(stmt, 6, Int32(limit))
+            }
+
+            var results: [ReviewedTurn] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let json = columnText(stmt, 0),
+                   let turn = try? decoder.decode(ReviewedTurn.self, from: Data(json.utf8))
+                {
+                    results.append(turn)
+                }
+            }
+            return results
+        }
+    }
+
+    // MARK: - Queued Next Prompts (Auto-Dispatched on Turn Completion)
+
+    package func saveQueuedPrompts(_ prompts: [QueuedPrompt]) throws {
+        try lock.withLock {
+            guard let db else { throw StoreError.closed }
+            try execUnlocked("BEGIN IMMEDIATE;")
+            do {
+                try execUnlocked("DELETE FROM queued_prompts;")
+                let sql = "INSERT INTO queued_prompts (id, session_key, text, created_ms) VALUES (?, ?, ?, ?);"
+                var stmt: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                    throw StoreError.sqlite(lastErrorUnlocked())
+                }
+                defer { sqlite3_finalize(stmt) }
+                for item in prompts {
+                    let keyJSON = String(data: try encoder.encode(item.sessionKey), encoding: .utf8) ?? "{}"
+                    sqlite3_reset(stmt)
+                    sqlite3_clear_bindings(stmt)
+                    sqlite3_bind_text(stmt, 1, item.id, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 2, keyJSON, -1, sqliteTransient)
+                    sqlite3_bind_text(stmt, 3, item.text, -1, sqliteTransient)
+                    sqlite3_bind_int64(stmt, 4, item.createdAtMs)
+                    guard sqlite3_step(stmt) == SQLITE_DONE else {
+                        throw StoreError.sqlite(lastErrorUnlocked())
+                    }
+                }
+                try execUnlocked("COMMIT;")
+            } catch {
+                try? execUnlocked("ROLLBACK;")
+                throw error
+            }
+        }
+    }
+
+    package func loadQueuedPrompts() throws -> [QueuedPrompt] {
+        try lock.withLock {
+            guard let db else { throw StoreError.closed }
+            let sql = "SELECT id, session_key, text, created_ms FROM queued_prompts ORDER BY created_ms ASC;"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                throw StoreError.sqlite(lastErrorUnlocked())
+            }
+            defer { sqlite3_finalize(stmt) }
+            var results: [QueuedPrompt] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let id = columnText(stmt, 0),
+                      let keyJSON = columnText(stmt, 1),
+                      let key = try? decoder.decode(SessionKey.self, from: Data(keyJSON.utf8)),
+                      let text = columnText(stmt, 2)
+                else { continue }
+                let created = sqlite3_column_int64(stmt, 3)
+                results.append(QueuedPrompt(id: id, sessionKey: key, text: text, createdAtMs: created))
+            }
+            return results
         }
     }
 
@@ -398,15 +610,24 @@ package final class SQLiteStore: @unchecked Sendable {
     package func prune(nowMs: Int64) {
         lock.withLock {
             guard let db else { return }
-            let cutoff = nowMs - Self.retentionMs
-            _ = runBindInt64(db, "DELETE FROM events WHERE ts_ms < ?;", cutoff)
-            _ = runBindInt64(db, "DELETE FROM turn_diffs WHERE ended_ms < ?;", cutoff)
+            let eventCutoff = nowMs - Self.retentionMs
+            let historyCutoff = nowMs - Self.historyRetentionMs
+            _ = runBindInt64(db, "DELETE FROM events WHERE ts_ms < ?;", eventCutoff)
+            _ = runBindInt64(db, "DELETE FROM turn_diffs WHERE ended_ms < ?;", historyCutoff)
+            _ = runBindInt64(db, "DELETE FROM reviewed_turns WHERE reviewed_ms < ?;", historyCutoff)
             // Keep at most maxRetainedEvents rows.
             _ = runBindInt64(
                 db,
                 "DELETE FROM events WHERE seq NOT IN (SELECT seq FROM events ORDER BY seq DESC LIMIT ?);",
                 Int64(Self.maxRetainedEvents)
             )
+            // Keep at most 500 reviewed turns.
+            _ = runBindInt64(
+                db,
+                "DELETE FROM reviewed_turns WHERE id NOT IN (SELECT id FROM reviewed_turns ORDER BY reviewed_ms DESC LIMIT ?);",
+                500
+            )
+            _ = try? execUnlocked("PRAGMA wal_checkpoint(TRUNCATE);")
         }
     }
 
@@ -415,7 +636,9 @@ package final class SQLiteStore: @unchecked Sendable {
             guard let db else { return StoreDiagnostics() }
             let count = Int(scalarInt64(db, "SELECT COUNT(*) FROM events;") ?? 0)
             let lastSeq = scalarInt64(db, "SELECT COALESCE(MAX(seq), 0) FROM events;") ?? 0
-            let size = (try? FileManager.default.attributesOfItem(atPath: databaseURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+            let dbSize = (try? FileManager.default.attributesOfItem(atPath: databaseURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+            let walSize = (try? FileManager.default.attributesOfItem(atPath: databaseURL.path + "-wal")[.size] as? NSNumber)?.int64Value ?? 0
+            let size = dbSize + walSize
 
             var agents: [AgentID: AgentDiagnostic] = [:]
             let heardSQL = """

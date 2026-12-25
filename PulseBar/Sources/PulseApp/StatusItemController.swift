@@ -2,17 +2,25 @@ import AppKit
 import Observation
 import PulseKit
 
-/// Owns the macOS menu-bar status item (cached 3-tier vector lamp, concise count, VoiceOver, context menu).
+/// Owns the macOS menu-bar status item (cached vector lamp with distinct amber failure state,
+/// muted indicator, running count, live 15s wait-duration ticker, VoiceOver, and context menu).
 @MainActor
 package final class StatusItemController: NSObject {
     private let store: AppStore
     private let panelController: InboxPanelController
+    private let workbenchController: WorkbenchWindowController
     private let statusItem: NSStatusItem
     private var previousWaitingCount = 0
+    private var tickerTask: Task<Void, Never>?
 
-    package init(store: AppStore, panelController: InboxPanelController) {
+    package init(
+        store: AppStore,
+        panelController: InboxPanelController,
+        workbenchController: WorkbenchWindowController
+    ) {
         self.store = store
         self.panelController = panelController
+        self.workbenchController = workbenchController
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
 
@@ -25,14 +33,20 @@ package final class StatusItemController: NSObject {
 
         updateStatusItem()
         observeProjection()
+        startWaitTicker()
+    }
+
+    package func stop() {
+        tickerTask?.cancel()
+        tickerTask = nil
     }
 
     package func togglePanel() {
         panelController.toggle(anchoredTo: statusItem.button)
     }
 
-    package func openPanel(selectKey: SessionKey?, expand: Bool?) {
-        panelController.open(anchoredTo: statusItem.button, selectKey: selectKey, expand: expand)
+    package func openPanel(selectKey: SessionKey?) {
+        panelController.open(anchoredTo: statusItem.button, selectKey: selectKey)
     }
 
     package func closePanel() {
@@ -45,6 +59,7 @@ package final class StatusItemController: NSObject {
             return
         }
         if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
+            panelController.close(restorePreviousApp: false)
             showContextMenu(from: sender)
         } else {
             togglePanel()
@@ -63,12 +78,29 @@ package final class StatusItemController: NSObject {
         }
     }
 
+    private func startWaitTicker() {
+        tickerTask?.cancel()
+        tickerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled, let self else { break }
+                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                if case .needsYou = self.store.projection.lamp {
+                    self.updateStatusItem()
+                } else if self.store.settings.isQuiet(at: nowMs) {
+                    self.updateStatusItem()
+                }
+            }
+        }
+    }
+
     private func updateStatusItem() {
         guard let button = statusItem.button else { return }
         let proj = store.projection
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let isMuted = store.settings.isQuiet(at: nowMs)
 
-        button.image = LampRenderer.statusBarImage(for: proj.lamp)
+        button.image = LampRenderer.statusBarImage(for: proj.lamp, isMuted: isMuted)
 
         switch proj.lamp {
         case .needsYou(let count, let oldestMs):
@@ -80,18 +112,19 @@ package final class StatusItemController: NSObject {
             }
         case .ready(let count, _) where count > 1:
             button.title = " \(count)"
+        case .active(let count) where count > 0:
+            button.title = " \(count)"
         default:
             button.title = ""
         }
 
-        let quietStr = store.settings.isQuiet(at: nowMs)
+        let quietStr = isMuted
             ? store.l10n.relativeTime(sinceMs: nowMs, nowMs: store.settings.quietUntilMs)
             : nil
         let sentence = store.l10n.lampSentence(for: proj.lamp, quietRemaining: quietStr)
         button.toolTip = sentence
         button.setAccessibilityLabel(sentence)
 
-        // VoiceOver announces only when new waits appear.
         if proj.waitingCount > previousWaitingCount,
            let newestWait = proj.items.first(where: { $0.record.status.isWaiting })
         {
@@ -112,6 +145,10 @@ package final class StatusItemController: NSObject {
         let openItem = NSMenuItem(title: l.openPulse, action: #selector(menuOpen), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
+
+        let wbItem = NSMenuItem(title: l.openWorkbench, action: #selector(menuOpenWorkbench), keyEquivalent: "1")
+        wbItem.target = self
+        menu.addItem(wbItem)
 
         if let wait = store.projection.items.first(where: { $0.record.status.isWaiting }), wait.landingPlan.canJump {
             let jumpItem = NSMenuItem(title: l.jumpOldestWait, action: #selector(menuJumpWait), keyEquivalent: "")
@@ -156,7 +193,8 @@ package final class StatusItemController: NSObject {
         statusItem.menu = nil
     }
 
-    @objc private func menuOpen() { openPanel(selectKey: nil, expand: nil) }
+    @objc private func menuOpen() { openPanel(selectKey: nil) }
+    @objc private func menuOpenWorkbench() { workbenchController.open(selectKey: store.selectedKey, tab: nil) }
     @objc private func menuJumpWait() {
         if let wait = store.projection.items.first(where: { $0.record.status.isWaiting }) {
             store.jumpToSession(wait)

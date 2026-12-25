@@ -11,16 +11,25 @@ package enum NotificationAuthState: Equatable, Sendable {
 }
 
 /// Manages macOS Notification Center banners with:
-/// - persistent `SessionKey` metadata in `userInfo` (survives app restarts!)
-/// - exponential backoff on delivery failures (no infinite 3s retry storm!)
-/// - automatic withdrawal when waits/results clear.
+/// - persistent `SessionKey` + `decisionID` metadata in `userInfo`
+/// - interactive Approve / Deny actions on synchronous permission requests
+/// - failure / completion sound preferences
+/// - honest labels (`Review` on results, `Mark All Seen` on batches)
+/// - exponential backoff on delivery failures & automatic withdrawal when waits/results clear.
 @MainActor
 package final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     private static let waitCategoryID = "PULSE_WAIT"
+    private static let waitSyncCategoryID = "PULSE_WAIT_SYNC"
     private static let resultCategoryID = "PULSE_RESULT"
+    private static let batchCategoryID = "PULSE_BATCH"
+
     private static let actionGo = "PULSE_GO"
+    private static let actionReview = "PULSE_REVIEW"
+    private static let actionApprove = "PULSE_APPROVE"
+    private static let actionDeny = "PULSE_DENY"
     private static let actionDismiss = "PULSE_DISMISS"
     private static let actionSeen = "PULSE_SEEN"
+    private static let actionMarkAllSeen = "PULSE_MARK_ALL_SEEN"
 
     package private(set) var authState: NotificationAuthState = .unknown
     package var onAction: ((_ action: BannerAction, _ sessionKey: SessionKey?) -> Void)?
@@ -31,8 +40,11 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
 
     package enum BannerAction: Sendable {
         case openOrJump
+        case approveDecision(String)
+        case denyDecision(String)
         case dismissWait
         case markSeen
+        case markAllSeen
     }
 
     package override init() {
@@ -45,12 +57,18 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
         center.delegate = self
 
         let go = UNNotificationAction(identifier: Self.actionGo, title: l10n.goToTerminal, options: [.foreground])
+        let review = UNNotificationAction(identifier: Self.actionReview, title: l10n.isZh ? "打开审阅" : "Review", options: [.foreground])
+        let approve = UNNotificationAction(identifier: Self.actionApprove, title: l10n.approveAction, options: [])
+        let deny = UNNotificationAction(identifier: Self.actionDeny, title: l10n.denyAction, options: [.destructive])
         let dismiss = UNNotificationAction(identifier: Self.actionDismiss, title: l10n.dismissWait, options: [])
         let seen = UNNotificationAction(identifier: Self.actionSeen, title: l10n.markSeen, options: [])
+        let markAll = UNNotificationAction(identifier: Self.actionMarkAllSeen, title: l10n.markAllSeen, options: [])
 
         let waitCat = UNNotificationCategory(identifier: Self.waitCategoryID, actions: [go, dismiss], intentIdentifiers: [])
-        let resCat = UNNotificationCategory(identifier: Self.resultCategoryID, actions: [go, seen], intentIdentifiers: [])
-        center.setNotificationCategories([waitCat, resCat])
+        let waitSyncCat = UNNotificationCategory(identifier: Self.waitSyncCategoryID, actions: [approve, deny, go], intentIdentifiers: [])
+        let resCat = UNNotificationCategory(identifier: Self.resultCategoryID, actions: [review, seen], intentIdentifiers: [])
+        let batchCat = UNNotificationCategory(identifier: Self.batchCategoryID, actions: [review, markAll], intentIdentifiers: [])
+        center.setNotificationCategories([waitCat, waitSyncCat, resCat, batchCat])
 
         refreshAuthorization()
     }
@@ -82,7 +100,13 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
         }
     }
 
-    package func deliver(_ banners: [PendingBanner], withdrawIDs: [String], nowMs: Int64) {
+    package func deliver(
+        _ banners: [PendingBanner],
+        withdrawIDs: [String],
+        settings: PulseSettings,
+        pendingDecisions: [SessionKey: DecisionRequest],
+        nowMs: Int64
+    ) {
         guard Bundle.main.bundleIdentifier != nil else { return }
         let center = UNUserNotificationCenter.current()
 
@@ -109,16 +133,21 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
                 userInfo["scope"] = key.scope.rawValue
                 userInfo["identifier"] = key.identifier
                 content.threadIdentifier = key.description
+                if let decision = pendingDecisions[key] {
+                    userInfo["decisionID"] = decision.id
+                }
             }
             content.userInfo = userInfo
 
             switch banner.kind {
-            case .wait(_, let agent, let title, let waitKind, let prompt):
+            case .wait(let key, let agent, let title, let waitKind, let prompt):
                 content.title = "\(agent.shortName) · \(l10n.waitLabel(waitKind))"
                 content.subtitle = title
                 content.body = prompt.isEmpty ? l10n.waitLabel(waitKind) : prompt
-                content.sound = .default
-                content.categoryIdentifier = Self.waitCategoryID
+                content.sound = settings.notifySound ? .default : nil
+                content.categoryIdentifier = (pendingDecisions[key] != nil)
+                    ? Self.waitSyncCategoryID
+                    : Self.waitCategoryID
                 if banner.isTimeSensitive && canTimeSensitive {
                     content.interruptionLevel = .timeSensitive
                 }
@@ -135,14 +164,18 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
                 } else {
                     content.body = first.isEmpty ? (l10n.isZh ? "有新的结果待验收" : "Result ready to review") : first
                 }
-                content.sound = nil
+                if failed && settings.notifyFailureSound {
+                    content.sound = .default
+                } else {
+                    content.sound = nil
+                }
                 content.categoryIdentifier = Self.resultCategoryID
 
             case .resultBatch(let count, _):
                 content.title = l10n.isZh ? "\(count) 个新结果待验收" : "\(count) results ready to review"
-                content.body = l10n.isZh ? "点按打开 Pulse 收件箱查看改动与总结" : "Open Pulse Inbox to review summaries and changes"
+                content.body = l10n.isZh ? "点按打开 Pulse 指挥台查看代码改动与总结" : "Open Pulse Workbench to review changes and summaries"
                 content.sound = nil
-                content.categoryIdentifier = Self.resultCategoryID
+                content.categoryIdentifier = Self.batchCategoryID
             }
 
             let req = UNNotificationRequest(identifier: banner.id, content: content, trigger: nil)
@@ -170,6 +203,7 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
     ) async {
         let info = response.notification.request.content.userInfo
         let actionID = response.actionIdentifier
+        let decisionID = info["decisionID"] as? String
         let key: SessionKey? = {
             guard let agentRaw = info["agent"] as? String,
                   let agent = AgentID(rawValue: agentRaw),
@@ -182,9 +216,18 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
 
         let mapped: BannerAction
         switch actionID {
-        case Self.actionDismiss: mapped = .dismissWait
-        case Self.actionSeen: mapped = .markSeen
-        default: mapped = .openOrJump
+        case Self.actionApprove:
+            if let decisionID { mapped = .approveDecision(decisionID) } else { mapped = .openOrJump }
+        case Self.actionDeny:
+            if let decisionID { mapped = .denyDecision(decisionID) } else { mapped = .dismissWait }
+        case Self.actionDismiss:
+            mapped = .dismissWait
+        case Self.actionSeen:
+            mapped = .markSeen
+        case Self.actionMarkAllSeen:
+            mapped = .markAllSeen
+        default:
+            mapped = .openOrJump
         }
 
         await MainActor.run {

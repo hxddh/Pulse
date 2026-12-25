@@ -3,9 +3,9 @@ import Observation
 import PulseKit
 import SwiftUI
 
-/// Custom borderless floating NSPanel built natively on macOS 26 Liquid Glass (`NSGlassEffectView`).
-/// Smoothly resizes between Compact (420pt) and Split-View (880pt), supports Pin mode,
-/// native Space anchoring, and clean focus restoration.
+/// Fast 420pt borderless floating NSPanel built natively on macOS 26 Liquid Glass (`NSGlassEffectView`).
+/// Dedicated strictly to Quick-Glance & Quick-Approve; deep code/transcript/terminal review opens
+/// in the independent resizable `WorkbenchWindowController`.
 @MainActor
 package final class InboxPanelController: NSObject, NSWindowDelegate {
     private let store: AppStore
@@ -15,6 +15,7 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
     private var globalClickMonitor: Any?
     private var previousApp: NSRunningApplication?
     private var anchorButton: NSStatusBarButton?
+    private var lastClosedAt: Date = .distantPast
 
     package var isVisible: Bool {
         panel?.isVisible ?? false
@@ -28,17 +29,19 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
     package func toggle(anchoredTo button: NSStatusBarButton?) {
         if isVisible {
             close(restorePreviousApp: true)
-        } else {
-            open(anchoredTo: button, selectKey: nil, expand: nil)
+            return
         }
+        // Prevent immediate reopen when clicking the status-bar icon just dismissed the popover via windowDidResignKey.
+        if Date().timeIntervalSince(lastClosedAt) < 0.18 {
+            return
+        }
+        open(anchoredTo: button, selectKey: nil)
     }
 
-    package func open(anchoredTo button: NSStatusBarButton?, selectKey: SessionKey?, expand: Bool?) {
+    package func open(anchoredTo button: NSStatusBarButton?, selectKey: SessionKey?) {
         anchorButton = button ?? anchorButton
         if let selectKey {
-            store.select(selectKey, expand: expand)
-        } else if let expand {
-            store.isExpanded = expand
+            store.select(selectKey)
         }
 
         let panel = ensurePanel()
@@ -47,7 +50,7 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
             previousApp = nil
         }
 
-        positionPanel(panel, animated: false)
+        positionPanel(panel)
         NSApp.activate()
         panel.makeKeyAndOrderFront(nil)
         store.panelOpen = true
@@ -56,11 +59,16 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
     }
 
     package func close(restorePreviousApp: Bool) {
+        let wasVisible = isVisible
         removeMonitors()
         panel?.orderOut(nil)
         store.panelOpen = false
+        if wasVisible {
+            lastClosedAt = Date()
+        }
         if restorePreviousApp, let prev = previousApp, !prev.isTerminated {
-            prev.activate(options: [])
+            NSApp.yieldActivation(to: prev)
+            _ = prev.activate()
         }
         previousApp = nil
     }
@@ -72,20 +80,17 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
 
         let view = InboxView(store: store)
         let hc = NSHostingController(rootView: view)
-        // Prevent SwiftUI intrinsic sizing from fighting NSPanel resize / glass edges.
         hc.sizingOptions = []
         self.hosting = hc
 
-        let initialSize = hc.sizeThatFits(in: NSSize(width: 920, height: 640))
+        let initialSize = hc.sizeThatFits(in: NSSize(width: 420, height: 560))
         let initialRect = NSRect(
             x: 0,
             y: 0,
-            width: max(420, initialSize.width),
-            height: max(210, initialSize.height)
+            width: 420,
+            height: max(220, min(560, initialSize.height))
         )
 
-        // Assemble NSGlassEffectView + hosted SwiftUI content BEFORE attaching to NSPanel
-        // to avoid implicit layout animation conflicts during first presentation.
         let glass = NSGlassEffectView(frame: initialRect)
         glass.style = .regular
         glass.cornerRadius = 18
@@ -112,11 +117,11 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
         return p
     }
 
-    private func positionPanel(_ panel: NSPanel, animated: Bool) {
+    private func positionPanel(_ panel: NSPanel) {
         guard let hosting else { return }
-        let targetSize = hosting.sizeThatFits(in: NSSize(width: 920, height: 640))
-        let width = max(420, targetSize.width)
-        let height = max(210, targetSize.height)
+        let targetSize = hosting.sizeThatFits(in: NSSize(width: 420, height: 560))
+        let width: CGFloat = 420
+        let height = max(220, min(560, targetSize.height))
 
         let screen = anchorButton?.window?.screen ?? NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -126,7 +131,6 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
 
         if let button = anchorButton, let btnWin = button.window {
             let btnRect = btnWin.convertToScreen(button.convert(button.bounds, to: nil))
-            // Anchor right edge near status item (like macOS Control Center), clamped cleanly inside screen.
             originX = btnRect.maxX - width
             originY = btnRect.minY - height - 6
         } else {
@@ -138,34 +142,35 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
         originY = max(visible.minY + 10, min(originY, visible.maxY - height - 6))
 
         let frame = NSRect(x: originX, y: originY, width: width, height: height)
-        panel.setFrame(frame, display: true, animate: animated)
+        // Never use blocking `animate: true` here so filter typing & list updates stay 120fps smooth.
+        panel.setFrame(frame, display: true, animate: false)
     }
 
     private func observeSizeChanges() {
         withObservationTracking {
-            _ = store.isExpanded
             _ = store.projection.items.count
             _ = store.projection.reviewedHistory.count
             _ = store.quietExpanded
             _ = store.reviewedExpanded
             _ = store.isFiltering
-            _ = store.filterText
+            _ = store.settings.dismissedSetup
+            _ = store.pendingDecisions.count
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, let panel = self.panel, panel.isVisible else { return }
-                self.positionPanel(panel, animated: true)
+                self.positionPanel(panel)
                 self.observeSizeChanges()
             }
         }
     }
 
-    // MARK: - Keyboard & Outside-Click Monitors
+    // MARK: - Scoped Keyboard & Outside-Click Monitors
 
     private func installMonitors() {
         removeMonitors()
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.isVisible else { return event }
-            return self.store.handleKeyDown(event) ? nil : event
+            guard let self, let panel = self.panel, panel.isVisible, event.window === panel else { return event }
+            return self.store.handleKeyDown(event, inWorkbench: false) ? nil : event
         }
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor [weak self] in

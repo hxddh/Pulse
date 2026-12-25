@@ -116,6 +116,7 @@ package enum LandingStep: Equatable, Hashable, Sendable {
     case warpURL(url: String)
     case terminalOrITermTTY(tty: String, preferred: HostAppKind?)
     case codexThread(url: String, bundles: [String])
+    case axWindow(cwd: String, bundles: [String])
     case editorFolder(cwd: String, bundles: [String])
     case activateRunningApp(bundles: [String])
     case activateProcessOwner(pid: Int32)
@@ -173,6 +174,17 @@ package enum LandingPlanner {
         s.hasPrefix("/") && !s.contains("..") && !s.contains("\n") && s.count <= 240
     }
 
+    /// Normalizes iTerm2's `ITERM_SESSION_ID` (`w0t1p0:<UUID>`) to the `<UUID>` expected by AppleScript `unique id of s`.
+    package static func normalizeITermSessionID(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 120 else { return nil }
+        if let colon = trimmed.lastIndex(of: ":") {
+            let uuid = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return uuid.isEmpty ? trimmed : uuid
+        }
+        return trimmed
+    }
+
     /// Captures landing handles from the hook's live environment and process ancestry.
     package static func captureFromEnvironment(
         env: [String: String] = ProcessInfo.processInfo.environment,
@@ -209,10 +221,7 @@ package enum LandingPlanner {
         let weztermSocket = env["WEZTERM_UNIX_SOCKET"].flatMap { isValidAbsoluteSocket($0) ? $0 : nil }
         let kittyWindow = env["KITTY_WINDOW_ID"].flatMap { isValidNumericID($0) ? $0 : nil }
         let kittySocket = env["KITTY_LISTEN_ON"].flatMap { isValidKittySocket($0) ? $0 : nil }
-        let itermID = env["ITERM_SESSION_ID"].flatMap { s -> String? in
-            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !trimmed.isEmpty && trimmed.count <= 120 ? trimmed : nil
-        }
+        let itermID = env["ITERM_SESSION_ID"].flatMap(normalizeITermSessionID)
         let warpURL = env["WARP_FOCUS_URL"].flatMap { isValidWarpURL($0) ? $0 : nil }
         let termProgram = env["TERM_PROGRAM"].flatMap { $0.isEmpty ? nil : $0 }
 
@@ -273,8 +282,7 @@ package enum LandingPlanner {
                 precision = .exact
             }
             if let pane = handle.zellijPane, isValidNumericID(pane),
-               let session = handle.zellijSession, isValidZellijSession(session),
-               !preferredBundles.isEmpty
+               let session = handle.zellijSession, isValidZellijSession(session)
             {
                 steps.append(.zellij(pane: pane, session: session, outerBundles: preferredBundles))
                 if precision == .none { precision = .exact }
@@ -294,14 +302,15 @@ package enum LandingPlanner {
                 steps.append(.warpURL(url: warpURL))
                 if precision == .none { precision = .exact }
             }
-            if let itermID = handle.itermSessionID, !itermID.isEmpty, hostKind == .iterm2 || hostKind == nil {
+            if let rawIterm = handle.itermSessionID, let itermID = normalizeITermSessionID(rawIterm),
+               hostKind == .iterm2 || hostKind == nil
+            {
                 steps.append(.itermSession(id: itermID))
                 if precision == .none { precision = .exact }
             }
             if let tty = handle.tty, isValidTTY(tty) {
                 if hostKind == .ghostty {
                     steps.append(.ghosttyTTY(tty: tty))
-                    if precision == .none { precision = .exact }
                 } else if hostKind == .terminal || hostKind == .iterm2 || hostKind == nil {
                     steps.append(.terminalOrITermTTY(tty: tty, preferred: hostKind))
                     if precision == .none { precision = .exact }
@@ -309,13 +318,24 @@ package enum LandingPlanner {
             }
         }
 
-        // 3. Editor workspace window fallback (ONLY targets running bundles at execution time!).
+        // 3. AXUIElement window-title / CWD matching (Ghostty, Warp, Alacritty, VS Code, Cursor, Windsurf, Zed, JetBrains)
+        //    so we focus the EXISTING workspace/terminal window without spawning duplicate monorepo subfolder windows!
+        if !cwd.isEmpty && !preferredBundles.isEmpty {
+            let supportsAX = hostKind == .ghostty || hostKind == .warp || hostKind == .alacritty
+                || (hostKind?.isEditor ?? false)
+            if supportsAX {
+                steps.append(.axWindow(cwd: cwd, bundles: preferredBundles))
+                if precision == .none { precision = .window }
+            }
+        }
+
+        // 4. Editor workspace window fallback (ONLY targets running bundles at execution time!).
         if let hostKind, hostKind.isEditor, !cwd.isEmpty, !preferredBundles.isEmpty {
             steps.append(.editorFolder(cwd: cwd, bundles: preferredBundles))
             if precision == .none { precision = .window }
         }
 
-        // 4. Running app activation fallback.
+        // 5. Running app activation fallback.
         if !preferredBundles.isEmpty {
             steps.append(.activateRunningApp(bundles: preferredBundles))
             if precision == .none { precision = .app }
