@@ -254,25 +254,25 @@ package enum GitDiffEngine {
         let rev = await runSafeGit(
             git,
             in: cwd,
-            args: ["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD", "HEAD"]
+            args: ["rev-parse", "--show-toplevel", "HEAD"]
         )
         // Handle unborn repo (no HEAD yet) gracefully.
         let root: String
-        var branch: String?
         var headSHA: String?
         if rev.status == 0 {
-            let lines = rev.stdoutString.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            let lines = rev.stdoutString.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
             guard let first = lines.first, !first.isEmpty else { return nil }
             root = SessionKey.normalizePath(first)
-            if lines.count >= 2 && lines[1] != "HEAD" && !lines[1].isEmpty { branch = lines[1] }
-            if lines.count >= 3 && lines[2].count >= 7 { headSHA = lines[2] }
+            if lines.count >= 2 && lines[1].count >= 7 {
+                headSHA = lines[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            }
         } else {
             let rootOnly = await runSafeGit(git, in: cwd, args: ["rev-parse", "--show-toplevel"])
             guard rootOnly.status == 0 else { return nil }
             root = SessionKey.normalizePath(rootOnly.stdoutString)
             guard !root.isEmpty else { return nil }
-            branch = quickBranch(cwd: root)
         }
+        let branch = quickBranch(cwd: root)
 
         let dirty = await readDirtyFingerprints(git: git, repoRoot: root)
         return GitBaseline(
@@ -341,7 +341,7 @@ package enum GitDiffEngine {
         var truncated = false
 
         if commitCount > 0, let fromSHA = baseCommitForDiff, let toSHA = end.headSHA {
-            let commitStat = await runSafeGit(git, in: root, args: ["diff", "--numstat", fromSHA, toSHA])
+            let commitStat = await runSafeGit(git, in: root, args: ["diff", "--no-ext-diff", "--no-textconv", "--numstat", fromSHA, toSHA])
             if commitStat.status == 0 {
                 for df in parseNumstat(commitStat.stdoutString) {
                     committedPaths.insert(df.path)
@@ -351,7 +351,7 @@ package enum GitDiffEngine {
             let commitPatch = await runSafeGit(
                 git,
                 in: root,
-                args: ["diff", "--no-color", "--unified=3", fromSHA, toSHA],
+                args: ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=3", fromSHA, toSHA],
                 maxBytes: maxPatchBytes
             )
             if commitPatch.status == 0 && !commitPatch.stdoutString.isEmpty {
@@ -365,7 +365,7 @@ package enum GitDiffEngine {
 
         if !trackedDirty.isEmpty {
             let headRef = end.headSHA ?? "4b825dc642cb6eb9a060e54bf8d69288fbee4904" // empty tree SHA
-            let statArgs = ["diff", "--numstat", headRef, "--"] + trackedDirty
+            let statArgs = ["diff", "--no-ext-diff", "--no-textconv", "--numstat", headRef, "--"] + trackedDirty
             let workStat = await runSafeGit(git, in: root, args: statArgs)
             if workStat.status == 0 {
                 for df in parseNumstat(workStat.stdoutString) {
@@ -379,7 +379,7 @@ package enum GitDiffEngine {
                     fileMap[df.path] = merged
                 }
             }
-            let patchArgs = ["diff", "--no-color", "--unified=3", headRef, "--"] + trackedDirty
+            let patchArgs = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=3", headRef, "--"] + trackedDirty
             let workPatch = await runSafeGit(git, in: root, args: patchArgs, maxBytes: maxPatchBytes)
             if workPatch.status == 0 && !workPatch.stdoutString.isEmpty {
                 appendPatch(workPatch.stdoutString, to: &patchChunks, bytes: &patchBytes, truncated: &truncated)
@@ -395,9 +395,10 @@ package enum GitDiffEngine {
                 fileMap[relPath] = DiffFile(path: relPath, additions: 0, deletions: 0, isBinary: true, isUntracked: true)
                 appendPatch("diff --git a/\(relPath) b/\(relPath)\nnew file\nBinary file \(relPath)\n", to: &patchChunks, bytes: &patchBytes, truncated: &truncated)
             } else {
-                let text = String(data: data.prefix(64 * 1024), encoding: .utf8) ?? ""
-                let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-                let lineCount = text.isEmpty ? 0 : lines.count
+                var text = String(data: data.prefix(64 * 1024), encoding: .utf8) ?? ""
+                if text.hasSuffix("\n") { text.removeLast() }
+                let lines = text.isEmpty ? [] : text.split(separator: "\n", omittingEmptySubsequences: false)
+                let lineCount = lines.count
                 fileMap[relPath] = DiffFile(path: relPath, additions: lineCount, deletions: 0, isBinary: false, isUntracked: true)
                 var synthetic = "diff --git a/\(relPath) b/\(relPath)\nnew file\n--- /dev/null\n+++ b/\(relPath)\n@@ -0,0 +1,\(lineCount) @@\n"
                 for line in lines.prefix(400) {
@@ -461,7 +462,6 @@ package enum GitDiffEngine {
             "-c", "core.fsmonitor=false",
             "-c", "core.hooksPath=/dev/null",
             "-c", "core.untrackedCache=false",
-            "-c", "diff.external=",
             "-c", "diff.mnemonicPrefix=false",
             "-c", "diff.noprefix=false",
             "-c", "color.ui=never",
@@ -472,6 +472,7 @@ package enum GitDiffEngine {
         env["GIT_OPTIONAL_LOCKS"] = "0"
         env["GIT_CONFIG_NOSYSTEM"] = "1"
         env["LC_ALL"] = "C"
+        env.removeValue(forKey: "GIT_EXTERNAL_DIFF")
 
         return await AsyncProcess.run(
             executableURL: git,

@@ -63,17 +63,17 @@ struct GitDiffEngineTests {
         let dir = try await makeRepo()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        // Inject hostile repo-local hooks/fsmonitor/diff.external config that would fail if executed.
-        let marker = dir.appendingPathComponent("pwned.txt")
-        try await runGit(dir, "config", "core.fsmonitor", "touch \(marker.path)")
-        try await runGit(dir, "config", "diff.external", "touch \(marker.path)")
-
         let t0: Int64 = 1_700_000_000_000
         let baseline = await GitDiffEngine.captureBaseline(cwd: dir.path, nowMs: t0)
 
         try "line1\nline2\ncommitted-line\n".write(to: dir.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
         try await runGit(dir, "add", "keep.txt")
         try await runGit(dir, "commit", "-m", "agent commit")
+
+        // Inject hostile repo-local fsmonitor & diff.external AFTER commit so only GitDiffEngine encounters them.
+        let marker = dir.appendingPathComponent("pwned.txt")
+        try await runGit(dir, "config", "core.fsmonitor", "touch \(marker.path)")
+        try await runGit(dir, "config", "diff.external", "touch \(marker.path)")
 
         let diff = await GitDiffEngine.measureTurn(cwd: dir.path, baseline: baseline, nowMs: t0 + 3000)
         #expect(diff != nil)

@@ -114,7 +114,9 @@ struct SQLiteStoreTests {
 
     @Test("WakeSocket non-blocking datagram ping delivers cleanly")
     func wakeSocketPing() async throws {
-        let dir = try makeTempDir()
+        // Keep path well under macOS sockaddr_un.sun_path 104-byte limit.
+        let dir = URL(fileURLWithPath: "/tmp/pw-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let server = WakeSocketServer(directory: dir)

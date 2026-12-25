@@ -38,6 +38,7 @@ package enum WakeSocketClient {
 
     fileprivate static func makeAddress(path: String) -> sockaddr_un? {
         var addr = sockaddr_un()
+        addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
         addr.sun_family = sa_family_t(AF_UNIX)
         let utf8 = Array(path.utf8)
         let capacity = MemoryLayout.size(ofValue: addr.sun_path)
