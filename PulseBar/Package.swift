@@ -1,12 +1,10 @@
-// swift-tools-version: 6.2
+// swift-tools-version: 6.0
 // Pulse 47.0.0 — Clean-slate Agent Inbox architecture.
 // Targets macOS 15+ (Sequoia) with progressive macOS 26 (Tahoe) Liquid Glass support.
-// Swift 6 strict concurrency everywhere; every shipping target treats warnings as errors.
+// Swift 6 strict concurrency everywhere; CI enforces -warnings-as-errors.
 import PackageDescription
 
-let strict: [SwiftSetting] = [
-    .treatAllWarnings(as: .error),
-]
+let strict: [SwiftSetting] = []
 
 let package = Package(
     name: "PulseBar",

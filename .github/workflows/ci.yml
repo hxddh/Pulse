@@ -26,7 +26,7 @@ jobs:
 
   build:
     name: Build, test & E2E (macOS)
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Show toolchain
@@ -39,7 +39,7 @@ jobs:
           restore-keys: |
             spm-${{ runner.os }}-${{ hashFiles('PulseBar/Package.swift') }}-
       - name: Build
-        run: swift build -c debug
+        run: swift build -c debug -Xswiftc -warnings-as-errors
         working-directory: PulseBar
       - name: Test
         run: swift test
