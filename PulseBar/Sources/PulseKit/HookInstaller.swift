@@ -159,7 +159,7 @@ package final class HookInstaller: @unchecked Sendable {
     /// Renders a JS module with the concrete launcher path baked in.
     package static func renderJSModule(templateName: String, launcherPath: String) -> String {
         let raw = HookModules.template(named: templateName)
-        let jsonPath = (try? JSONSerialization.data(withJSONObject: [launcherPath]))
+        let jsonPath = (try? JSONSerialization.data(withJSONObject: [launcherPath], options: [.withoutEscapingSlashes]))
             .flatMap { String(data: $0, encoding: .utf8) }
             .map { String($0.dropFirst().dropLast()) } ?? "\"\(launcherPath)\""
         return raw.replacingOccurrences(of: "__PULSE_HOOK_PATH__", with: jsonPath)

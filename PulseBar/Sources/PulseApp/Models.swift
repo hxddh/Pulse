@@ -69,10 +69,10 @@ package enum PulseResources {
             return cached.image
         }
         guard let b = bundle else { return nil }
-        let pathURL = URL(fileURLWithPath: relativePath)
-        let ext = pathURL.pathExtension
-        let name = pathURL.deletingPathExtension().lastPathComponent
-        let subdir = pathURL.deletingLastPathComponent().path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let nsPath = relativePath as NSString
+        let ext = nsPath.pathExtension
+        let name = (nsPath.lastPathComponent as NSString).deletingPathExtension
+        let subdir = nsPath.deletingLastPathComponent.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let fileURL = b.url(
             forResource: name,
             withExtension: ext.isEmpty ? nil : ext,
