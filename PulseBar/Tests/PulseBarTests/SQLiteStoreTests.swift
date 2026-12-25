@@ -50,11 +50,11 @@ struct SQLiteStoreTests {
 
         // Check permissions: 0700 directory, 0600 sqlite file.
         var dirStat = stat()
-        #expect(Darwin.stat(dir.path, &dirStat) == 0)
+        #expect(Darwin.lstat(dir.path, &dirStat) == 0)
         #expect((dirStat.st_mode & 0o777) == 0o700)
 
         var dbStat = stat()
-        #expect(Darwin.stat(store.databaseURL.path, &dbStat) == 0)
+        #expect(Darwin.lstat(store.databaseURL.path, &dbStat) == 0)
         #expect((dbStat.st_mode & 0o777) == 0o600)
     }
 
