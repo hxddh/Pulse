@@ -1220,16 +1220,16 @@ package final class AppStore {
     private func bootstrapFromStore() {
         guard let db else { return }
         ioQueue.async { [weak self] in
-            let snap = (try? db.loadFullSnapshot()) ?? ([], 0, [:])
-            let tail = (try? db.readAllEvents(afterSeq: snap.lastSeq)) ?? []
+            let (sessions, lastSeq, callers) = (try? db.loadFullSnapshot()) ?? ([], 0, [:])
+            let tail = (try? db.readAllEvents(afterSeq: lastSeq)) ?? []
             let history = (try? db.searchReviewedTurns(query: "", limit: 150)) ?? []
             let queued = (try? db.loadQueuedPrompts()) ?? []
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.book.load(snap.sessions, subagentCallers: snap.subagentCallers, reviewedHistory: history)
+                self.book.load(sessions, subagentCallers: callers, reviewedHistory: history)
                 self.historyTurns = history
                 self.queuedPrompts = Dictionary(uniqueKeysWithValues: queued.map { ($0.sessionKey, $0) })
-                self.lastAppliedSeq = snap.lastSeq
+                self.lastAppliedSeq = lastSeq
                 for ev in tail {
                     self.book.apply(ev)
                     self.lastAppliedSeq = max(self.lastAppliedSeq, ev.seq)
