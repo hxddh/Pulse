@@ -14,14 +14,14 @@ if [[ -z "$BUNDLE_ID" ]]; then
   exit 1
 fi
 
-ARCH_MODE="${PULSE_ARCHS:-universal}"
+ARCH_MODE="${PULSE_ARCHS:-arm64}"
 SWIFT_ARCH_FLAGS=()
 if [[ "$ARCH_MODE" == "universal" ]]; then
   SWIFT_ARCH_FLAGS=(--arch arm64 --arch x86_64)
 elif [[ "$ARCH_MODE" == "arm64" || "$ARCH_MODE" == "x86_64" ]]; then
   SWIFT_ARCH_FLAGS=(--arch "$ARCH_MODE")
 else
-  echo "error: unsupported PULSE_ARCHS=$ARCH_MODE (use universal, arm64, or x86_64)" >&2
+  echo "error: unsupported PULSE_ARCHS=$ARCH_MODE (use arm64, universal, or x86_64)" >&2
   exit 1
 fi
 
@@ -287,7 +287,7 @@ Gatekeeper 的信任策略，不是 Pulse 运行时崩溃。请只对 Pulse 做�
 
 macOS 15 起，按住 Control 点“打开”不再能放行未公证的 App。
 不要关闭“允许从以下位置下载的 App”或全局禁用 Gatekeeper。
-需要 macOS 15 或更高版本；支持 Apple silicon 与 Intel（Universal Binary）。
+需要 macOS 15 或更高版本；仅支持 Apple Silicon（arm64）。
 
 English: this DMG is channel=${DISTRIBUTION_CHANNEL} and not notarized. Drag Pulse to
 Applications and open it once; when macOS blocks it, go to System Settings →

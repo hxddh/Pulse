@@ -2,7 +2,7 @@
 
 macOS 菜单栏里的编码 Agent **外周信号灯 + 5 秒交付收件箱（Agent Inbox）**：平时隐身在菜单栏做一盏极简灯；一按快捷键展开原生双栏审阅面板——**看清结论、测试过没过、改了哪几行，一键验收或瞬移回终端**。
 
-**版本：`47.0.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v47.0.0) · macOS 15+（Sequoia / Tahoe · Apple Silicon + Intel 通用）
+**版本：`47.0.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v47.0.0) · macOS 15+（Sequoia / Tahoe · Apple Silicon）
 
 | 灯 | 含义 |
 | --- | --- |

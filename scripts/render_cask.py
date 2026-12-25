@@ -20,6 +20,7 @@ TEMPLATE = """cask "pulse" do
   desc "Menu-bar lamp and Agent Inbox for macOS coding agents"
   homepage "https://github.com/hxddh/Pulse"
 
+  depends_on arch: :arm64
   depends_on macos: ">= :sequoia"
 
   app "Pulse.app"

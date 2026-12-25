@@ -105,7 +105,7 @@ jobs:
     needs: decide
     if: needs.decide.outputs.release == 'true'
     # The same image as CI's build job.
-    runs-on: macos-15
+    runs-on: macos-26
     # contents: write publishes the Release and creates its tag; id-token and
     # attestations let actions/attest-build-provenance sign a SLSA provenance
     # statement for the DMG (Sigstore, keyless), which

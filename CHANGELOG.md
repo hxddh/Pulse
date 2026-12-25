@@ -30,7 +30,7 @@ All notable changes to Pulse are documented here.
 - **修复 `TerminalFocus` 冷启动错误 IDE**：编辑器跳转严格只匹配当前正在运行的 App Bundle（不再在 PyCharm 会话里冷启动 IntelliJ），修正 `com.jetbrains.fleet` 标识，补齐 iTerm2 `select s` 分屏聚焦与 tmux `-c <client>`，AppleScript 超时从 45 秒收紧至 3 秒。
 - **修复含空格路径与单引号用户名**：`ProcessMonitor` 保持 `[String]` 参数数组不拼接空格，且先按可执行文件名过滤再读 `KERN_PROCARGS2`；`JSONPatcher` 原生支持 JSONC 注释与尾逗号，并正确解析含单引号的家目录路径。
 - **修复高危适配器缺陷**：移除 Claude `foreignHost` 的 `timestamp is String` 定时炸弹；补齐 Qwen `dontAsk` 与 `ask_user` 提问正文抽取；超大载荷抢救仅限 `PostToolUse`；移除闲置 `Cursor.app` 幽灵行。
-- **系统门槛降至 macOS 15+（Sequoia）**，同时在 macOS 26 上渐进适配新外观。
+- **系统门槛降至 macOS 15+（Sequoia，Apple Silicon `arm64` 原生构建）**，同时在 macOS 26 上渐进适配新外观（含 Liquid Glass 图标编译）。
 
 ### 验证
 
