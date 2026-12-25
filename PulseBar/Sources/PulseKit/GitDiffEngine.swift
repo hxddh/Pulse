@@ -95,9 +95,10 @@ package enum AsyncProcess {
                         let n = Darwin.read(fd, &buf, buf.count)
                         if n > 0 { extra.append(contentsOf: buf[0..<n]) } else { break }
                     }
+                    let drained = extra
                     let result: ProcessOutput = lock.withLock {
-                        if !extra.isEmpty && outData.count < maxOutputBytes {
-                            outData.append(extra.prefix(maxOutputBytes - outData.count))
+                        if !drained.isEmpty && outData.count < maxOutputBytes {
+                            outData.append(drained.prefix(maxOutputBytes - outData.count))
                         }
                         return ProcessOutput(
                             status: status,
