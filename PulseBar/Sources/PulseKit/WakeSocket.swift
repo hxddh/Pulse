@@ -79,7 +79,7 @@ package final class WakeSocketServer: @unchecked Sendable {
             let sock = Darwin.socket(AF_UNIX, SOCK_DGRAM, 0)
             guard sock >= 0 else { return false }
 
-            var flags = Darwin.fcntl(sock, F_GETFL)
+            let flags = Darwin.fcntl(sock, F_GETFL)
             if flags >= 0 {
                 _ = Darwin.fcntl(sock, F_SETFL, flags | O_NONBLOCK)
             }

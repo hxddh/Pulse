@@ -273,7 +273,7 @@ package struct InboxView: View {
                     HStack(spacing: 6) {
                         Text(record.displayTitle)
                             .font(.system(size: 12.5, weight: (record.status.isWaiting || record.status.isReady) ? .semibold : .regular))
-                            .foregroundStyle(record.status.isQuiet ? .secondary : .primary)
+                            .foregroundStyle(record.status.isQuiet ? Color.secondary : Color.primary)
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         Text(rowTimestamp(record, nowMs: nowMs))

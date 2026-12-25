@@ -17,7 +17,7 @@ package final class SettingsWindowController: NSObject, NSWindowDelegate {
         if let tab { selectedTab = tab }
         if let window {
             window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
             return
         }
 
@@ -37,7 +37,7 @@ package final class SettingsWindowController: NSObject, NSWindowDelegate {
         win.center()
         self.window = win
 
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         win.makeKeyAndOrderFront(nil)
     }
 
@@ -113,7 +113,7 @@ private struct SettingsRootView: View {
             Section(l.isZh ? "通知" : "Notifications") {
                 HStack {
                     Text(notificationStatusText)
-                        .foregroundStyle(store.notificationAuth == .denied ? .orange : .secondary)
+                        .foregroundStyle(store.notificationAuth == .denied ? Color.orange : Color.secondary)
                     Spacer()
                     if store.notificationAuth == .notDetermined {
                         Button(l.isZh ? "启用通知" : "Enable") {
@@ -249,7 +249,7 @@ private struct SettingsRootView: View {
                 }
                 Text(connectionSubtitle(conn, nowMs: nowMs))
                     .font(.caption)
-                    .foregroundStyle(isWarningState(conn) ? .orange : .secondary)
+                    .foregroundStyle(isWarningState(conn) ? Color.orange : Color.secondary)
             }
             Spacer()
             if case .needsUpdate = conn.state {

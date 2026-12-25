@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import PulseKit
 
 /// Owns the macOS menu-bar status item (cached 3-tier vector lamp, concise count, VoiceOver, context menu).

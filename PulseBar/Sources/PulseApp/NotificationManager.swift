@@ -166,9 +166,8 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
 
     nonisolated package func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse,
-        withCompletionHandler completionHandler: @escaping () -> Void
-    ) {
+        didReceive response: UNNotificationResponse
+    ) async {
         let info = response.notification.request.content.userInfo
         let actionID = response.actionIdentifier
         let key: SessionKey? = {
@@ -188,17 +187,15 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
         default: mapped = .openOrJump
         }
 
-        Task { @MainActor [weak self] in
-            self?.onAction?(mapped, key)
-            completionHandler()
+        await MainActor.run {
+            self.onAction?(mapped, key)
         }
     }
 
     nonisolated package func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification,
-        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
-    ) {
-        completionHandler([.banner, .sound])
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
     }
 }

@@ -363,7 +363,7 @@ package enum ProcessMonitor {
     private static func ttyPath(dev: UInt32) -> String? {
         guard dev != 0 && dev != UInt32.max else { return nil }
         var nameBuf = [CChar](repeating: 0, count: 64)
-        guard devname_r(dev_t(bitPattern: Int32(bitPattern: dev)), S_IFCHR, &nameBuf, Int32(nameBuf.count)) != nil else {
+        guard devname_r(dev_t(bitPattern: dev), S_IFCHR, &nameBuf, Int32(nameBuf.count)) != nil else {
             return nil
         }
         let name = String(cString: nameBuf)

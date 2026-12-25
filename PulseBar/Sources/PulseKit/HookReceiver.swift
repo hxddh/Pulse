@@ -68,7 +68,7 @@ package enum HookReceiver {
         if args.contains("--status") {
             let output = StatusCLI.render(arguments: args, directory: directory, nowMs: nowMs)
             if !output.isEmpty {
-                FileHandle.standardOutput.write(Data((output + "\n").utf8))
+                try? FileHandle.standardOutput.write(contentsOf: Data((output + "\n").utf8))
             }
             return 0
         }
@@ -232,7 +232,7 @@ package enum HookReceiver {
         else { return nil }
         let escaped = "\"" + String(json[range]) + "\""
         guard let data = escaped.data(using: .utf8),
-              let unescaped = try? JSONSerialization.jsonObject(with: data) as? String
+              let unescaped = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) as? String
         else { return nil }
         return unescaped
     }

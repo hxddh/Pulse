@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import PulseKit
 import SwiftUI
 
@@ -47,7 +48,7 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
         }
 
         positionPanel(panel, animated: false)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         panel.makeKeyAndOrderFront(nil)
         store.panelOpen = true
         installMonitors()

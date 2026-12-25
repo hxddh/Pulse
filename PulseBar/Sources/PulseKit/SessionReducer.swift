@@ -423,12 +423,12 @@ package struct SessionBook: Equatable, Sendable {
             if session.status.isWaiting {
                 resolveWait(on: &session, speaker: nil, at: event.tsMs, viaDismiss: true)
             } else if session.status.isReady {
-                markReadySeen(on: &session)
+                if markReadySeen(on: &session) { return }
             }
 
         case .seen:
             if session.status.isReady {
-                markReadySeen(on: &session)
+                if markReadySeen(on: &session) { return }
             }
 
         case .turn, .failed:
@@ -805,12 +805,14 @@ package struct SessionBook: Equatable, Sendable {
         session.status = .ready(outcome)
     }
 
-    private func markReadySeen(on session: inout SessionRecord) {
+    private mutating func markReadySeen(on session: inout SessionRecord) -> Bool {
         session.status = .idle(.atPrompt)
         if session.closed {
             // Closed results leave once looked at.
             sessions.removeValue(forKey: session.key)
+            return true
         }
+        return false
     }
 
     private func raiseWait(

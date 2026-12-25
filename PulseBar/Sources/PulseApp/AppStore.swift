@@ -63,6 +63,7 @@ package final class AppStore {
     private var processScanTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var displayAsleep = false
 
     package init(directory: URL = SQLiteStore.defaultDirectory()) {
@@ -109,15 +110,16 @@ package final class AppStore {
 
         // Observe display sleep / wake to park timers cleanly.
         let nc = NSWorkspace.shared.notificationCenter
-        nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+        let sleepObs = nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.displayAsleep = true }
         }
-        nc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+        let wakeObs = nc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 self?.displayAsleep = false
                 self?.refreshAll()
             }
         }
+        workspaceObservers = [sleepObs, wakeObs]
 
         startBackgroundLoops()
     }
@@ -125,6 +127,10 @@ package final class AppStore {
     package func stop() {
         tickTask?.cancel()
         processScanTask?.cancel()
+        for obs in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+        workspaceObservers.removeAll()
         wakeSocket.stop()
         shortcut.unregister()
         // Persist final snapshot cleanly on quit.

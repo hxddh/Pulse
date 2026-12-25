@@ -4,8 +4,8 @@ import Darwin
 import Foundation
 
 package enum PulseBarMain {
-    nonisolated(unsafe) private static var instanceGuard: SingleInstanceGuard?
-    nonisolated(unsafe) private static var retainedDelegate: AppDelegate?
+    @MainActor private static var instanceGuard: SingleInstanceGuard?
+    @MainActor private static var retainedDelegate: AppDelegate?
 
     @MainActor
     package static func main() {
@@ -17,7 +17,7 @@ package enum PulseBarMain {
         if args.contains("--status") {
             let output = StatusCLI.render(arguments: args)
             if !output.isEmpty {
-                FileHandle.standardOutput.write(Data((output + "\n").utf8))
+                try? FileHandle.standardOutput.write(contentsOf: Data((output + "\n").utf8))
             }
             Darwin.exit(0)
         }

@@ -43,15 +43,78 @@ package enum AsyncProcess {
             process.standardError = errPipe
             process.standardInput = FileHandle.nullDevice
 
-            final class State: @unchecked Sendable {
+            final class RunnerState: @unchecked Sendable {
                 let lock = OSAllocatedUnfairLock()
+                let process: Process
+                let outPipe: Pipe
+                let errPipe: Pipe
+                let maxOutputBytes: Int
+                let continuation: CheckedContinuation<ProcessOutput, Never>
                 var outData = Data()
                 var errData = Data()
                 var finished = false
                 var timedOut = false
                 var timer: DispatchSourceTimer?
+
+                init(
+                    process: Process,
+                    outPipe: Pipe,
+                    errPipe: Pipe,
+                    maxOutputBytes: Int,
+                    continuation: CheckedContinuation<ProcessOutput, Never>
+                ) {
+                    self.process = process
+                    self.outPipe = outPipe
+                    self.errPipe = errPipe
+                    self.maxOutputBytes = maxOutputBytes
+                    self.continuation = continuation
+                }
+
+                func complete(status: Int32) {
+                    let result: ProcessOutput? = lock.withLock {
+                        guard !finished else { return nil }
+                        finished = true
+                        timer?.cancel()
+                        timer = nil
+                        outPipe.fileHandleForReading.readabilityHandler = nil
+                        errPipe.fileHandleForReading.readabilityHandler = nil
+                        if let tailOut = try? outPipe.fileHandleForReading.readToEnd(),
+                           !tailOut.isEmpty,
+                           outData.count < maxOutputBytes
+                        {
+                            outData.append(tailOut.prefix(maxOutputBytes - outData.count))
+                        }
+                        return ProcessOutput(
+                            status: status,
+                            stdout: outData,
+                            stderr: errData,
+                            timedOut: timedOut
+                        )
+                    }
+                    if let result {
+                        continuation.resume(returning: result)
+                    }
+                }
+
+                func handleTimeout() {
+                    let shouldKill = lock.withLock { () -> Bool in
+                        guard !finished else { return false }
+                        timedOut = true
+                        return true
+                    }
+                    if shouldKill && process.isRunning {
+                        process.terminate()
+                    }
+                }
             }
-            let state = State()
+
+            let state = RunnerState(
+                process: process,
+                outPipe: outPipe,
+                errPipe: errPipe,
+                maxOutputBytes: maxOutputBytes,
+                continuation: continuation
+            )
 
             outPipe.fileHandleForReading.readabilityHandler = { handle in
                 let chunk = handle.availableData
@@ -60,8 +123,8 @@ package enum AsyncProcess {
                     return
                 }
                 state.lock.withLock {
-                    if state.outData.count < maxOutputBytes {
-                        let room = maxOutputBytes - state.outData.count
+                    if state.outData.count < state.maxOutputBytes {
+                        let room = state.maxOutputBytes - state.outData.count
                         state.outData.append(chunk.prefix(room))
                     }
                 }
@@ -79,54 +142,22 @@ package enum AsyncProcess {
                 }
             }
 
-            func complete(status: Int32) {
-                let result: ProcessOutput? = state.lock.withLock {
-                    guard !state.finished else { return nil }
-                    state.finished = true
-                    state.timer?.cancel()
-                    state.timer = nil
-                    outPipe.fileHandleForReading.readabilityHandler = nil
-                    errPipe.fileHandleForReading.readabilityHandler = nil
-                    // Drain any final buffered bytes cleanly.
-                    let tailOut = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    if !tailOut.isEmpty && state.outData.count < maxOutputBytes {
-                        state.outData.append(tailOut.prefix(maxOutputBytes - state.outData.count))
-                    }
-                    return ProcessOutput(
-                        status: status,
-                        stdout: state.outData,
-                        stderr: state.errData,
-                        timedOut: state.timedOut
-                    )
-                }
-                if let result {
-                    continuation.resume(returning: result)
-                }
-            }
-
             let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
             timer.schedule(deadline: .now() + timeoutSeconds)
             timer.setEventHandler {
-                let shouldKill = state.lock.withLock { () -> Bool in
-                    guard !state.finished else { return false }
-                    state.timedOut = true
-                    return true
-                }
-                if shouldKill && process.isRunning {
-                    process.terminate()
-                }
+                state.handleTimeout()
             }
             state.lock.withLock { state.timer = timer }
             timer.resume()
 
             process.terminationHandler = { proc in
-                complete(status: proc.terminationStatus)
+                state.complete(status: proc.terminationStatus)
             }
 
             do {
                 try process.run()
             } catch {
-                complete(status: -1)
+                state.complete(status: -1)
             }
         }
     }

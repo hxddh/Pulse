@@ -39,8 +39,12 @@ package enum PulseVersion {
 // MARK: - Safe Resource Bundle & Image Cache (Never Uses Bundle.module)
 
 package enum PulseResources {
+    private struct CachedImage: @unchecked Sendable {
+        let image: NSImage
+    }
+
     private static let bundleName = "PulseBar_PulseApp.bundle"
-    private static let cache = OSAllocatedUnfairLock(initialState: [String: NSImage]())
+    private static let cache = OSAllocatedUnfairLock(initialState: [String: CachedImage]())
 
     package static let bundle: Bundle? = {
         var candidates: [URL] = []
@@ -62,7 +66,7 @@ package enum PulseResources {
     package static func image(relativePath: String, template: Bool = true) -> NSImage? {
         let key = "\(relativePath)#\(template)"
         if let cached = cache.withLock({ $0[key] }) {
-            return cached
+            return cached.image
         }
         guard let b = bundle else { return nil }
         let pathURL = URL(fileURLWithPath: relativePath)
@@ -77,7 +81,8 @@ package enum PulseResources {
         let img = NSImage(contentsOf: fileURL)
         else { return nil }
         img.isTemplate = template
-        cache.withLock { $0[key] = img }
+        let boxed = CachedImage(image: img)
+        cache.withLock { $0[key] = boxed }
         return img
     }
 

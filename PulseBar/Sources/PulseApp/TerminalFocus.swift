@@ -324,7 +324,7 @@ package actor TerminalFocus {
         return await MainActor.run {
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
-            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: config)
+            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: config, completionHandler: nil)
             return true
         }
     }
@@ -335,7 +335,7 @@ package actor TerminalFocus {
         return await MainActor.run {
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
-            NSWorkspace.shared.open([folderURL], withApplicationAt: appURL, configuration: config)
+            NSWorkspace.shared.open([folderURL], withApplicationAt: appURL, configuration: config, completionHandler: nil)
             return true
         }
     }
