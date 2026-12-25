@@ -1,84 +1,132 @@
+import AppKit
 import Foundation
+import PulseKit
+import os
 
-/// Single source of truth for the product version.
-///
-/// `semver` is the truth; `scripts/version_check.py` keeps the CHANGELOG and
-/// the README badge from drifting away from it. Build metadata (commit, date)
-/// is injected into `Info.plist` by `PulseBar/Scripts/package.sh`, so a `swift
-/// run` build honestly reports itself as `dev` instead of faking a release id.
-enum PulseVersion {
-    /// The bundle identifier (`package.sh` writes it into `Info.plist`,
-    /// `package_check.py` holds the two to each other). Every other
-    /// reverse-DNS name Pulse uses — its queues, the reopen notification —
-    /// is derived from it.
-    static let bundleID = "io.github.hxddh.pulse"
+// MARK: - Version & Identity (Single Source of Truth)
 
-    static let semver = "46.0.0"
+package enum PulseVersion {
+    package static let semver = "47.0.0"
+    package static let bundleID = "io.github.hxddh.pulse"
+    package static let releasesURL = URL(string: "https://github.com/hxddh/Pulse/releases")!
 
-    enum Channel {
-        /// Packaged Pulse.app whose bundle version matches this binary.
-        case release
-        /// `swift run` / unpackaged — no build metadata.
-        case dev
-        /// Packaged, but Info.plist disagrees with the compiled semver.
-        case mismatch(bundle: String)
+    package static var gitCommit: String {
+        (Bundle.main.object(forInfoDictionaryKey: "PulseGitCommit") as? String) ?? "dev"
     }
 
-    private static func plist(_ key: String) -> String? {
-        guard let raw = Bundle.main.infoDictionary?[key] as? String else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+    package static var buildDate: String {
+        (Bundle.main.object(forInfoDictionaryKey: "PulseBuildDate") as? String) ?? ""
     }
 
-    /// `CFBundleShortVersionString` of the running bundle, when packaged.
-    static var bundleVersion: String? { plist("CFBundleShortVersionString") }
-
-    /// Short git sha stamped at package time (`dev` when unpackaged).
-    static var commit: String { plist("PulseGitCommit") ?? "dev" }
-
-    /// ISO date stamped at package time (empty when unpackaged).
-    static var buildDate: String { plist("PulseBuildDate") ?? "" }
-
-    /// `stable` (notarized — `package.sh` stamps it only after stapler
-    /// validates) / `preview` (every other packaged build: ad-hoc or not
-    /// notarized) / `dev` (unpackaged). An unnotarized build is never stable.
-    static var distributionChannel: String {
-        plist("PulseDistributionChannel") ?? (bundleVersion == nil ? "dev" : "preview")
+    package static var distributionChannel: String {
+        (Bundle.main.object(forInfoDictionaryKey: "PulseDistributionChannel") as? String) ?? "dev"
     }
 
-    /// Stapler success stamp from `package.sh`. Absent or false → not Gatekeeper-ready.
-    static var isNotarized: Bool {
-        (plist("PulseNotarized") ?? "false").lowercased() == "true"
+    package static var isNotarized: Bool {
+        (Bundle.main.object(forInfoDictionaryKey: "PulseNotarized") as? String) == "true"
     }
 
-    static var channel: Channel {
-        guard let bundle = bundleVersion else { return .dev }
-        return bundle == semver ? .release : .mismatch(bundle: bundle)
+    package static var bundleShortVersion: String? {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     }
 
-    /// Compact badge for tray footer / logs: `x.y.z`, `x.y.z-dev`, `x.y.z≠<bundle>`.
-    static var short: String {
-        switch channel {
-        case .release: return semver
-        case .dev: return "\(semver)-dev"
-        case .mismatch(let bundle): return "\(semver)≠\(bundle)"
+    package static var displayVersion: String {
+        guard let bundled = bundleShortVersion else { return "\(semver)-dev" }
+        return bundled == semver ? semver : "\(semver)≠\(bundled)"
+    }
+}
+
+// MARK: - Safe Resource Bundle & Image Cache (Never Uses Bundle.module)
+
+package enum PulseResources {
+    private static let bundleName = "PulseBar_PulseApp.bundle"
+    private static let cache = OSAllocatedUnfairLock(initialState: [String: NSImage]())
+
+    package static let bundle: Bundle? = {
+        var candidates: [URL] = []
+        if let resourceURL = Bundle.main.resourceURL {
+            candidates.append(resourceURL.appendingPathComponent(bundleName))
         }
+        if let execURL = Bundle.main.executableURL {
+            candidates.append(execURL.deletingLastPathComponent().appendingPathComponent(bundleName))
+            candidates.append(execURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/\(bundleName)"))
+        }
+        candidates.append(Bundle.main.bundleURL.appendingPathComponent(bundleName))
+
+        for url in candidates {
+            if let b = Bundle(url: url) { return b }
+        }
+        return nil
+    }()
+
+    package static func image(relativePath: String, template: Bool = true) -> NSImage? {
+        let key = "\(relativePath)#\(template)"
+        if let cached = cache.withLock({ $0[key] }) {
+            return cached
+        }
+        guard let b = bundle else { return nil }
+        let pathURL = URL(fileURLWithPath: relativePath)
+        let ext = pathURL.pathExtension
+        let name = pathURL.deletingPathExtension().lastPathComponent
+        let subdir = pathURL.deletingLastPathComponent().path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let fileURL = b.url(
+            forResource: name,
+            withExtension: ext.isEmpty ? nil : ext,
+            subdirectory: subdir.isEmpty || subdir == "." ? nil : subdir
+        ),
+        let img = NSImage(contentsOf: fileURL)
+        else { return nil }
+        img.isTemplate = template
+        cache.withLock { $0[key] = img }
+        return img
     }
 
-    /// `Pulse x.y.z` — About heading.
-    static var about: String { "Pulse \(short)" }
-
-    /// Second About line: `<sha> · <date>`. Empty when there is nothing honest to show.
-    static var buildLine: String {
-        var bits: [String] = []
-        if commit != "dev" { bits.append(commit) }
-        if !buildDate.isEmpty { bits.append(buildDate) }
-        return bits.joined(separator: " · ")
+    package static func agentIcon(for agent: AgentID) -> NSImage? {
+        image(relativePath: "AgentIcons/\(agent.iconName).png", template: true)
     }
 
-    /// One line that fully identifies this build — logs and bug reports.
-    static var fingerprint: String {
-        let build = buildLine
-        return build.isEmpty ? "Pulse \(short)" : "Pulse \(short) (\(build))"
+    package static func brandMark() -> NSImage? {
+        image(relativePath: "Brand/pulse-mark.png", template: true)
+    }
+}
+
+// MARK: - Packaged Binary Self-Test (`--selftest`)
+
+package enum PulseSelfTest {
+    package static func run() -> Bool {
+        guard PulseResources.brandMark() != nil else {
+            fputs("selftest FAIL: missing Brand/pulse-mark.png\n", stderr)
+            return false
+        }
+        for agent in AgentID.allCases {
+            guard PulseResources.agentIcon(for: agent) != nil else {
+                fputs("selftest FAIL: missing AgentIcons/\(agent.iconName).png\n", stderr)
+                return false
+            }
+        }
+        // Verify SQLite WAL round-trip in a temporary directory.
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pulse-selftest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        do {
+            let store = try SQLiteStore(directory: tmp)
+            let seq = try store.appendEvent(PulseEvent(
+                tsMs: 1_700_000_000_000,
+                agent: .claude,
+                kind: .working,
+                eventName: "UserPromptSubmit",
+                sessionID: "selftest",
+                message: "hello"
+            ))
+            let events = try store.readEvents(afterSeq: 0)
+            guard seq > 0, events.count == 1 else {
+                fputs("selftest FAIL: sqlite round-trip mismatch\n", stderr)
+                return false
+            }
+        } catch {
+            fputs("selftest FAIL: sqlite error \(error)\n", stderr)
+            return false
+        }
+        fputs("selftest OK (Pulse \(PulseVersion.semver), \(AgentID.allCases.count) agents)\n", stdout)
+        return true
     }
 }

@@ -33,21 +33,22 @@ def bundle_id() -> str:
 # a fixture, photograph a surface, or force an appearance — so
 # finding one in the app's binary means QA code was linked into the product.
 QA_ONLY_MARKERS = [
-    b"--capture-surfaces=",
-    b"--tray-fixture=",
-    b"--capture-tray=",
-    b"--appearance=",
     b"--install-hooks=",
-    b"--dump-snapshot=",
+    b"--dump-state",
     b"--write-adapters=",
 ]
 
-# Resources the app asks Bundle.module for by name. Paths are relative to the
-# resource bundle root, which is where a flat SwiftPM bundle keeps them.
+# Resources the app loads through PulseResources. Every agent icon must ship.
 REQUIRED_IN_BUNDLE = [
     "Brand/pulse-mark.png",
     "AgentIcons/claude.png",
     "AgentIcons/codex.png",
+    "AgentIcons/cursor.png",
+    "AgentIcons/opencode.png",
+    "AgentIcons/qwen.png",
+    "AgentIcons/copilot.png",
+    "AgentIcons/pi.png",
+    "AgentIcons/droid.png",
 ]
 
 # Read by Finder and the Dock (CFBundleIconFile), not by the app's code.

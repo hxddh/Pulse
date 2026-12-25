@@ -185,7 +185,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>PulseNotarized</key><string>${PULSE_NOTARIZED}</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
 ${ICON_NAME_PLIST}
-  <key>LSMinimumSystemVersion</key><string>26.0</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>

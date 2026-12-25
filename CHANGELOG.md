@@ -2,6 +2,41 @@
 
 All notable changes to Pulse are documented here.
 
+## 47.0.0 — Inbox（收件箱）
+
+彻底推倒重来的一次大版本重构：抛弃过去 46 个版本积累的 17 列手写 TSV、408pt `NSPopover` 黑客排版与孤立 Diff 窗，把 Pulse 从「被动菜单栏小灯」重建为真正高频可用的 **「外周信号灯 + 5 秒交付收件箱（Agent Inbox）」**，同时将核心源码量砍掉一半以上、系统门槛降至 macOS 15+。
+
+不兼容之处：存储引擎全面切换为本地 `pulse.sqlite`（SQLite3 WAL，0600 权限），不再读取旧版 `events.tsv` 与 `snapshot.json`；OpenCode 与 Pi 插件改为纯 stdin 管道传参（彻底消除 `argv` 凭据暴露），安装器会自动识别并提示更新；移除低价值高脆弱性的 Antigravity 专属格式，聚焦 8 个 Agent（4 个 Tier 1 主力 + 4 个 Tier 2 声明式扩展）。
+
+### 双态原生收件箱（`NSPanel`）
+
+- **告别 `NSPopover` 与孤立改动窗**：改用系统原生浮动面板，支持 **紧凑态（420pt）↔ 审阅分栏态（880pt）** 丝滑原位展开，并支持 **⌘P 置顶固定**。
+- **每个结果平等审阅**：点击任意完成或等待会话、或按 **Space**，左栏保留完整会话队列（带 `ScrollViewReader` 键盘跟随），右栏直接展开完整的 **交付简报（Turn Brief）**：
+  - **原生 Markdown 排版**：保留标题、列表、行内代码与代码块，不再粗暴压扁成纯文本。
+  - **测试 / 构建验证信号胶囊**：自动从本轮 shell 工具结果提炼最后一次 `swift test` / `pytest` / `npm test` / `cargo test` 等执行结果（通过 / 失败），一眼判断是否可收。
+  - **内嵌原生 `NSTextView` Diff 视图**：按文件筛选、支持跨行框选复制与流畅滚动，彻底删掉孤立的 `ChangesView` 窗口及焦点隐藏冲突。
+  - 统一底部动作栏：`[↩ 去终端]` · `[⌘D 验收 / 忽略]` · `[⌘C 复制]`（附即时轻提示）。
+- **回归极简 3 态菜单栏灯**：红（需要你）、蓝（待验收，完成带勾 / 出错带叹号）、绿环/灰环（运行中/安静），移除仅对两个 Agent 有效的「橙色没动静」。
+
+### 内核与数据层彻底重写
+
+- **SQLite3 WAL 单文件真相源**：取代 17 列自定义转义 TSV、轮转与主线程 `BookSnapshot` 序列化，零崩溃丢数窗口、零启动重放延迟，保留 24 小时历史与缓存 Diff（绝不漂移）。
+- **零 `argv` 密钥泄露**：`pulse-hook` 与 OpenCode / Pi JS 插件全部改走 **stdin 管道** 传 JSON，配合 `< 0.2ms` 非阻塞 `AF_UNIX SOCK_DGRAM` 唤醒（无全局 `umask` 竞态，同步钩子零阻塞）。
+- **Turn-Start Git 基线引擎**：每轮开始/结束仅运行 2–3 次只读防沙箱篡改的 `git` 命令（采用非阻塞 `AsyncProcess`，彻底消除旧版 25–40 次子进程 + 100 条原生线程风暴、删除文件查到 `/` 的 Bug 及英文 reflog 正则依赖）。
+- **可选只读本地会话补全**：默认开启（设置中可随时关闭），在 Hook 缺标题或 Codex 静默报错时，严格只读地从本地 JSONL 尾部分块优雅补全。
+
+### 修复与可靠性
+
+- **修复 `TerminalFocus` 冷启动错误 IDE**：编辑器跳转严格只匹配当前正在运行的 App Bundle（不再在 PyCharm 会话里冷启动 IntelliJ），修正 `com.jetbrains.fleet` 标识，补齐 iTerm2 `select s` 分屏聚焦与 tmux `-c <client>`，AppleScript 超时从 45 秒收紧至 3 秒。
+- **修复含空格路径与单引号用户名**：`ProcessMonitor` 保持 `[String]` 参数数组不拼接空格，且先按可执行文件名过滤再读 `KERN_PROCARGS2`；`JSONPatcher` 原生支持 JSONC 注释与尾逗号，并正确解析含单引号的家目录路径。
+- **修复高危适配器缺陷**：移除 Claude `foreignHost` 的 `timestamp is String` 定时炸弹；补齐 Qwen `dontAsk` 与 `ask_user` 提问正文抽取；超大载荷抢救仅限 `PostToolUse`；移除闲置 `Cursor.app` 幽灵行。
+- **系统门槛降至 macOS 15+（Sequoia）**，同时在 macOS 26 上渐进适配新外观。
+
+### 验证
+
+- CI 的 macOS 完整构建（Swift 6 严格并发零警告）、全套 Swift Testing 单元测试（含真实 Git 仓库、SQLite WAL、JSONC 安装/逐字节还原与只读会话补全测试）、Node JS 插件测试（断言零 `argv` 密钥）及打包 E2E。
+- **尚待在真机上完成端到端手感验收（`scripts/smoke.sh`）**。
+
 ## 46.0.0 — Diff（改）
 
 Agent 自己跑完以后，你回来的第一个问题不是「做完了没有」，而是「**改了什么，能不能收**」。以前 Pulse 只能转述 Agent 自己的话，用命令行写的文件一个也数不到。这一版直接去问 Git。

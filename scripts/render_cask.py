@@ -17,10 +17,10 @@ TEMPLATE = """cask "pulse" do
 
   url "https://github.com/hxddh/Pulse/releases/download/v#{{version}}/pulse-#{{version}}-macos-PulseBar.dmg"
   name "Pulse"
-  desc "Menu-bar lamp for nine coding agents: idle, running or needs you"
+  desc "Menu-bar lamp and Agent Inbox for macOS coding agents"
   homepage "https://github.com/hxddh/Pulse"
 
-  depends_on macos: ">= :tahoe"
+  depends_on macos: ">= :sequoia"
 
   app "Pulse.app"
 
