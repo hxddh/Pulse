@@ -167,8 +167,8 @@ struct SessionReducerTests {
         #expect(preserved.contains("should I relax the timeout?"))
     }
 
-    @Test("WorkingState records a bounded 6-step execution trail and upgrades in-flight steps")
-    func liveSixStepExecutionTrail() {
+    @Test("WorkingState records a bounded 12-step execution trail and upgrades in-flight steps")
+    func liveTwelveStepExecutionTrail() {
         var book = SessionBook()
         let t0: Int64 = 1_700_000_000_000
 
@@ -177,19 +177,19 @@ struct SessionReducerTests {
         book.apply(PulseEvent(tsMs: t0 + 100, agent: .claude, kind: .status, eventName: "PreToolUse", sessionID: "trail-1", cwd: "/tmp/p", tool: "Edit", message: "AppStore.swift"))
         book.apply(PulseEvent(tsMs: t0 + 200, agent: .claude, kind: .tool, eventName: "PostToolUse", sessionID: "trail-1", cwd: "/tmp/p", tool: "Edit", isError: false, message: "AppStore.swift"))
 
-        // Add 6 more distinct tool steps -> ring buffer caps at 6!
-        for i in 1...6 {
+        // Add 12 more distinct tool steps -> ring buffer caps at 12!
+        for i in 1...12 {
             book.apply(PulseEvent(tsMs: t0 + Int64(i * 1000), agent: .claude, kind: .tool, eventName: "PostToolUse", sessionID: "trail-1", cwd: "/tmp/p", tool: "Bash", isError: i == 3, message: "step-\(i)"))
         }
 
-        let proj = book.project(nowMs: t0 + 9_000)
+        let proj = book.project(nowMs: t0 + 15_000)
         guard case .working(let w) = proj.items.first?.record.status else {
             Issue.record("expected working state")
             return
         }
-        #expect(w.recentSteps.count == 6)
+        #expect(w.recentSteps.count == WorkingState.maxRecentSteps)
         #expect(w.recentSteps.first?.target == "step-1")
-        #expect(w.recentSteps.last?.target == "step-6")
+        #expect(w.recentSteps.last?.target == "step-12")
         #expect(w.recentSteps[2].isError == true)
     }
 

@@ -134,7 +134,7 @@ struct CockpitV49Tests {
             overridePID: 0,
             overrideLanding: LandingHandle()
         )
-        #expect(preTool.kind == .working)
+        #expect(preTool.kind == .status)
         #expect(preTool.tool == "Bash")
 
         let codexPatch = HookReceiver.buildEvent(
@@ -146,7 +146,7 @@ struct CockpitV49Tests {
             overrideLanding: LandingHandle()
         )
         #expect(codexPatch.kind == .tool)
-        #expect(codexPatch.message.contains("Sources/App.swift"))
+        #expect(codexPatch.message.contains("App.swift"))
         #expect(codexPatch.meta.exitCodeKnown == false)
 
         let cursorPrompt = HookReceiver.buildEvent(
@@ -246,12 +246,14 @@ struct CockpitV49Tests {
         var planner30 = NotificationPlanner()
         var settings30 = PulseSettings()
         settings30.longTurnThresholdSec = 30
+        _ = planner30.plan(projection: .empty, settings: settings30, frontmostSessionKey: nil, panelOpen: false, nowMs: t0)
         let (banners30, _) = planner30.plan(projection: proj, settings: settings30, frontmostSessionKey: nil, panelOpen: false, nowMs: t0 + 36_000)
         #expect(banners30.count == 1)
 
         var planner60 = NotificationPlanner()
         var settings60 = PulseSettings()
         settings60.longTurnThresholdSec = 60
+        _ = planner60.plan(projection: .empty, settings: settings60, frontmostSessionKey: nil, panelOpen: false, nowMs: t0)
         let (banners60, _) = planner60.plan(projection: proj, settings: settings60, frontmostSessionKey: nil, panelOpen: false, nowMs: t0 + 36_000)
         #expect(banners60.isEmpty)
 

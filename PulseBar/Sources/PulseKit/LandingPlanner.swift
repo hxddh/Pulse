@@ -178,11 +178,17 @@ package enum LandingPlanner {
     package static func normalizeITermSessionID(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 120 else { return nil }
+        let candidate: String
         if let colon = trimmed.lastIndex(of: ":") {
-            let uuid = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            return uuid.isEmpty ? trimmed : uuid
+            candidate = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            candidate = trimmed
         }
-        return trimmed
+        guard !candidate.isEmpty,
+              candidate.count <= 64,
+              candidate.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
+        else { return nil }
+        return candidate
     }
 
     /// Captures landing handles from the hook's live environment and process ancestry.
