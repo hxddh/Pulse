@@ -37,7 +37,8 @@ struct ProcessLandingTranscriptTests {
         let pycharmHandle = LandingHandle(detached: true, hostBundleID: "com.jetbrains.pycharm")
         let plan = LandingPlanner.plan(handle: pycharmHandle, cwd: "/tmp/pyproj", pid: 0, agent: .claude, sessionID: "s1")
         #expect(plan.precision == .window)
-        #expect(plan.steps.first == .editorFolder(cwd: "/tmp/pyproj", bundles: ["com.jetbrains.pycharm"]))
+        #expect(plan.steps.first == .axWindow(cwd: "/tmp/pyproj", bundles: ["com.jetbrains.pycharm"]))
+        #expect(plan.steps.contains(.editorFolder(cwd: "/tmp/pyproj", bundles: ["com.jetbrains.pycharm"])))
 
         // Reject invalid kitty tcp socket and invalid tmux pane.
         #expect(!LandingPlanner.isValidKittySocket("tcp:127.0.0.1:9999"))

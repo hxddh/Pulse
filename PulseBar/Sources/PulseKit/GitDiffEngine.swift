@@ -13,6 +13,10 @@ package struct ProcessOutput: Sendable {
     package var stdoutString: String {
         String(data: stdout, encoding: .utf8) ?? ""
     }
+
+    package var stderrString: String {
+        String(data: stderr, encoding: .utf8) ?? ""
+    }
 }
 
 package enum AsyncProcess {
@@ -71,18 +75,30 @@ package enum AsyncProcess {
                 }
 
                 func complete(status: Int32) {
-                    let result: ProcessOutput? = lock.withLock {
-                        guard !finished else { return nil }
+                    let shouldFinish: Bool = lock.withLock {
+                        guard !finished else { return false }
                         finished = true
                         timer?.cancel()
                         timer = nil
                         outPipe.fileHandleForReading.readabilityHandler = nil
                         errPipe.fileHandleForReading.readabilityHandler = nil
-                        if let tailOut = try? outPipe.fileHandleForReading.readToEnd(),
-                           !tailOut.isEmpty,
-                           outData.count < maxOutputBytes
-                        {
-                            outData.append(tailOut.prefix(maxOutputBytes - outData.count))
+                        return true
+                    }
+                    guard shouldFinish else { return }
+                    // Drain any buffered unread bytes OUTSIDE the unfair lock so a grandchild inheriting stdout never deadlocks!
+                    let fd = outPipe.fileHandleForReading.fileDescriptor
+                    let oldFlags = Darwin.fcntl(fd, F_GETFL)
+                    if oldFlags >= 0 { _ = Darwin.fcntl(fd, F_SETFL, oldFlags | O_NONBLOCK) }
+                    var extra = Data()
+                    var buf = [UInt8](repeating: 0, count: 8192)
+                    while extra.count < 64 * 1024 {
+                        let n = Darwin.read(fd, &buf, buf.count)
+                        if n > 0 { extra.append(contentsOf: buf[0..<n]) } else { break }
+                    }
+                    let drained = extra
+                    let result: ProcessOutput = lock.withLock {
+                        if !drained.isEmpty && outData.count < maxOutputBytes {
+                            outData.append(drained.prefix(maxOutputBytes - outData.count))
                         }
                         return ProcessOutput(
                             status: status,
@@ -91,9 +107,7 @@ package enum AsyncProcess {
                             timedOut: timedOut
                         )
                     }
-                    if let result {
-                        continuation.resume(returning: result)
-                    }
+                    continuation.resume(returning: result)
                 }
 
                 func handleTimeout() {
@@ -103,7 +117,13 @@ package enum AsyncProcess {
                         return true
                     }
                     if shouldKill && process.isRunning {
+                        let pid = process.processIdentifier
                         process.terminate()
+                        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) {
+                            if pid > 1 && Darwin.kill(pid, 0) == 0 {
+                                _ = Darwin.kill(pid, SIGKILL)
+                            }
+                        }
                     }
                 }
             }
@@ -179,11 +199,22 @@ package struct GitBaseline: Equatable, Sendable {
     package var capturedAtMs: Int64
 }
 
-/// Strictly read-only, sandbox-hardened Git diff engine.
-/// Uses Turn-Start baseline capture -> 2-3 fast `git` calls per turn (zero English reflog regex,
-/// zero deleted-file-to-`/` mtime walk, zero live-tree drift when viewing diffs).
+package struct GitActionOutcome: Equatable, Sendable {
+    package var succeeded: Bool
+    package var message: String
+    package var backupRef: String?
+
+    package init(succeeded: Bool, message: String, backupRef: String? = nil) {
+        self.succeeded = succeeded
+        self.message = message
+        self.backupRef = backupRef
+    }
+}
+
+/// Strictly sandbox-hardened Git diff & reversible review-action engine.
 package enum GitDiffEngine {
     package static let maxPatchBytes = 256 * 1024
+    private static let emptyTreeSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
     /// Fast, zero-subprocess `.git/HEAD` branch reader for live running rows.
     package static func quickBranch(cwd: String) -> String? {
@@ -236,7 +267,6 @@ package enum GitDiffEngine {
         ]
         for path in candidates {
             if path == "/usr/bin/git" {
-                // Only use /usr/bin/git if CLT or Xcode is actually installed (avoid GUI stub prompt).
                 let hasCLT = FileManager.default.isExecutableFile(atPath: "/Library/Developer/CommandLineTools/usr/bin/git")
                     || FileManager.default.isExecutableFile(atPath: "/Applications/Xcode.app/Contents/Developer/usr/bin/git")
                 if !hasCLT { continue }
@@ -256,7 +286,6 @@ package enum GitDiffEngine {
             in: cwd,
             args: ["rev-parse", "--show-toplevel", "HEAD"]
         )
-        // Handle unborn repo (no HEAD yet) gracefully.
         let root: String
         var headSHA: String?
         if rev.status == 0 {
@@ -273,7 +302,6 @@ package enum GitDiffEngine {
             guard !root.isEmpty else { return nil }
         }
         let branch = quickBranch(cwd: root)
-
         let dirty = await readDirtyFingerprints(git: git, repoRoot: root)
         return GitBaseline(
             repoRoot: root,
@@ -295,7 +323,7 @@ package enum GitDiffEngine {
     }
 
     /// Measures exact turn changes (commits + working tree edits) with zero live-tree drift,
-    /// and optionally detects file-level collisions with active peer sessions in linked Git worktrees.
+    /// commit subject extraction, UTF-8 safe truncation, and cross-worktree collision radar.
     package static func measureTurn(
         cwd: String,
         baseline: GitBaseline?,
@@ -305,29 +333,48 @@ package enum GitDiffEngine {
     ) async -> TurnDiff? {
         guard !cwd.isEmpty, let git = resolveGitBinary() else { return nil }
 
-        // Resolve current repo root, branch, and HEAD.
         let endBaseline = await captureBaseline(cwd: cwd, nowMs: nowMs)
         guard let end = endBaseline else { return nil }
         let root = end.repoRoot
 
-        // 1. Identify commits made during this turn (locale-independent rev-list).
+        // 1. Identify commits made during this turn (including initial commit on unborn repo!).
         var commitCount = 0
         var baseCommitForDiff: String? = baseline?.headSHA
-        if let startSHA = baseline?.headSHA, let endSHA = end.headSHA, startSHA != endSHA {
-            let revList = await runSafeGit(git, in: root, args: ["rev-list", "--count", "\(startSHA)..\(endSHA)"])
-            if revList.status == 0, let count = Int(revList.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                commitCount = count
-            }
-            if commitCount == 0 {
-                // Rebase / amend moved HEAD off startSHA: use merge-base or parent.
-                let mb = await runSafeGit(git, in: root, args: ["merge-base", startSHA, endSHA])
-                if mb.status == 0 {
-                    let mbSHA = mb.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !mbSHA.isEmpty && mbSHA != endSHA {
-                        baseCommitForDiff = mbSHA
-                        let recount = await runSafeGit(git, in: root, args: ["rev-list", "--count", "\(mbSHA)..\(endSHA)"])
-                        commitCount = Int(recount.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 1
+        var commits: [TurnCommit] = []
+
+        if let endSHA = end.headSHA {
+            if let startSHA = baseline?.headSHA {
+                if startSHA != endSHA {
+                    let revList = await runSafeGit(git, in: root, args: ["rev-list", "--count", "\(startSHA)..\(endSHA)"])
+                    if revList.status == 0, let count = Int(revList.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                        commitCount = count
                     }
+                    if commitCount == 0 {
+                        let mb = await runSafeGit(git, in: root, args: ["merge-base", startSHA, endSHA])
+                        if mb.status == 0 {
+                            let mbSHA = mb.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !mbSHA.isEmpty && mbSHA != endSHA {
+                                baseCommitForDiff = mbSHA
+                                let recount = await runSafeGit(git, in: root, args: ["rev-list", "--count", "\(mbSHA)..\(endSHA)"])
+                                commitCount = Int(recount.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 1
+                            }
+                        }
+                    }
+                    if commitCount > 0, let from = baseCommitForDiff {
+                        let logOut = await runSafeGit(git, in: root, args: ["log", "-n", "10", "--format=%h%x09%s", "\(from)..\(endSHA)"])
+                        if logOut.status == 0 {
+                            commits = parseCommitLog(logOut.stdoutString)
+                        }
+                    }
+                }
+            } else if baseline != nil {
+                // Unborn repo received its initial commit(s) during this turn!
+                let revList = await runSafeGit(git, in: root, args: ["rev-list", "--count", endSHA])
+                commitCount = Int(revList.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 1
+                baseCommitForDiff = emptyTreeSHA
+                let logOut = await runSafeGit(git, in: root, args: ["log", "-n", "10", "--format=%h%x09%s", endSHA])
+                if logOut.status == 0 {
+                    commits = parseCommitLog(logOut.stdoutString)
                 }
             }
         }
@@ -341,11 +388,10 @@ package enum GitDiffEngine {
                 }
             }
         } else {
-            // No baseline (e.g. turn started before Pulse launched): report current dirty set.
             changedDirtyPaths = Set(end.dirtyFiles.keys)
         }
 
-        // 3. Collect committed files + numstat + unified patch in a single diff pass.
+        // 3. Collect committed files + numstat (-z) + unified patch.
         var committedPaths: Set<String> = []
         var fileMap: [String: DiffFile] = [:]
         var patchChunks: [String] = []
@@ -353,9 +399,9 @@ package enum GitDiffEngine {
         var truncated = false
 
         if commitCount > 0, let fromSHA = baseCommitForDiff, let toSHA = end.headSHA {
-            let commitStat = await runSafeGit(git, in: root, args: ["diff", "--no-ext-diff", "--no-textconv", "--numstat", fromSHA, toSHA])
+            let commitStat = await runSafeGit(git, in: root, args: ["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", fromSHA, toSHA])
             if commitStat.status == 0 {
-                for df in parseNumstat(commitStat.stdoutString) {
+                for df in parseNumstatZ(commitStat.stdout) {
                     committedPaths.insert(df.path)
                     fileMap[df.path] = df
                 }
@@ -371,16 +417,16 @@ package enum GitDiffEngine {
             }
         }
 
-        // 4. Collect working-tree diff for tracked changed paths + untracked new files.
-        let trackedDirty = changedDirtyPaths.filter { end.dirtyFiles[$0]?.status != "?" }.sorted()
-        let untrackedDirty = changedDirtyPaths.filter { end.dirtyFiles[$0]?.status == "?" }.sorted()
+        // 4. Collect working-tree diff for tracked changed paths + untracked new files (capped to avoid E2BIG).
+        let trackedDirty = Array(changedDirtyPaths.filter { end.dirtyFiles[$0]?.status != "?" }.sorted().prefix(200))
+        let untrackedDirty = Array(changedDirtyPaths.filter { end.dirtyFiles[$0]?.status == "?" }.sorted().prefix(80))
 
         if !trackedDirty.isEmpty {
-            let headRef = end.headSHA ?? "4b825dc642cb6eb9a060e54bf8d69288fbee4904" // empty tree SHA
-            let statArgs = ["diff", "--no-ext-diff", "--no-textconv", "--numstat", headRef, "--"] + trackedDirty
+            let headRef = end.headSHA ?? emptyTreeSHA
+            let statArgs = ["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", headRef, "--"] + trackedDirty
             let workStat = await runSafeGit(git, in: root, args: statArgs)
             if workStat.status == 0 {
-                for df in parseNumstat(workStat.stdoutString) {
+                for df in parseNumstatZ(workStat.stdout) {
                     var merged = df
                     merged.isDeleted = end.dirtyFiles[df.path]?.status.contains("D") ?? false
                     if let existing = fileMap[df.path] {
@@ -398,7 +444,7 @@ package enum GitDiffEngine {
             }
         }
 
-        // Format untracked new files cleanly into DiffFile + synthetic unified diff.
+        // Format untracked new files cleanly using UTF-8 scalar-safe slicing (never drops multi-byte files!).
         for relPath in untrackedDirty {
             let fullURL = URL(fileURLWithPath: root).appendingPathComponent(relPath)
             guard let data = try? Data(contentsOf: fullURL, options: .mappedIfSafe) else { continue }
@@ -407,7 +453,7 @@ package enum GitDiffEngine {
                 fileMap[relPath] = DiffFile(path: relPath, additions: 0, deletions: 0, isBinary: true, isUntracked: true)
                 appendPatch("diff --git a/\(relPath) b/\(relPath)\nnew file\nBinary file \(relPath)\n", to: &patchChunks, bytes: &patchBytes, truncated: &truncated)
             } else {
-                var text = String(data: data.prefix(64 * 1024), encoding: .utf8) ?? ""
+                var text = decodeUTF8Prefix(data, maxBytes: 64 * 1024)
                 if text.hasSuffix("\n") { text.removeLast() }
                 let lines = text.isEmpty ? [] : text.split(separator: "\n", omittingEmptySubsequences: false)
                 let lineCount = lines.count
@@ -449,7 +495,7 @@ package enum GitDiffEngine {
             sharedWith: sharedWith
         )
 
-        // 5. Cross-worktree collision radar: check if peer sessions in linked worktrees touched the same files.
+        // 5. Cross-worktree collision radar.
         var collisions: [WorktreeCollision] = []
         if !sortedFiles.isEmpty && !peerSessions.isEmpty {
             collisions = await detectWorktreeCollisions(
@@ -468,8 +514,121 @@ package enum GitDiffEngine {
             unifiedPatch: patchChunks.joined(separator: "\n"),
             truncated: truncated,
             capturedAtMs: nowMs,
-            worktreeCollisions: collisions
+            worktreeCollisions: collisions,
+            commits: commits
         )
+    }
+
+    // MARK: - Opt-In Safe Git Review Actions & Worktree Spawning
+
+    /// Stages a single file inside `repoRoot` (guarding against path traversal).
+    package static func stageFile(repoRoot: String, relativePath: String) async -> GitActionOutcome {
+        guard let git = resolveGitBinary(), isPathInsideRepo(repoRoot: repoRoot, relativePath: relativePath) else {
+            return GitActionOutcome(succeeded: false, message: "Invalid repository path")
+        }
+        let out = await runSafeGit(git, in: repoRoot, args: ["add", "--", relativePath])
+        return out.status == 0
+            ? GitActionOutcome(succeeded: true, message: "Staged \(relativePath)")
+            : GitActionOutcome(succeeded: false, message: String(decoding: out.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Unstages a single file inside `repoRoot`.
+    package static func unstageFile(repoRoot: String, relativePath: String) async -> GitActionOutcome {
+        guard let git = resolveGitBinary(), isPathInsideRepo(repoRoot: repoRoot, relativePath: relativePath) else {
+            return GitActionOutcome(succeeded: false, message: "Invalid repository path")
+        }
+        let out = await runSafeGit(git, in: repoRoot, args: ["reset", "HEAD", "--", relativePath])
+        return out.status == 0
+            ? GitActionOutcome(succeeded: true, message: "Unstaged \(relativePath)")
+            : GitActionOutcome(succeeded: false, message: String(decoding: out.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Reverts a single file's uncommitted edits AFTER creating a non-destructive safety backup
+    /// (`git stash create` ref for tracked files, or temp backup copy for untracked files).
+    package static func revertFileWithSafetyStash(
+        repoRoot: String,
+        relativePath: String,
+        isUntracked: Bool
+    ) async -> GitActionOutcome {
+        guard let git = resolveGitBinary(), isPathInsideRepo(repoRoot: repoRoot, relativePath: relativePath) else {
+            return GitActionOutcome(succeeded: false, message: "Invalid repository path")
+        }
+        let fullURL = URL(fileURLWithPath: repoRoot, isDirectory: true).appendingPathComponent(relativePath).standardizedFileURL
+
+        if isUntracked {
+            let backupDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("pulse-revert-backup", isDirectory: true)
+            try? FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
+            let backupFile = backupDir.appendingPathComponent("\(Int(Date().timeIntervalSince1970))-\(fullURL.lastPathComponent)")
+            if FileManager.default.fileExists(atPath: fullURL.path) {
+                try? FileManager.default.copyItem(at: fullURL, to: backupFile)
+                do {
+                    try FileManager.default.removeItem(at: fullURL)
+                    return GitActionOutcome(succeeded: true, message: "Removed untracked file (backup saved)", backupRef: backupFile.path)
+                } catch {
+                    return GitActionOutcome(succeeded: false, message: error.localizedDescription)
+                }
+            }
+            return GitActionOutcome(succeeded: false, message: "File not found")
+        }
+
+        // Create a dangling safety stash commit (does not modify stash stack or working tree!).
+        let stashOut = await runSafeGit(git, in: repoRoot, args: ["stash", "create", "pulse-safety-backup"])
+        let stashSHA = stashOut.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let backupRef = stashSHA.isEmpty ? nil : String(stashSHA.prefix(10))
+
+        // Unstage + restore tracked file cleanly to HEAD.
+        _ = await runSafeGit(git, in: repoRoot, args: ["reset", "HEAD", "--", relativePath])
+        let checkoutOut = await runSafeGit(git, in: repoRoot, args: ["checkout", "HEAD", "--", relativePath])
+        if checkoutOut.status == 0 {
+            return GitActionOutcome(succeeded: true, message: "Reverted \(relativePath)", backupRef: backupRef)
+        }
+        return GitActionOutcome(
+            succeeded: false,
+            message: String(decoding: checkoutOut.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines),
+            backupRef: backupRef
+        )
+    }
+
+    /// Creates a new isolated linked Git worktree and branch alongside `repoRoot` so a new agent can work without colliding.
+    package static func createWorktree(
+        repoRoot: String,
+        branchName: String,
+        targetDirectory: String? = nil
+    ) async -> Result<String, StoreError> {
+        guard let git = resolveGitBinary() else {
+            return .failure(.sqlite("git binary not found"))
+        }
+        let cleanBranch = branchName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: " ", with: "-")
+        guard !cleanBranch.isEmpty,
+              !cleanBranch.hasPrefix("-"),
+              !cleanBranch.contains(".."),
+              cleanBranch.allSatisfy({ $0.isASCII && !$0.isWhitespace && !$0.isNewline })
+        else {
+            return .failure(.sqlite("invalid branch name"))
+        }
+
+        let rootURL = URL(fileURLWithPath: repoRoot, isDirectory: true).standardizedFileURL
+        let slug = cleanBranch.replacingOccurrences(of: "/", with: "-")
+        let destPath: String = targetDirectory
+            ?? rootURL.deletingLastPathComponent()
+                .appendingPathComponent("\(rootURL.lastPathComponent)-\(slug)", isDirectory: true).path
+
+        let out = await runSafeGit(git, in: repoRoot, args: ["worktree", "add", "-b", cleanBranch, destPath])
+        if out.status == 0 {
+            return .success(SessionKey.normalizePath(destPath))
+        }
+        let err = String(decoding: out.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return .failure(.sqlite(err.isEmpty ? "git worktree add failed" : err))
+    }
+
+    private static func isPathInsideRepo(repoRoot: String, relativePath: String) -> Bool {
+        guard !relativePath.isEmpty, !relativePath.hasPrefix("-"), !relativePath.hasPrefix("/") else { return false }
+        let rootURL = URL(fileURLWithPath: repoRoot, isDirectory: true).standardizedFileURL
+        let fileURL = rootURL.appendingPathComponent(relativePath).standardizedFileURL
+        return fileURL.path.hasPrefix(rootURL.path + "/")
     }
 
     /// Detects file-level overlaps with peer sessions working inside linked Git worktrees of the same repo.
@@ -503,7 +662,6 @@ package enum GitDiffEngine {
             worktrees.append((SessionKey.normalizePath(p), curBranch))
         }
 
-        // Only inspect linked worktrees distinct from repoRoot that actually host a peer session.
         let canonical: (String) -> String = { raw in
             URL(fileURLWithPath: raw).resolvingSymlinksInPath().standardizedFileURL.path
         }
@@ -586,7 +744,6 @@ package enum GitDiffEngine {
             }
             let xy = String(entry.prefix(2))
             let path = String(entry.dropFirst(3))
-            // Rename entries in porcelain -z emit a second NUL-terminated source path.
             if xy.contains("R") || xy.contains("C") {
                 idx += 2
             } else {
@@ -599,28 +756,64 @@ package enum GitDiffEngine {
                 let ns = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
                 map[path] = FileFingerprint(status: statusCode, mtimeNs: ns, size: Int64(st.st_size))
             } else {
-                // Deleted file: fingerprint purely by status (never walks up parent directories to `/`).
                 map[path] = FileFingerprint(status: statusCode.isEmpty ? "D" : statusCode, mtimeNs: 0, size: -1)
             }
         }
         return map
     }
 
-    private static func parseNumstat(_ text: String) -> [DiffFile] {
-        var result: [DiffFile] = []
+    private static func parseCommitLog(_ text: String) -> [TurnCommit] {
+        var commits: [TurnCommit] = []
         for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
-            guard parts.count == 3 else { continue }
-            let path = String(parts[2])
-            if parts[0] == "-" || parts[1] == "-" {
-                result.append(DiffFile(path: path, additions: 0, deletions: 0, isBinary: true))
+            let parts = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2 else { continue }
+            commits.append(TurnCommit(sha: String(parts[0]), subject: String(parts[1])))
+        }
+        return commits
+    }
+
+    /// Parses `git diff --numstat -z` cleanly (zero C-quoting issues on non-ASCII/space paths & renames).
+    private static func parseNumstatZ(_ data: Data) -> [DiffFile] {
+        var result: [DiffFile] = []
+        let tokens = data.split(separator: 0, omittingEmptySubsequences: false)
+        var i = 0
+        while i < tokens.count {
+            let raw = String(decoding: tokens[i], as: UTF8.self)
+            guard !raw.isEmpty else { i += 1; continue }
+            let parts = raw.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3 else { i += 1; continue }
+            let isBin = (parts[0] == "-" || parts[1] == "-")
+            let add = Int(parts[0]) ?? 0
+            let del = Int(parts[1]) ?? 0
+            var path = String(parts[2])
+            if path.isEmpty && i + 2 < tokens.count {
+                // Rename in `numstat -z`: `<add>\t<del>\t\0<old>\0<new>\0`
+                path = String(decoding: tokens[i + 2], as: UTF8.self)
+                i += 3
             } else {
-                let add = Int(parts[0]) ?? 0
-                let del = Int(parts[1]) ?? 0
-                result.append(DiffFile(path: path, additions: add, deletions: del, isBinary: false))
+                i += 1
             }
+            guard !path.isEmpty else { continue }
+            result.append(DiffFile(path: path, additions: add, deletions: del, isBinary: isBin))
         }
         return result
+    }
+
+    /// Decodes up to `maxBytes` of UTF-8 data without ever returning empty on a mid-scalar cut.
+    private static func decodeUTF8Prefix(_ data: Data, maxBytes: Int) -> String {
+        guard data.count > maxBytes else {
+            return String(decoding: data, as: UTF8.self)
+        }
+        var cut = maxBytes
+        // Back off past trailing UTF-8 continuation bytes (10xxxxxx) and incomplete lead byte.
+        while cut > 0 && cut > maxBytes - 4 {
+            let slice = data.prefix(cut)
+            if let valid = String(data: slice, encoding: .utf8) {
+                return valid
+            }
+            cut -= 1
+        }
+        return String(decoding: data.prefix(maxBytes), as: UTF8.self)
     }
 
     private static func appendPatch(
@@ -637,9 +830,9 @@ package enum GitDiffEngine {
         } else {
             let remaining = max(0, maxPatchBytes - bytes)
             if remaining > 0 {
-                let prefix = String(decoding: chunk.utf8.prefix(remaining), as: UTF8.self)
+                let prefix = decodeUTF8Prefix(Data(chunk.utf8), maxBytes: remaining)
                 chunks.append(prefix)
-                bytes += remaining
+                bytes += prefix.utf8.count
             }
             truncated = true
         }

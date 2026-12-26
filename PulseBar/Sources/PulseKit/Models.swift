@@ -199,17 +199,74 @@ package struct WaitingPrompt: Equatable, Hashable, Codable, Sendable {
     }
 }
 
+package enum VerificationStatus: String, Codable, Hashable, Sendable {
+    case passed
+    case failed
+    case ran
+}
+
 package struct VerificationSignal: Equatable, Hashable, Codable, Sendable {
     package var command: String
-    package var passed: Bool
+    package var status: VerificationStatus
+    package var passed: Bool { status == .passed }
     package var summary: String?
+    package var errorExcerpt: String?
     package var recordedAtMs: Int64
 
-    package init(command: String, passed: Bool, summary: String? = nil, recordedAtMs: Int64) {
+    package init(
+        command: String,
+        passed: Bool,
+        summary: String? = nil,
+        errorExcerpt: String? = nil,
+        recordedAtMs: Int64
+    ) {
         self.command = command
-        self.passed = passed
+        self.status = passed ? .passed : .failed
         self.summary = summary
+        self.errorExcerpt = errorExcerpt
         self.recordedAtMs = recordedAtMs
+    }
+
+    package init(
+        command: String,
+        status: VerificationStatus,
+        summary: String? = nil,
+        errorExcerpt: String? = nil,
+        recordedAtMs: Int64
+    ) {
+        self.command = command
+        self.status = status
+        self.summary = summary
+        self.errorExcerpt = errorExcerpt
+        self.recordedAtMs = recordedAtMs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case command, status, passed, summary, errorExcerpt, recordedAtMs
+    }
+
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        command = try c.decode(String.self, forKey: .command)
+        if let st = try c.decodeIfPresent(VerificationStatus.self, forKey: .status) {
+            status = st
+        } else {
+            let legacyPassed = try c.decodeIfPresent(Bool.self, forKey: .passed) ?? false
+            status = legacyPassed ? .passed : .failed
+        }
+        summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        errorExcerpt = try c.decodeIfPresent(String.self, forKey: .errorExcerpt)
+        recordedAtMs = try c.decode(Int64.self, forKey: .recordedAtMs)
+    }
+
+    package func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(command, forKey: .command)
+        try c.encode(status, forKey: .status)
+        try c.encode(passed, forKey: .passed)
+        try c.encodeIfPresent(summary, forKey: .summary)
+        try c.encodeIfPresent(errorExcerpt, forKey: .errorExcerpt)
+        try c.encode(recordedAtMs, forKey: .recordedAtMs)
     }
 }
 
@@ -287,6 +344,17 @@ package struct DiffFile: Equatable, Hashable, Codable, Sendable, Identifiable {
     }
 }
 
+package struct TurnCommit: Equatable, Hashable, Codable, Sendable, Identifiable {
+    package var id: String { sha }
+    package var sha: String
+    package var subject: String
+
+    package init(sha: String, subject: String) {
+        self.sha = sha
+        self.subject = subject
+    }
+}
+
 package struct WorktreeCollision: Equatable, Hashable, Codable, Sendable, Identifiable {
     package var id: String { "\(worktreePath)#\(agent)" }
     package var agent: String
@@ -311,6 +379,7 @@ package struct TurnDiff: Equatable, Codable, Sendable {
     package var truncated: Bool
     package var capturedAtMs: Int64
     package var worktreeCollisions: [WorktreeCollision]
+    package var commits: [TurnCommit]
 
     package init(
         repoRoot: String,
@@ -320,7 +389,8 @@ package struct TurnDiff: Equatable, Codable, Sendable {
         unifiedPatch: String,
         truncated: Bool = false,
         capturedAtMs: Int64,
-        worktreeCollisions: [WorktreeCollision] = []
+        worktreeCollisions: [WorktreeCollision] = [],
+        commits: [TurnCommit] = []
     ) {
         self.repoRoot = repoRoot
         self.branch = branch
@@ -330,10 +400,11 @@ package struct TurnDiff: Equatable, Codable, Sendable {
         self.truncated = truncated
         self.capturedAtMs = capturedAtMs
         self.worktreeCollisions = worktreeCollisions
+        self.commits = commits
     }
 
     private enum CodingKeys: String, CodingKey {
-        case repoRoot, branch, summary, files, unifiedPatch, truncated, capturedAtMs, worktreeCollisions
+        case repoRoot, branch, summary, files, unifiedPatch, truncated, capturedAtMs, worktreeCollisions, commits
     }
 
     package init(from decoder: Decoder) throws {
@@ -346,6 +417,7 @@ package struct TurnDiff: Equatable, Codable, Sendable {
         truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
         capturedAtMs = try c.decode(Int64.self, forKey: .capturedAtMs)
         worktreeCollisions = try c.decodeIfPresent([WorktreeCollision].self, forKey: .worktreeCollisions) ?? []
+        commits = try c.decodeIfPresent([TurnCommit].self, forKey: .commits) ?? []
     }
 }
 
@@ -354,52 +426,109 @@ package struct TurnOutcome: Equatable, Hashable, Codable, Sendable {
     package var endedAtMs: Int64
     package var durationMs: Int64?
     package var summary: String
+    package var prompt: String?
     package var verification: VerificationSignal?
     package var diffSummary: DiffSummary?
     package var deniedCount: Int
     package var hasBackgroundWork: Bool
+    package var steps: [TurnStep]
+    package var model: String?
+    package var contextPercent: Int?
 
     package init(
         failed: Bool,
         endedAtMs: Int64,
         durationMs: Int64? = nil,
         summary: String,
+        prompt: String? = nil,
         verification: VerificationSignal? = nil,
         diffSummary: DiffSummary? = nil,
         deniedCount: Int = 0,
-        hasBackgroundWork: Bool = false
+        hasBackgroundWork: Bool = false,
+        steps: [TurnStep] = [],
+        model: String? = nil,
+        contextPercent: Int? = nil
     ) {
         self.failed = failed
         self.endedAtMs = endedAtMs
         self.durationMs = durationMs
         self.summary = summary
+        self.prompt = prompt
         self.verification = verification
         self.diffSummary = diffSummary
         self.deniedCount = deniedCount
         self.hasBackgroundWork = hasBackgroundWork
+        self.steps = steps
+        self.model = model
+        self.contextPercent = contextPercent
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case failed, endedAtMs, durationMs, summary, prompt, verification, diffSummary, deniedCount, hasBackgroundWork, steps, model, contextPercent
+    }
+
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        failed = try c.decode(Bool.self, forKey: .failed)
+        endedAtMs = try c.decode(Int64.self, forKey: .endedAtMs)
+        durationMs = try c.decodeIfPresent(Int64.self, forKey: .durationMs)
+        summary = try c.decode(String.self, forKey: .summary)
+        prompt = try c.decodeIfPresent(String.self, forKey: .prompt)
+        verification = try c.decodeIfPresent(VerificationSignal.self, forKey: .verification)
+        diffSummary = try c.decodeIfPresent(DiffSummary.self, forKey: .diffSummary)
+        deniedCount = try c.decodeIfPresent(Int.self, forKey: .deniedCount) ?? 0
+        hasBackgroundWork = try c.decodeIfPresent(Bool.self, forKey: .hasBackgroundWork) ?? false
+        steps = try c.decodeIfPresent([TurnStep].self, forKey: .steps) ?? []
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        contextPercent = try c.decodeIfPresent(Int.self, forKey: .contextPercent)
     }
 }
 
 package struct TurnStep: Equatable, Hashable, Codable, Sendable, Identifiable {
-    package var id: String { "\(tsMs)-\(tool)-\(target)" }
+    package var id: String { "\(tsMs)-\(seq)-\(tool)" }
+    package var seq: Int
     package var tool: String
     package var target: String
     package var isError: Bool
     package var completed: Bool
     package var tsMs: Int64
+    package var durationMs: Int64?
+    package var errorDetail: String?
 
     package init(
+        seq: Int = 0,
         tool: String,
         target: String = "",
         isError: Bool = false,
         completed: Bool = true,
-        tsMs: Int64
+        tsMs: Int64,
+        durationMs: Int64? = nil,
+        errorDetail: String? = nil
     ) {
+        self.seq = seq
         self.tool = tool
         self.target = target
         self.isError = isError
         self.completed = completed
         self.tsMs = tsMs
+        self.durationMs = durationMs
+        self.errorDetail = errorDetail
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case seq, tool, target, isError, completed, tsMs, durationMs, errorDetail
+    }
+
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seq = try c.decodeIfPresent(Int.self, forKey: .seq) ?? 0
+        tool = try c.decode(String.self, forKey: .tool)
+        target = try c.decodeIfPresent(String.self, forKey: .target) ?? ""
+        isError = try c.decodeIfPresent(Bool.self, forKey: .isError) ?? false
+        completed = try c.decodeIfPresent(Bool.self, forKey: .completed) ?? true
+        tsMs = try c.decode(Int64.self, forKey: .tsMs)
+        durationMs = try c.decodeIfPresent(Int64.self, forKey: .durationMs)
+        errorDetail = try c.decodeIfPresent(String.self, forKey: .errorDetail)
     }
 }
 
@@ -436,30 +565,33 @@ package struct ReviewedTurn: Equatable, Hashable, Codable, Sendable, Identifiabl
 }
 
 package struct WorkingState: Equatable, Hashable, Codable, Sendable {
-    package static let maxRecentSteps = 6
+    package static let maxRecentSteps = 12
 
     package var startedAtMs: Int64
     package var currentTool: String?
     package var currentTarget: String?
     package var plan: PlanProgress?
     package var recentSteps: [TurnStep]
+    package var nextStepSeq: Int
 
     package init(
         startedAtMs: Int64,
         currentTool: String? = nil,
         currentTarget: String? = nil,
         plan: PlanProgress? = nil,
-        recentSteps: [TurnStep] = []
+        recentSteps: [TurnStep] = [],
+        nextStepSeq: Int = 0
     ) {
         self.startedAtMs = startedAtMs
         self.currentTool = currentTool
         self.currentTarget = currentTarget
         self.plan = plan
         self.recentSteps = recentSteps
+        self.nextStepSeq = nextStepSeq
     }
 
     private enum CodingKeys: String, CodingKey {
-        case startedAtMs, currentTool, currentTarget, plan, recentSteps
+        case startedAtMs, currentTool, currentTarget, plan, recentSteps, nextStepSeq
     }
 
     package init(from decoder: Decoder) throws {
@@ -469,16 +601,45 @@ package struct WorkingState: Equatable, Hashable, Codable, Sendable {
         currentTarget = try c.decodeIfPresent(String.self, forKey: .currentTarget)
         plan = try c.decodeIfPresent(PlanProgress.self, forKey: .plan)
         recentSteps = try c.decodeIfPresent([TurnStep].self, forKey: .recentSteps) ?? []
+        nextStepSeq = try c.decodeIfPresent(Int.self, forKey: .nextStepSeq) ?? recentSteps.count
     }
 
-    package mutating func recordStep(tool: String, target: String, isError: Bool, completed: Bool, tsMs: Int64) {
+    package mutating func recordStep(
+        tool: String,
+        target: String,
+        isError: Bool,
+        completed: Bool,
+        tsMs: Int64,
+        durationMs: Int64? = nil,
+        errorDetail: String? = nil
+    ) {
         let cleanTool = tool.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTool.isEmpty else { return }
-        let step = TurnStep(tool: cleanTool, target: target, isError: isError, completed: completed, tsMs: tsMs)
         // Upgrade an in-flight matching step in place when PostToolUse completes it.
         if let last = recentSteps.last, !last.completed, last.tool.caseInsensitiveCompare(cleanTool) == .orderedSame {
-            recentSteps[recentSteps.count - 1] = step
+            let computedDuration = durationMs ?? max(0, tsMs - last.tsMs)
+            recentSteps[recentSteps.count - 1] = TurnStep(
+                seq: last.seq,
+                tool: cleanTool,
+                target: target.isEmpty ? last.target : target,
+                isError: isError,
+                completed: completed,
+                tsMs: tsMs,
+                durationMs: computedDuration > 0 ? computedDuration : durationMs,
+                errorDetail: errorDetail
+            )
         } else {
+            nextStepSeq += 1
+            let step = TurnStep(
+                seq: nextStepSeq,
+                tool: cleanTool,
+                target: target,
+                isError: isError,
+                completed: completed,
+                tsMs: tsMs,
+                durationMs: durationMs,
+                errorDetail: errorDetail
+            )
             recentSteps.append(step)
             if recentSteps.count > Self.maxRecentSteps {
                 recentSteps.removeFirst(recentSteps.count - Self.maxRecentSteps)
@@ -668,6 +829,8 @@ package enum EventKind: String, Codable, Hashable, Sendable {
     case title
     case dismiss
     case seen
+    case restore
+    case archive
     case end
     case ignored
 
@@ -723,6 +886,11 @@ package struct EventMeta: Equatable, Hashable, Codable, Sendable {
     package var endReason: EndReason?
     package var sessionName: String?
     package var callerSessionID: String?
+    package var durationMs: Int64?
+    package var errorDetail: String?
+    package var exitCodeKnown: Bool?
+    package var model: String?
+    package var contextPercent: Int?
 
     package init(
         plan: PlanProgress? = nil,
@@ -732,7 +900,12 @@ package struct EventMeta: Equatable, Hashable, Codable, Sendable {
         autoDenied: Bool = false,
         endReason: EndReason? = nil,
         sessionName: String? = nil,
-        callerSessionID: String? = nil
+        callerSessionID: String? = nil,
+        durationMs: Int64? = nil,
+        errorDetail: String? = nil,
+        exitCodeKnown: Bool? = nil,
+        model: String? = nil,
+        contextPercent: Int? = nil
     ) {
         self.plan = plan
         self.taskID = taskID
@@ -742,11 +915,39 @@ package struct EventMeta: Equatable, Hashable, Codable, Sendable {
         self.endReason = endReason
         self.sessionName = sessionName
         self.callerSessionID = callerSessionID
+        self.durationMs = durationMs
+        self.errorDetail = errorDetail
+        self.exitCodeKnown = exitCodeKnown
+        self.model = model
+        self.contextPercent = contextPercent
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case plan, taskID, taskStatus, hasBackgroundWork, autoDenied, endReason, sessionName, callerSessionID, durationMs, errorDetail, exitCodeKnown, model, contextPercent
+    }
+
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        plan = try c.decodeIfPresent(PlanProgress.self, forKey: .plan)
+        taskID = try c.decodeIfPresent(String.self, forKey: .taskID)
+        taskStatus = try c.decodeIfPresent(String.self, forKey: .taskStatus)
+        hasBackgroundWork = try c.decodeIfPresent(Bool.self, forKey: .hasBackgroundWork) ?? false
+        autoDenied = try c.decodeIfPresent(Bool.self, forKey: .autoDenied) ?? false
+        endReason = try c.decodeIfPresent(EndReason.self, forKey: .endReason)
+        sessionName = try c.decodeIfPresent(String.self, forKey: .sessionName)
+        callerSessionID = try c.decodeIfPresent(String.self, forKey: .callerSessionID)
+        durationMs = try c.decodeIfPresent(Int64.self, forKey: .durationMs)
+        errorDetail = try c.decodeIfPresent(String.self, forKey: .errorDetail)
+        exitCodeKnown = try c.decodeIfPresent(Bool.self, forKey: .exitCodeKnown)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        contextPercent = try c.decodeIfPresent(Int.self, forKey: .contextPercent)
     }
 
     package var isEmpty: Bool {
         plan == nil && taskID == nil && taskStatus == nil && !hasBackgroundWork
             && !autoDenied && endReason == nil && sessionName == nil && callerSessionID == nil
+            && durationMs == nil && errorDetail == nil && exitCodeKnown == nil
+            && model == nil && contextPercent == nil
     }
 }
 
@@ -803,6 +1004,84 @@ package struct PulseEvent: Equatable, Codable, Sendable {
     }
 }
 
+// MARK: - Synchronous Permission Decision Bridge & Queued Prompts
+
+package enum PermissionDecisionAction: String, Codable, Hashable, Sendable {
+    case allow
+    case deny
+    case passthrough
+}
+
+package struct DecisionRequest: Equatable, Hashable, Codable, Sendable, Identifiable {
+    package var id: String
+    package var tsMs: Int64
+    package var agent: AgentID
+    package var sessionID: String
+    package var cwd: String
+    package var tool: String
+    package var prompt: String
+    package var timeoutSec: Int
+
+    package init(
+        id: String = UUID().uuidString,
+        tsMs: Int64,
+        agent: AgentID,
+        sessionID: String,
+        cwd: String,
+        tool: String,
+        prompt: String,
+        timeoutSec: Int = 45
+    ) {
+        self.id = id
+        self.tsMs = tsMs
+        self.agent = agent
+        self.sessionID = sessionID
+        self.cwd = cwd
+        self.tool = tool
+        self.prompt = prompt
+        self.timeoutSec = timeoutSec
+    }
+
+    package var sessionKey: SessionKey {
+        SessionKey(agent: agent, sessionID: sessionID, cwd: cwd)
+    }
+
+    package var expiresAtMs: Int64 {
+        tsMs + Int64(timeoutSec) * 1000
+    }
+}
+
+package struct DecisionResponse: Equatable, Hashable, Codable, Sendable {
+    package var id: String
+    package var action: PermissionDecisionAction
+    package var reason: String?
+
+    package init(id: String, action: PermissionDecisionAction, reason: String? = nil) {
+        self.id = id
+        self.action = action
+        self.reason = reason
+    }
+}
+
+package struct QueuedPrompt: Equatable, Hashable, Codable, Sendable, Identifiable {
+    package var id: String
+    package var sessionKey: SessionKey
+    package var text: String
+    package var createdAtMs: Int64
+
+    package init(
+        id: String = UUID().uuidString,
+        sessionKey: SessionKey,
+        text: String,
+        createdAtMs: Int64
+    ) {
+        self.id = id
+        self.sessionKey = sessionKey
+        self.text = text
+        self.createdAtMs = createdAtMs
+    }
+}
+
 // MARK: - Settings
 
 package enum ShortcutPreset: String, CaseIterable, Codable, Sendable {
@@ -819,34 +1098,115 @@ package enum ShortcutPreset: String, CaseIterable, Codable, Sendable {
     }
 }
 
+package struct CustomShortcut: Equatable, Hashable, Codable, Sendable {
+    package var keyCode: UInt32
+    package var carbonModifiers: UInt32
+    package var displayLabel: String
+
+    package init(keyCode: UInt32, carbonModifiers: UInt32, displayLabel: String) {
+        self.keyCode = keyCode
+        self.carbonModifiers = carbonModifiers
+        self.displayLabel = displayLabel
+    }
+}
+
 package struct PulseSettings: Equatable, Codable, Sendable {
     package var launchAtLogin: Bool
     package var shortcutEnabled: Bool
     package var shortcut: ShortcutPreset
+    package var customShortcut: CustomShortcut?
     package var notifyLongTurns: Bool
+    package var longTurnThresholdSec: Int
+    package var notifySound: Bool
+    package var notifyFailureSound: Bool
     package var quietUntilMs: Int64
     package var dismissedSetup: Bool
     package var transcriptEnrichment: Bool
     package var panelPinned: Bool
+    package var workbenchPinned: Bool
+    package var interactiveApproval: Bool
+    package var approvalTimeoutSec: Int
+    package var terminalControlEnabled: Bool
+    package var gitWriteActionsEnabled: Bool
+    package var preferredEditorBundle: String
+    package var groupByProject: Bool
 
     package init(
         launchAtLogin: Bool = false,
         shortcutEnabled: Bool = true,
         shortcut: ShortcutPreset = .ctrlOptCmdP,
+        customShortcut: CustomShortcut? = nil,
         notifyLongTurns: Bool = true,
+        longTurnThresholdSec: Int = 60,
+        notifySound: Bool = true,
+        notifyFailureSound: Bool = true,
         quietUntilMs: Int64 = 0,
         dismissedSetup: Bool = false,
         transcriptEnrichment: Bool = true,
-        panelPinned: Bool = false
+        panelPinned: Bool = false,
+        workbenchPinned: Bool = false,
+        interactiveApproval: Bool = true,
+        approvalTimeoutSec: Int = 45,
+        terminalControlEnabled: Bool = true,
+        gitWriteActionsEnabled: Bool = true,
+        preferredEditorBundle: String = "",
+        groupByProject: Bool = false
     ) {
         self.launchAtLogin = launchAtLogin
         self.shortcutEnabled = shortcutEnabled
         self.shortcut = shortcut
+        self.customShortcut = customShortcut
         self.notifyLongTurns = notifyLongTurns
+        self.longTurnThresholdSec = longTurnThresholdSec
+        self.notifySound = notifySound
+        self.notifyFailureSound = notifyFailureSound
         self.quietUntilMs = quietUntilMs
         self.dismissedSetup = dismissedSetup
         self.transcriptEnrichment = transcriptEnrichment
         self.panelPinned = panelPinned
+        self.workbenchPinned = workbenchPinned
+        self.interactiveApproval = interactiveApproval
+        self.approvalTimeoutSec = approvalTimeoutSec
+        self.terminalControlEnabled = terminalControlEnabled
+        self.gitWriteActionsEnabled = gitWriteActionsEnabled
+        self.preferredEditorBundle = preferredEditorBundle
+        self.groupByProject = groupByProject
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case launchAtLogin, shortcutEnabled, shortcut, customShortcut, notifyLongTurns, longTurnThresholdSec,
+             notifySound, notifyFailureSound, quietUntilMs, dismissedSetup, transcriptEnrichment,
+             panelPinned, workbenchPinned, interactiveApproval, approvalTimeoutSec,
+             terminalControlEnabled, gitWriteActionsEnabled, preferredEditorBundle, groupByProject
+    }
+
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
+        shortcutEnabled = try c.decodeIfPresent(Bool.self, forKey: .shortcutEnabled) ?? true
+        shortcut = try c.decodeIfPresent(ShortcutPreset.self, forKey: .shortcut) ?? .ctrlOptCmdP
+        customShortcut = try c.decodeIfPresent(CustomShortcut.self, forKey: .customShortcut)
+        notifyLongTurns = try c.decodeIfPresent(Bool.self, forKey: .notifyLongTurns) ?? true
+        longTurnThresholdSec = try c.decodeIfPresent(Int.self, forKey: .longTurnThresholdSec) ?? 60
+        if let b = try? c.decodeIfPresent(Bool.self, forKey: .notifySound) {
+            notifySound = b
+        } else if let s = try? c.decodeIfPresent(String.self, forKey: .notifySound) {
+            notifySound = (s != "none" && !s.isEmpty)
+        } else {
+            notifySound = true
+        }
+        notifyFailureSound = try c.decodeIfPresent(Bool.self, forKey: .notifyFailureSound) ?? true
+        quietUntilMs = try c.decodeIfPresent(Int64.self, forKey: .quietUntilMs) ?? 0
+        dismissedSetup = try c.decodeIfPresent(Bool.self, forKey: .dismissedSetup) ?? false
+        transcriptEnrichment = try c.decodeIfPresent(Bool.self, forKey: .transcriptEnrichment) ?? true
+        panelPinned = try c.decodeIfPresent(Bool.self, forKey: .panelPinned) ?? false
+        workbenchPinned = try c.decodeIfPresent(Bool.self, forKey: .workbenchPinned) ?? false
+        interactiveApproval = try c.decodeIfPresent(Bool.self, forKey: .interactiveApproval) ?? true
+        approvalTimeoutSec = try c.decodeIfPresent(Int.self, forKey: .approvalTimeoutSec) ?? 45
+        terminalControlEnabled = try c.decodeIfPresent(Bool.self, forKey: .terminalControlEnabled) ?? true
+        gitWriteActionsEnabled = try c.decodeIfPresent(Bool.self, forKey: .gitWriteActionsEnabled) ?? true
+        preferredEditorBundle = try c.decodeIfPresent(String.self, forKey: .preferredEditorBundle) ?? ""
+        groupByProject = try c.decodeIfPresent(Bool.self, forKey: .groupByProject) ?? false
     }
 
     package func isQuiet(at nowMs: Int64) -> Bool {

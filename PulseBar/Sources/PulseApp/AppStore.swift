@@ -7,10 +7,11 @@ import PulseKit
 package enum DetailTab: String, CaseIterable, Sendable {
     case summary
     case diff
+    case terminal
 }
 
 /// Single unidirectional `@MainActor @Observable` store for the entire Pulse application.
-/// All SQLite I/O, process scanning, Git diffing, transcript enrichment, and hook installation run off-main.
+/// All SQLite I/O, process scanning, Git diffing, transcript enrichment, terminal bridging, and hook installation run off-main.
 @MainActor
 @Observable
 package final class AppStore {
@@ -19,17 +20,35 @@ package final class AppStore {
     package private(set) var projection: InboxProjection = .empty
     package var selectedKey: SessionKey?
     package var selectedReviewed: ReviewedTurn?
-    package var isExpanded: Bool = false
     package var isPinned: Bool = false
+    package var workbenchOpen: Bool = false
+    package var workbenchPinned: Bool = false
     package var activeTab: DetailTab = .summary
     package private(set) var selectedDiff: TurnDiff?
+    package var selectedDiffFile: String?
     package private(set) var loadingDiff: Bool = false
     package var quietExpanded: Bool = false
     package var reviewedExpanded: Bool = false
     package var isFiltering: Bool = false
     package var filterText: String = ""
+    package var historySearchQuery: String = ""
+    package private(set) var historyTurns: [ReviewedTurn] = []
     package private(set) var diffHunkNonce: Int = 0
     package private(set) var diffHunkDelta: Int = 0
+    package var diffHunkCurrent: Int = 0
+    package var diffHunkTotal: Int = 0
+    package private(set) var diffScrollToFileNonce: Int = 0
+    package private(set) var diffScrollToFilePath: String?
+
+    // Actionable Cockpit State
+    package private(set) var pendingDecisions: [SessionKey: DecisionRequest] = [:]
+    package private(set) var queuedPrompts: [SessionKey: QueuedPrompt] = [:]
+    package private(set) var terminalOutput: String = ""
+    package private(set) var terminalError: String?
+    package private(set) var loadingTerminal: Bool = false
+    package private(set) var busyGitAction: Bool = false
+
+    // Settings, Diagnostics & Feedback
     package private(set) var connections: [AgentConnection] = []
     package private(set) var cliSymlinkState: HookInstaller.CLISymlinkState = .notInstalled
     package private(set) var isInstallingHooks: Bool = false
@@ -48,8 +67,10 @@ package final class AppStore {
     // MARK: - Callbacks Wired by AppDelegate
 
     package var onTogglePanel: (() -> Void)?
-    package var onOpenPanel: ((_ selectKey: SessionKey?, _ expand: Bool) -> Void)?
+    package var onOpenPanel: ((_ selectKey: SessionKey?) -> Void)?
     package var onClosePanel: (() -> Void)?
+    package var onOpenWorkbench: ((_ selectKey: SessionKey?, _ tab: DetailTab?) -> Void)?
+    package var onCloseWorkbench: (() -> Void)?
     package var onOpenSettings: ((_ tab: Int?) -> Void)?
 
     // MARK: - Core Services
@@ -64,8 +85,10 @@ package final class AppStore {
     private let ioQueue = DispatchQueue(label: "io.github.hxddh.pulse.io", qos: .userInitiated)
     private var db: SQLiteStore?
     private let wakeSocket: WakeSocketServer
+    private let decisionServer: DecisionBridgeServer
     private let installer: HookInstaller
     private let terminalFocus = TerminalFocus()
+    private let terminalBridge = TerminalBridge()
     private let notifications = NotificationManager()
     private let shortcut = GlobalShortcut()
 
@@ -82,6 +105,7 @@ package final class AppStore {
     private var tickTask: Task<Void, Never>?
     private var processScanTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
+    private var terminalPeekTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -90,9 +114,16 @@ package final class AppStore {
     package init(directory: URL = SQLiteStore.defaultDirectory()) {
         self.directory = directory
         self.wakeSocket = WakeSocketServer(directory: directory)
-        self.installer = HookInstaller(pulseDirectory: directory)
-        self.settings = Self.loadSettings(from: directory)
-        self.isPinned = settings.panelPinned
+        self.decisionServer = DecisionBridgeServer(directory: directory)
+        let loaded = Self.loadSettings(from: directory)
+        self.settings = loaded
+        self.installer = HookInstaller(
+            pulseDirectory: directory,
+            interactiveApproval: loaded.interactiveApproval,
+            approvalTimeoutSec: loaded.approvalTimeoutSec
+        )
+        self.isPinned = loaded.panelPinned
+        self.workbenchPinned = loaded.workbenchPinned
     }
 
     // MARK: - Lifecycle
@@ -121,15 +152,28 @@ package final class AppStore {
             }
         }
 
-        // Load materialized snapshot + replay tail events cleanly before first projection.
         bootstrapFromStore()
 
-        // Start AF_UNIX SOCK_DGRAM wakeup listener (sub-ms response to live hooks).
+        // Sub-ms datagram wakeup from pulse-hook.
         _ = wakeSocket.start { [weak self] in
             Task { @MainActor [weak self] in
                 self?.ingestNewEvents()
             }
         }
+
+        // Synchronous interactive approval bridge (AF_UNIX SOCK_STREAM).
+        _ = decisionServer.start(
+            onRequest: { [weak self] request in
+                Task { @MainActor [weak self] in
+                    self?.handleIncomingDecisionRequest(request)
+                }
+            },
+            onDisconnect: { [weak self] requestID in
+                Task { @MainActor [weak self] in
+                    self?.handleDecisionDisconnect(id: requestID)
+                }
+            }
+        )
 
         // Observe display sleep / wake to park timers cleanly.
         let nc = NSWorkspace.shared.notificationCenter
@@ -151,6 +195,7 @@ package final class AppStore {
         tickTask?.cancel()
         processScanTask?.cancel()
         watchdogTask?.cancel()
+        terminalPeekTask?.cancel()
         for source in pidWatchers.values { source.cancel() }
         pidWatchers.removeAll()
         for source in transcriptWatchers.values { source.cancel() }
@@ -162,12 +207,14 @@ package final class AppStore {
         }
         workspaceObservers.removeAll()
         wakeSocket.stop()
+        decisionServer.stop()
         shortcut.unregister()
         // Persist final snapshot cleanly on quit.
         let sessions = book.allSessions
+        let callers = book.serializedSubagentCallers
         let seq = lastAppliedSeq
         if let db {
-            try? db.saveSnapshot(sessions: sessions, lastSeq: seq)
+            try? db.saveSnapshot(sessions: sessions, lastSeq: seq, subagentCallers: callers)
         }
     }
 
@@ -180,7 +227,7 @@ package final class AppStore {
         loginItemStatus = LoginItemManager.currentStatus()
     }
 
-    // MARK: - Selected Item & Filtering Helpers
+    // MARK: - Selection, Filtering & Grouping Helpers
 
     package var selectedItem: InboxItem? {
         guard selectedReviewed == nil else { return nil }
@@ -200,6 +247,7 @@ package final class AppStore {
                     item.record.branch ?? "",
                     item.record.agent.displayName,
                     item.record.agent.rawValue,
+                    item.record.currentPrompt ?? "",
                 ].joined(separator: " ").lowercased()
                 return hay.contains(needle)
             }
@@ -211,18 +259,82 @@ package final class AppStore {
         return active
     }
 
-    package func select(_ key: SessionKey?, expand: Bool? = nil) {
+    package struct ProjectGroup: Identifiable, Sendable {
+        package let id: String
+        package let name: String
+        package let items: [InboxItem]
+    }
+
+    package var groupedVisibleItems: [ProjectGroup] {
+        var order: [String] = []
+        var map: [String: [InboxItem]] = [:]
+        for item in visibleItems {
+            let groupName = item.record.projectName ?? (l10n.isZh ? "其他会话" : "Other Sessions")
+            if map[groupName] == nil {
+                order.append(groupName)
+            }
+            map[groupName, default: []].append(item)
+        }
+        return order.map { name in
+            ProjectGroup(id: name, name: name, items: map[name] ?? [])
+        }
+    }
+
+    package func bridgeCapability(for item: InboxItem) -> BridgeCapability {
+        TerminalBridge.capability(for: item.record.landing)
+    }
+
+    package func select(_ key: SessionKey?, tab: DetailTab? = nil) {
+        let changed = (selectedKey != key) || (selectedReviewed != nil)
         selectedReviewed = nil
         selectedKey = key
-        if let expand { isExpanded = expand }
+        if let tab { activeTab = tab }
+        if changed {
+            selectedDiff = nil
+            selectedDiffFile = nil
+            diffHunkCurrent = 0
+            diffHunkTotal = 0
+            terminalOutput = ""
+            terminalError = nil
+        }
         loadDiffForSelected()
+        updateTerminalPeekLoop()
     }
 
     package func selectReviewed(_ turn: ReviewedTurn) {
         selectedReviewed = turn
         selectedKey = nil
-        isExpanded = true
+        selectedDiff = nil
+        selectedDiffFile = nil
+        diffHunkCurrent = 0
+        diffHunkTotal = 0
+        if activeTab == .terminal { activeTab = .summary }
         loadDiffForKey(turn.key)
+        updateTerminalPeekLoop()
+    }
+
+    package func openInWorkbench(key: SessionKey? = nil, tab: DetailTab? = nil) {
+        if let key {
+            select(key, tab: tab)
+        } else if let tab {
+            activeTab = tab
+        }
+        if !isPinned { onClosePanel?() }
+        onOpenWorkbench?(key ?? selectedKey, tab)
+    }
+
+    package func openReviewedInWorkbench(_ turn: ReviewedTurn) {
+        selectReviewed(turn)
+        if !isPinned { onClosePanel?() }
+        onOpenWorkbench?(nil, .summary)
+    }
+
+    package func setActiveTab(_ tab: DetailTab) {
+        activeTab = tab
+        if tab == .diff {
+            if selectedDiff == nil { loadDiffForSelected() }
+        }
+        updateTerminalPeekLoop()
     }
 
     package func clearFilter() {
@@ -230,21 +342,14 @@ package final class AppStore {
         isFiltering = false
     }
 
-    package func toggleExpanded() {
-        isExpanded.toggle()
-        if isExpanded && selectedKey == nil && selectedReviewed == nil {
-            selectedKey = visibleItems.first?.record.key
-        }
-        if let rev = selectedReviewed {
-            loadDiffForKey(rev.key)
-        } else {
-            loadDiffForSelected()
-        }
-    }
-
     package func togglePinned() {
         isPinned.toggle()
         updateSetting { $0.panelPinned = isPinned }
+    }
+
+    package func toggleWorkbenchPinned() {
+        workbenchPinned.toggle()
+        updateSetting { $0.workbenchPinned = workbenchPinned }
     }
 
     package func jumpDiffHunk(delta: Int) {
@@ -252,7 +357,308 @@ package final class AppStore {
         diffHunkNonce &+= 1
     }
 
-    // MARK: - User Actions
+    package func scrollToDiffFile(_ path: String) {
+        selectedDiffFile = path
+        diffScrollToFilePath = path
+        diffScrollToFileNonce &+= 1
+    }
+
+    package func searchHistory(_ query: String) {
+        historySearchQuery = query
+        guard let db else { return }
+        let q = query
+        ioQueue.async {
+            let results = (try? db.searchReviewedTurns(query: q, limit: 150)) ?? []
+            Task { @MainActor [weak self] in
+                guard let self, self.historySearchQuery == q else { return }
+                self.historyTurns = results
+            }
+        }
+    }
+
+    // MARK: - Interactive Permission Decisions (Sync Hook Bridge)
+
+    package func approveDecision(for key: SessionKey, reason: String? = nil) {
+        guard let req = pendingDecisions.removeValue(forKey: key) else { return }
+        _ = decisionServer.respond(id: req.id, action: .allow, reason: reason)
+        showToast(l10n.isZh ? "已批准权限请求" : "Permission approved")
+    }
+
+    package func denyDecision(for key: SessionKey, reason: String? = nil) {
+        guard let req = pendingDecisions.removeValue(forKey: key) else { return }
+        let msg = reason ?? (l10n.isZh ? "已在 Pulse 中拒绝" : "Denied from Pulse")
+        _ = decisionServer.respond(id: req.id, action: .deny, reason: msg)
+        showToast(l10n.isZh ? "已拒绝权限请求" : "Permission denied")
+    }
+
+    package func respondToDecision(id: String, allow: Bool) {
+        if let entry = pendingDecisions.first(where: { $0.value.id == id }) {
+            pendingDecisions.removeValue(forKey: entry.key)
+        }
+        let reason = allow ? nil : (l10n.isZh ? "已在 Pulse 通知中拒绝" : "Denied from Pulse notification")
+        _ = decisionServer.respond(id: id, action: allow ? .allow : .deny, reason: reason)
+        showToast(allow ? (l10n.isZh ? "已批准" : "Approved") : (l10n.isZh ? "已拒绝" : "Denied"))
+    }
+
+    private func handleIncomingDecisionRequest(_ request: DecisionRequest) {
+        pendingDecisions[request.sessionKey] = request
+        reproject(nowMs: nowMs())
+    }
+
+    private func handleDecisionDisconnect(id: String) {
+        if let entry = pendingDecisions.first(where: { $0.value.id == id }) {
+            pendingDecisions.removeValue(forKey: entry.key)
+        }
+    }
+
+    // MARK: - Opt-In Terminal Bridge (Live Peek, Follow-Up, Queued Next Prompt, Interrupt, Worktree Spawn)
+
+    package func refreshTerminalOutputNow() {
+        guard settings.terminalControlEnabled,
+              let item = selectedItem,
+              !item.record.closed
+        else { return }
+        let key = item.record.key
+        let landing = item.record.landing
+        loadingTerminal = terminalOutput.isEmpty
+        Task {
+            let res = await terminalBridge.captureOutput(landing: landing, lines: 55)
+            guard self.selectedItem?.record.key == key else { return }
+            self.loadingTerminal = false
+            switch res {
+            case .success(let text):
+                self.terminalOutput = text
+                self.terminalError = nil
+            case .failure(let err):
+                self.terminalError = err.localizedDescription
+            }
+        }
+    }
+
+    package func sendFollowUp(to key: SessionKey, text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let item = projection.items.first(where: { $0.record.key == key })
+        else { return }
+        guard settings.terminalControlEnabled else {
+            showToast(l10n.isZh ? "请先在设置中启用「终端控制桥」" : "Enable Terminal Control Bridge in Settings first")
+            return
+        }
+        let landing = item.record.landing
+        Task {
+            let res = await terminalBridge.sendInput(trimmed, landing: landing, pressEnter: true)
+            switch res {
+            case .success:
+                showToast(l10n.isZh ? "已发送到会话" : "Sent to session")
+                if self.activeTab == .terminal {
+                    try? await Task.sleep(for: .milliseconds(350))
+                    self.refreshTerminalOutputNow()
+                }
+            case .failure(let err):
+                showToast(err.localizedDescription)
+            }
+        }
+    }
+
+    package func queueNextPrompt(for key: SessionKey, text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let prompt = QueuedPrompt(sessionKey: key, text: trimmed, createdAtMs: nowMs())
+        queuedPrompts[key] = prompt
+        persistQueuedPromptsAsync()
+        showToast(l10n.isZh ? "已入队，本轮完成后自动发送" : "Queued — will auto-send when turn finishes")
+    }
+
+    package func clearQueuedPrompt(for key: SessionKey) {
+        guard queuedPrompts.removeValue(forKey: key) != nil else { return }
+        persistQueuedPromptsAsync()
+    }
+
+    package func interruptSession(_ key: SessionKey) {
+        guard settings.terminalControlEnabled,
+              let item = projection.items.first(where: { $0.record.key == key })
+        else { return }
+        let landing = item.record.landing
+        let pid = item.record.pid
+        Task {
+            let res = await terminalBridge.interrupt(landing: landing, pid: pid)
+            switch res {
+            case .success:
+                showToast(l10n.isZh ? "已发送中止信号 (Ctrl-C)" : "Sent interrupt (Ctrl-C)")
+            case .failure(let err):
+                showToast(err.localizedDescription)
+            }
+        }
+    }
+
+    package func spawnWorktreeSession(repoPath: String, branchName: String, agent: AgentID) {
+        guard !repoPath.isEmpty, !branchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        busyGitAction = true
+        Task {
+            let wtRes = await GitDiffEngine.createWorktree(repoRoot: repoPath, branchName: branchName)
+            switch wtRes {
+            case .success(let worktreePath):
+                let launchRes = await terminalBridge.launchAgentInWorktree(worktreePath: worktreePath, agent: agent)
+                self.busyGitAction = false
+                switch launchRes {
+                case .success:
+                    showToast(l10n.isZh ? "已创建 Worktree 并启动 \(agent.shortName)" : "Created worktree and launched \(agent.shortName)")
+                case .failure:
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString("cd \(JSONPatcher.shellQuote(worktreePath))", forType: .string)
+                    showToast(l10n.isZh ? "Worktree 已创建，路径已复制" : "Worktree created — path copied to clipboard")
+                }
+            case .failure(let err):
+                self.busyGitAction = false
+                showToast("\(err)")
+            }
+        }
+    }
+
+    private func updateTerminalPeekLoop() {
+        terminalPeekTask?.cancel()
+        terminalPeekTask = nil
+        guard workbenchOpen,
+              activeTab == .terminal,
+              settings.terminalControlEnabled,
+              selectedItem != nil
+        else { return }
+
+        refreshTerminalOutputNow()
+        terminalPeekTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { break }
+                guard self.workbenchOpen, self.activeTab == .terminal, !self.displayAsleep else { break }
+                self.refreshTerminalOutputNow()
+            }
+        }
+    }
+
+    private func dispatchQueuedPromptIfReady(for key: SessionKey) {
+        guard settings.terminalControlEnabled,
+              let queued = queuedPrompts[key],
+              let session = book.sessions[key],
+              case .ready(let outcome) = session.status,
+              !outcome.failed,
+              !session.closed
+        else { return }
+        guard TerminalBridge.capability(for: session.landing).isSupported else { return }
+
+        queuedPrompts.removeValue(forKey: key)
+        persistQueuedPromptsAsync()
+        let landing = session.landing
+        let promptText = queued.text
+
+        Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            let res = await terminalBridge.sendInput(promptText, landing: landing, pressEnter: true)
+            switch res {
+            case .success:
+                showToast(l10n.isZh ? "已自动发送排队指令" : "Dispatched queued prompt")
+            case .failure(let err):
+                // Put it back if transient failure.
+                self.queuedPrompts[key] = queued
+                self.persistQueuedPromptsAsync()
+                showToast(err.localizedDescription)
+            }
+        }
+    }
+
+    // MARK: - Safe Git Review Actions
+
+    package func refreshSelectedDiff() {
+        let key: SessionKey
+        let cwd: String
+        let sharedWith: [String]
+        if let rev = selectedReviewed {
+            key = rev.key
+            cwd = rev.cwd
+            sharedWith = []
+        } else if let item = selectedItem {
+            key = item.record.key
+            cwd = item.record.cwd
+            sharedWith = item.sharedFolderAgents
+        } else {
+            return
+        }
+        guard !cwd.isEmpty else { return }
+        loadingDiff = true
+        let baseline = baselines[key]
+        let peerSessions = projection.items.compactMap { item -> GitDiffEngine.PeerWorktreeSession? in
+            guard item.record.key != key, !item.record.cwd.isEmpty, item.record.cwd != cwd, !item.record.closed else {
+                return nil
+            }
+            return GitDiffEngine.PeerWorktreeSession(agent: item.record.agent.shortName, cwd: item.record.cwd)
+        }
+        let dbRef = db
+        let now = nowMs()
+        Task {
+            let diff = await GitDiffEngine.measureTurn(
+                cwd: cwd,
+                baseline: baseline,
+                sharedWith: sharedWith,
+                peerSessions: peerSessions,
+                nowMs: now
+            )
+            self.loadingDiff = false
+            if let diff {
+                self.book.attachDiffSummary(diff.summary, branch: diff.branch, forKey: key)
+                self.reproject(nowMs: self.nowMs())
+                self.saveSnapshotAsync()
+                if let dbRef {
+                    self.ioQueue.async { try? dbRef.saveDiff(diff, forKey: key) }
+                }
+                if self.selectedKey == key || self.selectedReviewed?.key == key {
+                    self.selectedDiff = diff
+                }
+            }
+        }
+    }
+
+    package func stageDiffFile(_ relativePath: String, unstage: Bool = false) {
+        guard settings.gitWriteActionsEnabled, let diff = selectedDiff else { return }
+        busyGitAction = true
+        let root = diff.repoRoot
+        Task {
+            let out = unstage
+                ? await GitDiffEngine.unstageFile(repoRoot: root, relativePath: relativePath)
+                : await GitDiffEngine.stageFile(repoRoot: root, relativePath: relativePath)
+            self.busyGitAction = false
+            if out.succeeded {
+                showToast(unstage
+                    ? (l10n.isZh ? "已取消暂存 \(relativePath)" : "Unstaged \(relativePath)")
+                    : (l10n.isZh ? "已暂存 \(relativePath)" : "Staged \(relativePath)"))
+                self.refreshSelectedDiff()
+            } else {
+                showToast(out.message)
+            }
+        }
+    }
+
+    package func revertDiffFile(_ file: DiffFile) {
+        guard settings.gitWriteActionsEnabled, let diff = selectedDiff else { return }
+        busyGitAction = true
+        let root = diff.repoRoot
+        let isUntracked = file.isUntracked
+        Task {
+            let out = await GitDiffEngine.revertFileWithSafetyStash(
+                repoRoot: root,
+                relativePath: file.path,
+                isUntracked: isUntracked
+            )
+            self.busyGitAction = false
+            if out.succeeded {
+                let refHint = out.backupRef.map { " (\($0))" } ?? ""
+                showToast(l10n.isZh ? "已安全回滚\(refHint)" : "Reverted with safety backup\(refHint)")
+                self.refreshSelectedDiff()
+            } else {
+                showToast(out.message)
+            }
+        }
+    }
+
+    // MARK: - Core User Actions
 
     package func jumpToSession(_ item: InboxItem) {
         let key = item.record.key
@@ -262,6 +668,8 @@ package final class AppStore {
         Task {
             let outcome = await terminalFocus.land(plan: plan)
             switch outcome {
+            case .busy:
+                return
             case .copiedAttach:
                 showToast(l10n.copiedAttachToast)
             case .exact:
@@ -269,12 +677,12 @@ package final class AppStore {
                 if !isPinned { onClosePanel?() }
             case .window:
                 if isReady { markSeen(key) }
-                showRowNotice(key: key, text: l10n.isZh ? "已打开项目窗口——终端面板需手动点开" : "Opened project window — click the terminal panel")
+                showRowNotice(key: key, text: l10n.isZh ? "已定位项目窗口" : "Focused project window")
                 if !isPinned { onClosePanel?() }
             case .appOnly(let triedAutomation):
-                if isReady { markSeen(key) }
+                // Do NOT auto-mark-seen on coarse app-only activation; user may still need to locate the tab.
                 let msg = triedAutomation
-                    ? (l10n.isZh ? "已打开应用——可在系统设置「自动化」允许 Pulse 定位标签" : "Opened app — allow Automation in System Settings for tab focus")
+                    ? (l10n.isZh ? "已打开应用——可在系统设置「自动化 / 辅助功能」允许 Pulse 精准定位" : "Opened app — allow Automation/Accessibility in System Settings for exact focus")
                     : (l10n.isZh ? "已打开应用" : "Opened app")
                 showRowNotice(key: key, text: msg)
                 if !isPinned { onClosePanel?() }
@@ -302,7 +710,8 @@ package final class AppStore {
             return
         }
 
-        if let preSnapshot = book.sessions[key] {
+        let preSnapshot = book.sessions[key]
+        if let preSnapshot {
             pushUndo(UndoEntry(
                 snapshots: [preSnapshot],
                 reviewedKeys: kind == .seen ? [key] : []
@@ -319,7 +728,10 @@ package final class AppStore {
             cwd: item.record.cwd
         )
         book.apply(ev)
-        persistEventAsync(ev)
+        if kind == .seen, let newestReviewed = book.reviewedHistory.first, newestReviewed.key == key {
+            persistReviewedTurnAsync(newestReviewed)
+        }
+        persistLocalEvent(ev)
         advanceSelectionAfterAction(actedOn: key)
         reproject(nowMs: now)
         saveSnapshotAsync()
@@ -346,6 +758,7 @@ package final class AppStore {
         }
 
         let now = nowMs()
+        var newlyReviewed: [ReviewedTurn] = []
         for item in readyItems {
             let ev = PulseEvent(
                 tsMs: now,
@@ -356,21 +769,74 @@ package final class AppStore {
                 cwd: item.record.cwd
             )
             book.apply(ev)
-            persistEventAsync(ev)
+            if let top = book.reviewedHistory.first, top.key == item.record.key {
+                newlyReviewed.append(top)
+            }
+            persistLocalEvent(ev)
+        }
+        for turn in newlyReviewed {
+            persistReviewedTurnAsync(turn)
         }
         reproject(nowMs: now)
         saveSnapshotAsync()
         showToast(l10n.markedSeenToast, allowUndo: true)
     }
 
+    package func archiveSession(_ key: SessionKey) {
+        guard let item = projection.items.first(where: { $0.record.key == key }) else { return }
+        if let preSnapshot = book.sessions[key] {
+            pushUndo(UndoEntry(snapshots: [preSnapshot], reviewedKeys: []))
+        }
+        let now = nowMs()
+        let ev = PulseEvent(
+            tsMs: now,
+            agent: item.record.agent,
+            kind: .archive,
+            eventName: "pulse.archive",
+            sessionID: item.record.sessionID,
+            cwd: item.record.cwd
+        )
+        book.apply(ev)
+        queuedPrompts.removeValue(forKey: key)
+        persistQueuedPromptsAsync()
+        persistLocalEvent(ev)
+        advanceSelectionAfterAction(actedOn: key)
+        reproject(nowMs: now)
+        saveSnapshotAsync()
+        showToast(l10n.isZh ? "已归档会话" : "Session archived", allowUndo: true)
+    }
+
     package func undoLastAction() {
         guard let entry = undoStack.popLast() else { return }
         book.restoreSessions(entry.snapshots, removingReviewedKeys: entry.reviewedKeys)
+        let now = nowMs()
+        for snap in entry.snapshots {
+            // Append a durable `.restore` marker so event-tail replay after restart never undoes our undo!
+            let ev = PulseEvent(
+                tsMs: now,
+                agent: snap.agent,
+                kind: .restore,
+                eventName: "pulse.restore",
+                sessionID: snap.sessionID,
+                cwd: snap.cwd
+            )
+            persistLocalEvent(ev)
+        }
+        if let db {
+            let keys = entry.reviewedKeys
+            ioQueue.async {
+                for k in keys { db.deleteReviewedTurns(forKey: k) }
+                let updated = (try? db.searchReviewedTurns(query: "", limit: 150)) ?? []
+                Task { @MainActor [weak self] in
+                    self?.historyTurns = updated
+                }
+            }
+        }
         if let first = entry.snapshots.first {
             selectedReviewed = nil
             selectedKey = first.key
         }
-        reproject(nowMs: nowMs())
+        reproject(nowMs: now)
         saveSnapshotAsync()
         loadDiffForSelected()
         showToast(l10n.undoneToast, allowUndo: false)
@@ -378,23 +844,49 @@ package final class AppStore {
 
     package func restoreReviewedTurn(_ turn: ReviewedTurn) {
         book.restoreReviewedTurn(turn)
+        let now = nowMs()
+        let ev = PulseEvent(
+            tsMs: now,
+            agent: turn.agent,
+            kind: .restore,
+            eventName: "pulse.restore",
+            sessionID: turn.key.scope == .session ? turn.key.identifier : "",
+            cwd: turn.cwd
+        )
+        persistLocalEvent(ev)
+        if let db {
+            let id = turn.id
+            let query = historySearchQuery
+            ioQueue.async {
+                db.deleteReviewedTurn(id: id)
+                let updated = (try? db.searchReviewedTurns(query: query, limit: 150)) ?? []
+                Task { @MainActor [weak self] in
+                    self?.historyTurns = updated
+                }
+            }
+        }
         selectedReviewed = nil
         selectedKey = turn.key
-        reproject(nowMs: nowMs())
+        reproject(nowMs: now)
         saveSnapshotAsync()
         loadDiffForSelected()
         showToast(l10n.undoneToast, allowUndo: false)
     }
 
-    package func openDiffFileInEditor(_ relativePath: String) {
+    package func openDiffFileInEditor(_ relativePath: String, line: Int? = nil) {
         guard let diff = selectedDiff else { return }
         let rootURL = URL(fileURLWithPath: diff.repoRoot, isDirectory: true).standardizedFileURL
         let fileURL = rootURL.appendingPathComponent(relativePath).standardizedFileURL
-        // Guard against any path traversal outside the repo root.
         guard fileURL.path.hasPrefix(rootURL.path + "/") || fileURL.path == rootURL.path else { return }
         let hostBundle = selectedItem?.record.landing.hostBundleID
+        let prefBundle = settings.preferredEditorBundle
         Task {
-            let opened = await terminalFocus.openFileInRunningEditor(filePath: fileURL.path, preferredHostBundle: hostBundle)
+            let opened = await terminalFocus.openFileInRunningEditor(
+                filePath: fileURL.path,
+                line: line,
+                preferredHostBundle: hostBundle,
+                settingsPreferredBundle: prefBundle
+            )
             if opened {
                 if !isPinned { onClosePanel?() }
             } else {
@@ -457,38 +949,38 @@ package final class AppStore {
 
     private func pushUndo(_ entry: UndoEntry) {
         undoStack.append(entry)
-        if undoStack.count > 10 {
-            undoStack.removeFirst(undoStack.count - 10)
+        if undoStack.count > 15 {
+            undoStack.removeFirst(undoStack.count - 15)
         }
     }
 
-    // MARK: - Keyboard Navigation (Pure & Predictable)
+    // MARK: - Keyboard Navigation (Scoped to Active Surface)
 
-    package func handleKeyDown(_ event: NSEvent) -> Bool {
+    package func handleKeyDown(_ event: NSEvent, inWorkbench: Bool) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let keyCode = event.keyCode
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
-        // When user is actively typing inside the filter TextField, only handle Esc / Return / Up / Down.
         let editingTextField = (NSApp.keyWindow?.firstResponder as? NSTextView)?.isEditable == true
 
         if keyCode == 53 { // Esc
             if isFiltering || !filterText.isEmpty {
                 clearFilter()
-            } else if isExpanded {
-                isExpanded = false
-                selectedReviewed = nil
+                return true
+            }
+            if inWorkbench {
+                return false
             } else {
                 onClosePanel?()
+                return true
             }
-            return true
         }
         if flags == .command && chars == "w" {
-            onClosePanel?()
+            if inWorkbench { onCloseWorkbench?() } else { onClosePanel?() }
             return true
         }
         if flags == .command && chars == "," {
-            onClosePanel?()
+            if !inWorkbench { onClosePanel?() }
             onOpenSettings?(nil)
             return true
         }
@@ -499,31 +991,24 @@ package final class AppStore {
             }
         }
         if flags == .command && chars == "p" {
-            togglePinned()
+            if inWorkbench { toggleWorkbenchPinned() } else { togglePinned() }
             return true
         }
         if flags == .command && chars == "r" {
             refreshAll()
             return true
         }
-        if flags == .command && (chars == "d" || keyCode == 51) && !editingTextField { // ⌘D or ⌘⌫
+        if flags == .command && (chars == "d" || keyCode == 51) && !editingTextField {
             if let key = selectedItem?.record.key {
                 dismissOrMarkSeen(key)
             }
             return true
         }
         if flags == .command && chars == "y" {
-            if !isExpanded { isExpanded = true }
-            activeTab = .diff
-            if let rev = selectedReviewed {
-                loadDiffForKey(rev.key)
-            } else {
-                loadDiffForSelected()
-            }
+            openInWorkbench(key: selectedKey, tab: .diff)
             return true
         }
         if flags == .command && chars == "c" {
-            // Only intercept ⌘C if user does not have an active text selection inside NSTextView.
             if let tv = NSApp.keyWindow?.firstResponder as? NSTextView, tv.selectedRange().length > 0 {
                 return false
             }
@@ -532,15 +1017,9 @@ package final class AppStore {
         }
 
         if editingTextField {
-            if flags.isEmpty && (keyCode == 126 || keyCode == 125) {
+            if !inWorkbench && flags.isEmpty && (keyCode == 126 || keyCode == 125) {
                 moveSelection(delta: keyCode == 126 ? -1 : 1)
                 return true
-            }
-            if flags.isEmpty && (keyCode == 36 || keyCode == 76) {
-                if let item = selectedItem {
-                    jumpToSession(item)
-                    return true
-                }
             }
             return false
         }
@@ -550,7 +1029,7 @@ package final class AppStore {
                 isFiltering = true
                 return true
             }
-            if isExpanded && activeTab == .diff {
+            if inWorkbench && activeTab == .diff {
                 if chars == "]" {
                     jumpDiffHunk(delta: 1)
                     return true
@@ -561,36 +1040,22 @@ package final class AppStore {
                 }
             }
             switch keyCode {
-            case 126: // Up arrow
+            case 126: // Up
                 moveSelection(delta: -1)
                 return true
-            case 125: // Down arrow
+            case 125: // Down
                 moveSelection(delta: 1)
                 return true
-            case 124: // Right arrow -> expand split-view
-                if !isExpanded {
-                    isExpanded = true
-                    loadDiffForSelected()
-                } else if activeTab == .summary && (selectedDiff?.summary.hasChanges ?? false) {
-                    activeTab = .diff
+            case 49: // Space -> open Workbench for current item
+                if !inWorkbench {
+                    openInWorkbench(key: selectedItem?.record.key, tab: nil)
+                    return true
                 }
-                return true
-            case 123: // Left arrow -> switch back to summary or collapse
-                if isExpanded && activeTab == .diff {
-                    activeTab = .summary
-                } else if isExpanded {
-                    isExpanded = false
-                    selectedReviewed = nil
-                }
-                return true
-            case 49: // Space -> toggle split-view review
-                toggleExpanded()
-                return true
-            case 36, 76: // Return / Enter -> jump to terminal
+            case 36, 76: // Return -> jump to terminal
                 if let item = selectedItem {
                     jumpToSession(item)
+                    return true
                 }
-                return true
             default:
                 break
             }
@@ -601,12 +1066,36 @@ package final class AppStore {
     // MARK: - Settings & Hook Management
 
     package func updateSetting(_ mutate: (inout PulseSettings) -> Void) {
+        let previous = settings
         var next = settings
         mutate(&next)
-        guard next != settings else { return }
+        guard next != previous else { return }
         settings = next
         Self.saveSettings(next, to: directory)
-        applyShortcut()
+
+        // Only re-register hotkey if shortcut settings actually changed.
+        if next.shortcutEnabled != previous.shortcutEnabled
+            || next.shortcut != previous.shortcut
+            || next.customShortcut != previous.customShortcut
+        {
+            applyShortcut()
+        }
+
+        // Sync interactive approval configuration to HookInstaller if toggled.
+        if next.interactiveApproval != previous.interactiveApproval
+            || next.approvalTimeoutSec != previous.approvalTimeoutSec
+        {
+            installer.configureApproval(enabled: next.interactiveApproval, timeoutSec: next.approvalTimeoutSec)
+            refreshConnections()
+        }
+
+        if next.terminalControlEnabled != previous.terminalControlEnabled {
+            updateTerminalPeekLoop()
+        }
+    }
+
+    package func dismissSetupBanner() {
+        updateSetting { $0.dismissedSetup = true }
     }
 
     package func setLaunchAtLogin(_ enabled: Bool) {
@@ -710,6 +1199,8 @@ package final class AppStore {
             "Pulse \(PulseVersion.displayVersion) (\(PulseVersion.distributionChannel), \(PulseVersion.gitCommit))",
             "macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
             "Events stored: \(diag.eventCount), lastSeq: \(diag.lastSeq), dbBytes: \(diag.databaseBytes)",
+            "Accessibility trusted: \(TerminalFocus.isAccessibilityTrusted())",
+            "Interactive approval: \(settings.interactiveApproval), Terminal bridge: \(settings.terminalControlEnabled), Git writes: \(settings.gitWriteActionsEnabled)",
             "Agents:",
         ]
         for conn in connections where conn.presentOnMac || conn.state != .notInstalled {
@@ -717,7 +1208,7 @@ package final class AppStore {
         }
         lines.append("Sessions (\(projection.items.count)):")
         for item in projection.items {
-            lines.append("  - \(item.record.agent.rawValue) [\(item.record.key.shortDigest)] \(item.record.status.priority) landing=\(item.landingPlan.precision.rawValue)")
+            lines.append("  - \(item.record.agent.rawValue) [\(item.record.key.shortDigest)] prio=\(item.record.status.priority) landing=\(item.landingPlan.precision.rawValue)")
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
@@ -729,19 +1220,24 @@ package final class AppStore {
     private func bootstrapFromStore() {
         guard let db else { return }
         ioQueue.async { [weak self] in
-            let (sessions, lastSeq) = (try? db.loadSnapshot()) ?? ([], 0)
-            let tail = (try? db.readEvents(afterSeq: lastSeq)) ?? []
+            let (sessions, lastSeq, callers) = (try? db.loadFullSnapshot()) ?? ([], 0, [:])
+            let tail = (try? db.readAllEvents(afterSeq: lastSeq)) ?? []
+            let history = (try? db.searchReviewedTurns(query: "", limit: 150)) ?? []
+            let queued = (try? db.loadQueuedPrompts()) ?? []
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.book.load(sessions)
+                self.book.load(sessions, subagentCallers: callers, reviewedHistory: history)
+                self.historyTurns = history
+                self.queuedPrompts = Dictionary(uniqueKeysWithValues: queued.map { ($0.sessionKey, $0) })
                 self.lastAppliedSeq = lastSeq
                 for ev in tail {
                     self.book.apply(ev)
                     self.lastAppliedSeq = max(self.lastAppliedSeq, ev.seq)
                 }
                 let now = self.nowMs()
-                self.book.tick(nowMs: now)
+                let promoted = self.book.tick(nowMs: now)
                 self.reproject(nowMs: now)
+                self.triggerDiffsForPromoted(promoted)
                 self.scanProcesses()
             }
         }
@@ -751,7 +1247,7 @@ package final class AppStore {
         guard let db else { return }
         let after = lastAppliedSeq
         ioQueue.async { [weak self] in
-            guard let events = try? db.readEvents(afterSeq: after), !events.isEmpty else { return }
+            guard let events = try? db.readAllEvents(afterSeq: after), !events.isEmpty else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 var turnStarted: [(SessionKey, String)] = []
@@ -769,11 +1265,14 @@ package final class AppStore {
                         if case .ready(let outcome) = session.status, !(prevStatus?.isReady ?? false) {
                             turnEnded.append((session.key, session.cwd, outcome.endedAtMs, session.agent, session.sessionID))
                         }
+                        if !session.status.isWaiting {
+                            self.pendingDecisions.removeValue(forKey: session.key)
+                        }
                     }
                 }
 
                 let now = self.nowMs()
-                self.book.tick(nowMs: now)
+                let promoted = self.book.tick(nowMs: now)
                 self.reproject(nowMs: now)
                 self.saveSnapshotAsync()
 
@@ -782,8 +1281,24 @@ package final class AppStore {
                 }
                 for (key, cwd, endedMs, agent, sessionID) in turnEnded {
                     self.measureFinishedTurn(key: key, cwd: cwd, endedMs: endedMs, agent: agent, sessionID: sessionID)
+                    self.dispatchQueuedPromptIfReady(for: key)
                 }
+                self.triggerDiffsForPromoted(promoted)
             }
+        }
+    }
+
+    private func triggerDiffsForPromoted(_ keys: [SessionKey]) {
+        for key in keys {
+            guard let session = book.sessions[key], case .ready(let outcome) = session.status else { continue }
+            measureFinishedTurn(
+                key: key,
+                cwd: session.cwd,
+                endedMs: outcome.endedAtMs,
+                agent: session.agent,
+                sessionID: session.sessionID
+            )
+            dispatchQueuedPromptIfReady(for: key)
         }
     }
 
@@ -820,7 +1335,6 @@ package final class AppStore {
         let dbRef = db
 
         Task {
-            // 1. Optional read-only local transcript enrichment if title or summary missing.
             if allowEnrich && (agent == .claude || agent == .codex) {
                 let enrichment = await Task.detached(priority: .utility) {
                     TranscriptEnricher.enrich(agent: agent, sessionID: sessionID, cwd: cwd)
@@ -830,6 +1344,8 @@ package final class AppStore {
                         title: enrichment.title,
                         lastWords: enrichment.lastWords,
                         failedError: enrichment.failedError,
+                        model: enrichment.model,
+                        contextPercent: enrichment.contextPercent,
                         forKey: key,
                         nowMs: self.nowMs()
                     )
@@ -837,7 +1353,6 @@ package final class AppStore {
                 }
             }
 
-            // 2. Measure exact turn changes via Turn-Start Git Baseline + cross-worktree collision radar.
             guard !cwd.isEmpty else { return }
             if let diff = await GitDiffEngine.measureTurn(
                 cwd: cwd,
@@ -880,13 +1395,13 @@ package final class AppStore {
                     self.book.markProcessExited(pid: pid)
                 }
                 let now = self.nowMs()
-                self.book.tick(nowMs: now)
+                let promoted = self.book.tick(nowMs: now)
                 self.reproject(nowMs: now)
+                self.triggerDiffsForPromoted(promoted)
             }
         }
     }
 
-    /// Maintains 0ms kernel kqueue `DispatchSourceProcess(.exit)` watchers for all tracked live agent PIDs.
     private func syncProcessWatchers() {
         var livePIDs: Set<Int32> = []
         for s in book.allSessions where s.pid > 1 && !s.closed {
@@ -896,13 +1411,11 @@ package final class AppStore {
             livePIDs.insert(proc.pid)
         }
 
-        // Cancel watchers for PIDs no longer tracked.
         for (pid, source) in pidWatchers where !livePIDs.contains(pid) {
             source.cancel()
             pidWatchers.removeValue(forKey: pid)
         }
 
-        // Attach new kqueue exit watchers for newly tracked PIDs.
         for pid in livePIDs where pidWatchers[pid] == nil {
             let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: ioQueue)
             source.setEventHandler { [weak self] in
@@ -922,13 +1435,12 @@ package final class AppStore {
         discoveredProcesses.removeAll { $0.pid == pid }
         book.markProcessExited(pid: pid)
         let now = nowMs()
-        book.tick(nowMs: now)
+        let promoted = book.tick(nowMs: now)
         reproject(nowMs: now)
+        triggerDiffsForPromoted(promoted)
         saveSnapshotAsync()
     }
 
-    /// Probes active `.working` Codex/Claude sessions whose hooks have gone quiet (>= 25s)
-    /// and attaches read-only kqueue `O_EVTONLY` file watchers for ~1s silent-error / completion detection.
     private func runActiveWatchdogPass() {
         guard settings.transcriptEnrichment else {
             for source in transcriptWatchers.values { source.cancel() }
@@ -944,15 +1456,12 @@ package final class AppStore {
         for s in book.allSessions where s.status.isWorking && !s.closed && !s.sessionID.isEmpty {
             guard s.agent == .codex || s.agent == .claude else { continue }
             activeWorkingKeys.insert(s.key)
-            // Probe immediately for Codex once >= 25s quiet (Codex emits no waits and drops errors);
-            // also probe Claude if silent >= 45s.
             let thresholdMs: Int64 = (s.agent == .codex) ? 25_000 : 45_000
             if now - s.lastEventMs >= thresholdMs {
                 candidates.append((s.key, s.agent, s.sessionID, s.cwd))
             }
         }
 
-        // Release file watchers for sessions that left `.working`.
         for key in Array(transcriptWatchers.keys) where !activeWorkingKeys.contains(key) {
             releaseTranscriptWatcher(for: key)
         }
@@ -986,13 +1495,15 @@ package final class AppStore {
                 self.attachTranscriptWatcherIfNeeded(key: key, agent: agent, sessionID: sessionID, cwd: cwd, fileURL: probe.fileURL)
 
                 let now = self.nowMs()
-                if probe.failedError != nil || probe.completedSummary != nil || probe.title != nil {
+                if probe.failedError != nil || probe.completedSummary != nil || probe.title != nil || probe.model != nil || probe.contextPercent != nil {
                     let wasWorking = current.status.isWorking
                     self.book.applyEnrichment(
                         title: probe.title,
                         lastWords: nil,
                         failedError: probe.failedError,
                         completedSummary: probe.completedSummary,
+                        model: probe.model,
+                        contextPercent: probe.contextPercent,
                         forKey: key,
                         nowMs: now
                     )
@@ -1007,6 +1518,7 @@ package final class AppStore {
                             agent: updated.agent,
                             sessionID: updated.sessionID
                         )
+                        self.dispatchQueuedPromptIfReady(for: key)
                     }
                 }
             }
@@ -1058,13 +1570,17 @@ package final class AppStore {
 
     private func reproject(nowMs: Int64) {
         syncProcessWatchers()
+        // Drop expired pending decisions cleanly.
+        pendingDecisions = pendingDecisions.filter { $0.value.expiresAtMs > nowMs }
+
         let next = book.project(discoveredProcesses: discoveredProcesses, nowMs: nowMs)
         if next != projection {
             projection = next
             if selectedReviewed == nil {
-                // Keep selectedKey valid if the selected item disappeared.
                 if let key = selectedKey, !next.items.contains(where: { $0.record.key == key }) {
                     selectedKey = next.items.first?.record.key
+                    selectedDiff = nil
+                    selectedDiffFile = nil
                     loadDiffForSelected()
                 } else if selectedKey == nil {
                     selectedKey = next.items.first?.record.key
@@ -1073,16 +1589,21 @@ package final class AppStore {
             }
         }
 
-        // Plan notifications (frontmost suppression + quiet catch-up + auto-withdrawal).
         let frontKey = frontmostMatchingSessionKey(in: next)
         let (toPost, withdraw) = planner.plan(
             projection: next,
             settings: settings,
             frontmostSessionKey: frontKey,
-            panelOpen: panelOpen,
+            panelOpen: panelOpen || workbenchOpen,
             nowMs: nowMs
         )
-        notifications.deliver(toPost, withdrawIDs: withdraw, nowMs: nowMs)
+        notifications.deliver(
+            toPost,
+            withdrawIDs: withdraw,
+            settings: settings,
+            pendingDecisions: pendingDecisions,
+            nowMs: nowMs
+        )
     }
 
     private func loadDiffForSelected() {
@@ -1115,7 +1636,6 @@ package final class AppStore {
 
     private func frontmostMatchingSessionKey(in proj: InboxProjection) -> SessionKey? {
         guard let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else { return nil }
-        // Only treat the user as "looking right at it" if exactly ONE live session lives in that frontmost app.
         let matching = proj.items.filter { $0.record.landing.hostBundleID == frontBundle && !$0.record.closed }
         return matching.count == 1 ? matching[0].record.key : nil
     }
@@ -1125,20 +1645,20 @@ package final class AppStore {
             while !Task.isCancelled {
                 guard let self else { break }
                 let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-                let baseSec: UInt64 = self.panelOpen ? 5 : 30
+                let baseSec: UInt64 = (self.panelOpen || self.workbenchOpen) ? 5 : 30
                 let sleepSec = lowPower ? baseSec * 2 : baseSec
                 try? await Task.sleep(for: .seconds(sleepSec))
                 guard !Task.isCancelled, !self.displayAsleep else { continue }
                 let now = self.nowMs()
-                self.book.tick(nowMs: now)
+                let promoted = self.book.tick(nowMs: now)
                 self.reproject(nowMs: now)
+                self.triggerDiffsForPromoted(promoted)
                 if let db = self.db {
                     self.ioQueue.async { db.prune(nowMs: now) }
                 }
             }
         }
 
-        // Cold-discovery fallback scan (process exits are already handled in 0ms by kqueue DispatchSourceProcess).
         processScanTask = Task { [weak self] in
             var intervalSec: UInt64 = 25
             while !Task.isCancelled {
@@ -1154,7 +1674,6 @@ package final class AppStore {
             }
         }
 
-        // Real-time Codex / Claude stuck-working watchdog (15s cadence, zero work when idle).
         watchdogTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
@@ -1192,34 +1711,44 @@ package final class AppStore {
 
     private func handleNotificationAction(_ action: NotificationManager.BannerAction, key: SessionKey?) {
         switch action {
+        case .approveDecision(let decisionID):
+            respondToDecision(id: decisionID, allow: true)
+        case .denyDecision(let decisionID):
+            respondToDecision(id: decisionID, allow: false)
         case .dismissWait, .markSeen:
             if let key { dismissOrMarkSeen(key) }
+        case .markAllSeen:
+            markAllSeen()
         case .openOrJump:
             if let key, let item = projection.items.first(where: { $0.record.key == key }) {
-                if item.record.status.isWaiting && item.landingPlan.precision == .exact {
+                if item.record.status.isWaiting && pendingDecisions[key] == nil && item.landingPlan.precision == .exact {
                     jumpToSession(item)
                 } else {
-                    onOpenPanel?(key, true)
+                    openInWorkbench(key: key, tab: .summary)
                 }
             } else {
-                onOpenPanel?(nil, false)
+                openInWorkbench(key: nil, tab: .summary)
             }
         }
     }
 
     private func applyShortcut() {
-        shortcut.configure(enabled: settings.shortcutEnabled, preset: settings.shortcut) { [weak self] in
+        shortcut.configure(
+            enabled: settings.shortcutEnabled,
+            preset: settings.shortcut,
+            custom: settings.customShortcut
+        ) { [weak self] in
             self?.onTogglePanel?()
         }
         shortcutConflict = shortcut.registrationFailed
     }
 
-    private func showToast(_ text: String, allowUndo: Bool = false) {
+    package func showToast(_ text: String, allowUndo: Bool = false) {
         toastMessage = text
         toastAllowsUndo = allowUndo
         toastTask?.cancel()
         toastTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(allowUndo ? 4.0 : 2.2))
+            try? await Task.sleep(for: .seconds(allowUndo ? 4.0 : 2.5))
             guard !Task.isCancelled else { return }
             self?.toastMessage = nil
             self?.toastAllowsUndo = false
@@ -1236,19 +1765,44 @@ package final class AppStore {
         }
     }
 
-    private func persistEventAsync(_ ev: PulseEvent) {
+    private func persistLocalEvent(_ ev: PulseEvent) {
         guard let db else { return }
+        ioQueue.async { [weak self] in
+            guard let seq = try? db.appendEvent(ev) else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.lastAppliedSeq = max(self.lastAppliedSeq, seq)
+            }
+        }
+    }
+
+    private func persistReviewedTurnAsync(_ turn: ReviewedTurn) {
+        guard let db else { return }
+        let query = historySearchQuery
         ioQueue.async {
-            _ = try? db.appendEvent(ev)
+            try? db.saveReviewedTurn(turn)
+            let updated = (try? db.searchReviewedTurns(query: query, limit: 150)) ?? []
+            Task { @MainActor [weak self] in
+                self?.historyTurns = updated
+            }
+        }
+    }
+
+    private func persistQueuedPromptsAsync() {
+        guard let db else { return }
+        let list = Array(queuedPrompts.values)
+        ioQueue.async {
+            try? db.saveQueuedPrompts(list)
         }
     }
 
     private func saveSnapshotAsync() {
         guard let db else { return }
         let sessions = book.allSessions
+        let callers = book.serializedSubagentCallers
         let seq = lastAppliedSeq
         ioQueue.async {
-            try? db.saveSnapshot(sessions: sessions, lastSeq: seq)
+            try? db.saveSnapshot(sessions: sessions, lastSeq: seq, subagentCallers: callers)
         }
     }
 

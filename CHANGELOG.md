@@ -2,6 +2,31 @@
 
 All notable changes to Pulse are documented here.
 
+## 49.0.0 — Cockpit（指挥台）
+
+从「只读菜单栏提醒」彻底进化为真正高实用价值的 **双面原生 macOS 26 编码 Agent 指挥台（Dual-Surface Agent Cockpit）**，同时系统性修复内核、多 Agent 适配器、终端精准定位与代码 Diff 阅读体验中的全部关键缺陷。
+
+### 双面原生 macOS 26 界面
+- **420pt 极速快速弹窗（[`InboxPanelController`](PulseBar/Sources/PulseApp/InboxPanelController.swift) + [`InboxView`](PulseBar/Sources/PulseApp/InboxView.swift)）**：专注 1 秒扫一眼与快捷审批；彻底取消输入筛选时的窗口动画卡顿与玻璃叠玻璃，采用清晰 3 行信息层级（结论与等待原话永不被分支名挤掉），支持就地一键「批准 / 拒绝」与可隐藏的首次引导条。
+- **独立可缩放、可拖拽指挥台窗口（[`WorkbenchWindowController`](PulseBar/Sources/PulseApp/WorkbenchWindowController.swift) + [`WorkbenchView`](PulseBar/Sources/PulseApp/WorkbenchView.swift)）**：原生 macOS 26 `NavigationSplitView`（默认 `1120×720`、记忆窗口位置、可选 `.floating` 置顶绝不遮挡 Spotlight）。左侧为半透明 Tahoe 侧栏（支持 **按项目分组** 与 **14 天 SQLite 持久化历史全文检索**）；右侧为高对比不透明审阅画布，包含 **简报与轨迹**、**代码改动**、**实时终端** 三个标签页与底部指令输入框。
+
+### 完整主动控制闭环（全部按需开关）
+- **Claude Code 同步权限审批**：通过本地 `AF_UNIX SOCK_STREAM` 决策桥（[`DecisionBridgeServer`](PulseBar/Sources/PulseKit/WakeSocket.swift) / `decision.sock`，`0600` 权限）实现在快速弹窗、指挥台与 macOS 系统通知中心直接「批准 / 拒绝」`PermissionRequest`；超时未响应自动安全交还终端确认，绝不卡死或误批。
+- **终端控制桥（[`TerminalBridge`](PulseBar/Sources/PulseApp/TerminalFocus.swift)）**：支持 `tmux` / `WezTerm` / `Kitty` / `iTerm2` 的 **1Hz 实时终端输出预览**、**直接发送追问**、**中止 `Ctrl-C`**，以及 **排队下一条指令（Queued Next Prompt）**——在 Agent 完成本轮 `.working → .ready` 后自动派发下一条任务。
+- **安全 Git 审阅与 Worktree 派生**：代码改动面板支持 **点击行号在运行中编辑器精准跳行**（Cursor / VS Code / Zed / Sublime）、**一键刷新 Diff**、**单文件暂存（Stage）**、**安全回滚（先用 `git stash create` 悬空引用或临时备份保存现场再还原）**，以及 **一键派生隔离 Git Worktree 并在终端启动 Agent**。
+
+### 真正好用的 Markdown 与 Diff 审阅器
+- **缓存原生 Markdown 渲染器（[`MarkdownMessageView`](PulseBar/Sources/PulseApp/MarkdownAndDiffViews.swift)）**：新增 GFM 表格渲染、有序/缩进列表、引用块、分割线、严格 `# ` 标题识别，以及带语言标签、语法着色与一键复制按钮的代码块。
+- **真正独立的不可复制行号槽（[`NativeDiffView`](PulseBar/Sources/PulseApp/MarkdownAndDiffViews.swift)）**：改用 AppKit `NSRulerView` 实现独立双列行号槽——框选复制代码不再夹带行号与竖线；支持全宽增删底色、行内词级 Diff 高亮、同名文件父目录消歧（`PulseApp/Models.swift` vs `PulseKit/Models.swift`）、实时 hunk 计数器（`2 / 14`），以及点击行号直达编辑器对应行。
+
+### 全面深度修复（内核、适配器与窗口定位）
+- **OpenCode 2.x/1.x 与 Pi 插件重写**：完整兼容 OpenCode 2.x（`raw.data`、`location` 目录过滤、`parentID` 归并子会话、`question.asked`）与 1.x（`message.updated` / `message.part.updated` / `session.status` / `todo.updated`）；Pi 插件改用按会话隔离状态、结构化数组正文抽取与 `session_shutdown` 同步刷盘，消除子进程挂起风险。
+- **消除虚假绿色测试与误报**：[`VerificationDetector`](PulseBar/Sources/PulseKit/Sanitizer.swift) 改为严格命令位置匹配（不再把 `git commit -m "fix pytest"` 或 `rg pytest` 误判为测试通过），并引入三态 `.passed / .failed / .ran`（未知退出码的 Codex/Cursor 工具绝不伪造绿标）。
+- **精准窗口与进程定位**：修正 `ITERM_SESSION_ID` 的 `w0t1p0:` 前缀剥离；修正多客户端 `tmux` 选错客户端及无客户端时复制 `tmux attach`；新增 `AXUIElement` 窗口标题/文档匹配，解决 Ghostty / VS Code / Cursor 多窗口切错与 monorepo 重复开窗；支持 Claude 原生版本化二进制路径发现与 macOS 26 `NSApp.yieldActivation(to:)`；修复 `AsyncProcess` 管道锁死锁、`pulse status/doctor/diff` 1 秒卡顿、Codex 400 文件日期截断悬崖、撤销重启回弹、`⌘Z` / 完整 Edit 菜单、状态栏等待计时刷新与橙色失败灯态；新增自定义全局快捷键录制器与通知阈值/提示音设置。
+
+### 验证
+- Swift 6.2 严格并发零警告编译、全套 Swift Testing 单元测试（含新增 `CockpitV49Tests`：同步审批桥、三态验证检测、iTerm2/AXWindow 定位、OpenCode/Cursor/Codex 新 Hook 与配置漂移、14 天历史检索与排队指令持久化、安全 Git 暂存/回滚/Worktree 派生）、Node OpenCode 2.x/1.x + Pi 适配器测试，以及 macOS 26 打包与端到端验证。
+
 ## 48.0.0 — Tahoe（琉璃与闭环）
 
 面向 **macOS 26（Tahoe）+ Apple Silicon（`arm64`）Only** 的原生跃升：卸下 macOS 15 兼容层与 Intel 历史包袱，以原生 Liquid Glass 面板、0ms 进程退出监听、Codex 运行中静默报错 Watchdog 与极致 5 秒审阅闭环，把 Agent Inbox 打磨至系统级质感。

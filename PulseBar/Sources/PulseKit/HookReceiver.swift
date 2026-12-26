@@ -8,6 +8,7 @@ package enum HookReceiver {
     package static let maxStdinBytes = 2 * 1024 * 1024 // 2 MiB
 
     /// Reads stdin non-blockingly with a tight deadline so an open pipe never stalls an agent.
+    /// Drains any excess bytes past `maxBytes` so callers writing >2 MiB never hit SIGPIPE.
     package static func readStdin(timeoutSeconds: Double = 1.0, maxBytes: Int = maxStdinBytes) -> String {
         let fd = STDIN_FILENO
         guard isatty(fd) == 0 else { return "" }
@@ -23,8 +24,10 @@ package enum HookReceiver {
         let deadline = Date().timeIntervalSinceReferenceDate + timeoutSeconds
         var collected = Data()
         var buf = [UInt8](repeating: 0, count: 16384)
+        var overflowDrained = 0
+        let maxDrainBytes = 8 * 1024 * 1024
 
-        while collected.count < maxBytes {
+        while true {
             let remaining = deadline - Date().timeIntervalSinceReferenceDate
             if remaining <= 0 { break }
 
@@ -37,10 +40,15 @@ package enum HookReceiver {
             }
             if ready == 0 { break }
 
-            let room = min(buf.count, maxBytes - collected.count)
-            let n = Darwin.read(fd, &buf, room)
+            let n = Darwin.read(fd, &buf, buf.count)
             if n > 0 {
-                collected.append(contentsOf: buf[0..<n])
+                if collected.count < maxBytes {
+                    let keep = min(n, maxBytes - collected.count)
+                    collected.append(contentsOf: buf[0..<keep])
+                } else {
+                    overflowDrained += n
+                    if overflowDrained >= maxDrainBytes { break }
+                }
             } else if n == 0 {
                 break // EOF
             } else if errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR {
@@ -60,7 +68,19 @@ package enum HookReceiver {
         nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Int32 {
-        let args = Array(arguments.dropFirst().filter { $0 != "--hook" })
+        let syncDecision = arguments.contains("--sync-decision")
+        let timeoutOverride: Double = {
+            if let flag = arguments.first(where: { $0.hasPrefix("--decision-timeout=") }),
+               let val = Double(flag.dropFirst("--decision-timeout=".count)),
+               val >= 1.0 && val <= 120.0
+            {
+                return val
+            }
+            return 45.0
+        }()
+        let args = Array(arguments.dropFirst().filter {
+            $0 != "--hook" && $0 != "--sync-decision" && !$0.hasPrefix("--decision-timeout=")
+        })
 
         if args.contains("--ping") {
             return runPing(directory: directory, nowMs: nowMs)
@@ -104,6 +124,88 @@ package enum HookReceiver {
         )
         _ = try? store.appendEvent(event)
         _ = WakeSocketClient.ping(directory: directory)
+
+        // Opt-in synchronous Claude PermissionRequest decision bridge:
+        // If Pulse app is listening on decision.sock and user clicks Allow/Deny before timeout,
+        // emit Claude's official hookSpecificOutput JSON to stdout; otherwise exit silently so terminal prompts normally.
+        if syncDecision,
+           agent == .claude,
+           eventName == "PermissionRequest",
+           event.kind == .permission
+        {
+            let req = DecisionRequest(
+                tsMs: nowMs,
+                agent: agent,
+                sessionID: event.sessionID,
+                cwd: event.cwd,
+                tool: event.tool ?? "Tool",
+                prompt: event.message,
+                timeoutSec: Int(timeoutOverride)
+            )
+            if let resp = DecisionBridgeClient.request(req, directory: directory, timeoutSeconds: timeoutOverride) {
+                switch resp.action {
+                case .allow:
+                    let json: [String: Any] = [
+                        "hookSpecificOutput": [
+                            "hookEventName": "PermissionRequest",
+                            "decision": ["behavior": "allow"],
+                        ],
+                    ]
+                    if let data = try? JSONSerialization.data(withJSONObject: json) {
+                        try? FileHandle.standardOutput.write(contentsOf: data)
+                        try? FileHandle.standardOutput.write(contentsOf: Data("\n".utf8))
+                    }
+                    // Record immediate wait resolution so Pulse clears red lamp at 0ms.
+                    let doneEv = PulseEvent(
+                        tsMs: Int64(Date().timeIntervalSince1970 * 1000),
+                        agent: agent,
+                        kind: .done,
+                        eventName: "pulse.decision.allow",
+                        sessionID: event.sessionID,
+                        subagentID: event.subagentID,
+                        cwd: event.cwd,
+                        pid: event.pid,
+                        landing: event.landing,
+                        tool: event.tool
+                    )
+                    _ = try? store.appendEvent(doneEv)
+                    _ = WakeSocketClient.ping(directory: directory)
+
+                case .deny:
+                    var decisionObj: [String: Any] = ["behavior": "deny"]
+                    if let reason = resp.reason, !reason.isEmpty {
+                        decisionObj["message"] = reason
+                    }
+                    let json: [String: Any] = [
+                        "hookSpecificOutput": [
+                            "hookEventName": "PermissionRequest",
+                            "decision": decisionObj,
+                        ],
+                    ]
+                    if let data = try? JSONSerialization.data(withJSONObject: json) {
+                        try? FileHandle.standardOutput.write(contentsOf: data)
+                        try? FileHandle.standardOutput.write(contentsOf: Data("\n".utf8))
+                    }
+                    let doneEv = PulseEvent(
+                        tsMs: Int64(Date().timeIntervalSince1970 * 1000),
+                        agent: agent,
+                        kind: .done,
+                        eventName: "pulse.decision.deny",
+                        sessionID: event.sessionID,
+                        subagentID: event.subagentID,
+                        cwd: event.cwd,
+                        pid: event.pid,
+                        landing: event.landing,
+                        tool: event.tool
+                    )
+                    _ = try? store.appendEvent(doneEv)
+                    _ = WakeSocketClient.ping(directory: directory)
+
+                case .passthrough:
+                    break
+                }
+            }
+        }
         return 0
     }
 
@@ -166,7 +268,8 @@ package enum HookReceiver {
 
         let sessionID = AgentRegistry.sessionID(for: agent, payload: payload)
         let subagentID = AgentRegistry.subagentID(for: agent, payload: payload)
-        let cwd = ContentSanitizer.redact(AgentRegistry.cwd(for: agent, payload: payload))
+        // Never mutate filesystem paths through token redaction regexes.
+        let cwd = AgentRegistry.cwd(for: agent, payload: payload)
         let landing = overrideLanding ?? LandingPlanner.captureFromEnvironment(env: environment, agent: agent, agentPID: pid)
 
         let action = AgentRegistry.interpret(agent: agent, event: eventName, payload: payload)
@@ -196,6 +299,10 @@ package enum HookReceiver {
                     message: "missing session id"
                 )
             }
+            var cleanMeta = meta
+            if let err = cleanMeta.errorDetail {
+                cleanMeta.errorDetail = ContentSanitizer.flatten(ContentSanitizer.redact(err), maxChars: 600)
+            }
             let redacted = ContentSanitizer.redact(rawMessage)
             let formattedMessage: String
             if kind == .turn || kind == .failed || (kind == .tool && tool == nil) {
@@ -215,21 +322,24 @@ package enum HookReceiver {
                 landing: landing,
                 tool: tool.map { ContentSanitizer.flatten($0, maxChars: 80) },
                 isError: isError,
-                meta: meta,
+                meta: cleanMeta,
                 message: formattedMessage
             )
         }
     }
 
     /// Safely salvages ONLY `PostToolUse` / `postToolUse` events whose giant `tool_response` exceeded `maxStdinBytes`.
-    /// Never salvages `PermissionRequest`, `Stop`, `PostToolUseFailure`, or foreign-host events (fixes v46 bug!).
+    /// Searches both head and tail so large preceding `output` doesn't hide trailing `session_id`.
     private static func salvageLargePostToolPayload(eventName: String, raw: String) -> [String: Any]? {
         let allowed: Set<String> = ["PostToolUse", "postToolUse", "afterShellExecution", "afterFileEdit"]
         guard allowed.contains(eventName) else { return nil }
         let head = String(raw.prefix(32768))
+        let tail = raw.count > 32768 ? String(raw.suffix(32768)) : ""
         var out: [String: Any] = [:]
         for key in ["session_id", "conversation_id", "cwd", "tool_name", "toolName", "agent_id"] {
-            if let val = extractTopLevelString(key: key, from: head) {
+            if let val = extractTopLevelString(key: key, from: head)
+                ?? (!tail.isEmpty ? extractTopLevelString(key: key, from: tail) : nil)
+            {
                 out[key] = val
             }
         }
@@ -299,10 +409,10 @@ package enum StatusCLI {
         var book = SessionBook()
         if let snap = try? store.loadSnapshot() {
             book.load(snap.sessions)
-            if let tail = try? store.readEvents(afterSeq: snap.lastSeq) {
+            if let tail = try? store.readAllEvents(afterSeq: snap.lastSeq) {
                 for ev in tail { book.apply(ev) }
             }
-        } else if let all = try? store.readEvents(afterSeq: 0) {
+        } else if let all = try? store.readAllEvents(afterSeq: 0) {
             for ev in all { book.apply(ev) }
         }
         book.tick(nowMs: nowMs)
@@ -394,10 +504,10 @@ package enum StatusCLI {
         var book = SessionBook()
         if let snap = try? store.loadSnapshot() {
             book.load(snap.sessions)
-            if let tail = try? store.readEvents(afterSeq: snap.lastSeq) {
+            if let tail = try? store.readAllEvents(afterSeq: snap.lastSeq) {
                 for ev in tail { book.apply(ev) }
             }
-        } else if let all = try? store.readEvents(afterSeq: 0) {
+        } else if let all = try? store.readAllEvents(afterSeq: 0) {
             for ev in all { book.apply(ev) }
         }
         book.tick(nowMs: nowMs)
@@ -426,10 +536,10 @@ package enum StatusCLI {
         var book = SessionBook()
         if let snap = try? store.loadSnapshot() {
             book.load(snap.sessions)
-            if let tail = try? store.readEvents(afterSeq: snap.lastSeq) {
+            if let tail = try? store.readAllEvents(afterSeq: snap.lastSeq) {
                 for ev in tail { book.apply(ev) }
             }
-        } else if let all = try? store.readEvents(afterSeq: 0) {
+        } else if let all = try? store.readAllEvents(afterSeq: 0) {
             for ev in all { book.apply(ev) }
         }
         book.tick(nowMs: nowMs)

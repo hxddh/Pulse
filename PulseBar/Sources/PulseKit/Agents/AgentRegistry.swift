@@ -53,22 +53,31 @@ package enum ParsedHookAction: Equatable, Sendable {
 // MARK: - Central Agent Registry (Tier 1 + Tier 2 Declarative)
 
 package enum AgentRegistry {
-    package static func contract(for agent: AgentID) -> AgentContract {
+    package static func contract(
+        for agent: AgentID,
+        interactiveApproval: Bool = false,
+        approvalTimeoutSec: Int = 45
+    ) -> AgentContract {
         switch agent {
         case .claude:
+            let syncEvents: Set<String> = interactiveApproval ? ["PermissionRequest"] : []
+            let timeouts: [String: Int] = interactiveApproval
+                ? ["PermissionRequest": max(10, min(120, approvalTimeoutSec)) + 5]
+                : [:]
             return AgentContract(
                 id: .claude,
                 vendorDir: ".claude",
                 configPath: ".claude/settings.json",
-                format: .nestedJSON(asyncEntries: true),
+                format: .nestedJSON(asyncEntries: true, syncEvents: syncEvents, timeouts: timeouts),
                 events: [
                     InstalledEventSpec("SessionStart"),
                     InstalledEventSpec("UserPromptSubmit"),
+                    InstalledEventSpec("PreToolUse"),
                     InstalledEventSpec("PostToolUse"),
                     InstalledEventSpec("PostToolUseFailure"),
                     InstalledEventSpec("PermissionRequest"),
                     InstalledEventSpec("PermissionDenied"),
-                    InstalledEventSpec("Notification"),
+                    InstalledEventSpec("Notification", matcher: "permission_prompt|idle_prompt|elicitation_dialog|elicitation_url_dialog|elicitation_complete|elicitation_response"),
                     InstalledEventSpec("SubagentStart"),
                     InstalledEventSpec("SubagentStop"),
                     InstalledEventSpec("PostCompact"),
@@ -116,6 +125,7 @@ package enum AgentRegistry {
                 format: .versionedJSON,
                 events: [
                     InstalledEventSpec("sessionStart"),
+                    InstalledEventSpec("beforeSubmitPrompt"),
                     InstalledEventSpec("afterShellExecution"),
                     InstalledEventSpec("afterFileEdit"),
                     InstalledEventSpec("afterMCPExecution"),
@@ -142,6 +152,7 @@ package enum AgentRegistry {
                     InstalledEventSpec("session.tool.called"),
                     InstalledEventSpec("session.tool.success"),
                     InstalledEventSpec("session.tool.failed"),
+                    InstalledEventSpec("todo.updated"),
                     InstalledEventSpec("permission.asked"),
                     InstalledEventSpec("question.asked"),
                     InstalledEventSpec("form.created"),
@@ -196,6 +207,7 @@ package enum AgentRegistry {
                     InstalledEventSpec("userPromptSubmitted"),
                     InstalledEventSpec("postToolUse"),
                     InstalledEventSpec("postToolUseFailure"),
+                    InstalledEventSpec("subagentStart"),
                     InstalledEventSpec("notification", matcher: "permission_prompt|elicitation_dialog"),
                     InstalledEventSpec("errorOccurred"),
                     InstalledEventSpec("preCompact", matcher: "auto"),
@@ -203,7 +215,10 @@ package enum AgentRegistry {
                     InstalledEventSpec("sessionEnd"),
                 ],
                 shadowConfigPath: nil,
-                offSwitchPaths: ["/Library/Application Support/GitHubCopilot/managed-settings.json"]
+                offSwitchPaths: [
+                    "~/.copilot/settings.json",
+                    "/Library/Application Support/GitHubCopilot/managed-settings.json",
+                ]
             )
 
         case .pi:
@@ -244,7 +259,7 @@ package enum AgentRegistry {
                     InstalledEventSpec("SessionEnd"),
                 ],
                 shadowConfigPath: ".factory/hooks.json",
-                offSwitchPaths: []
+                offSwitchPaths: ["~/.factory/settings.json"]
             )
         }
     }
@@ -319,13 +334,25 @@ package enum AgentRegistry {
         if isForeignHostRunningClaudeHook(payload, expectedEvent: event) {
             return .ignore(reason: "another host ran Claude's hook")
         }
+        let model = optStr(payload, "model")
         switch event {
         case "SessionStart":
-            return .emit(kind: .start, message: str(payload, "session_title"))
+            var meta = EventMeta()
+            meta.model = model
+            return .emit(kind: .start, meta: meta, message: str(payload, "session_title"))
         case "UserPromptSubmit":
             var meta = EventMeta()
+            meta.model = model
             if let title = optStr(payload, "session_title") { meta.sessionName = title }
             return .emit(kind: .working, meta: meta, message: str(payload, "prompt"))
+        case "PreToolUse":
+            let rawTool = str(payload, "tool_name")
+            let tool = formatMCPTool(rawTool)
+            let input = payload["tool_input"] as? [String: Any] ?? [:]
+            let target = extractToolTarget(tool: rawTool, input: input)
+            var meta = EventMeta()
+            meta.model = model
+            return .emit(kind: .status, tool: tool, meta: meta, message: target)
         case "PostToolUse", "PostToolUseFailure":
             if bool(payload, "is_interrupt") {
                 return .emit(kind: .stopped)
@@ -333,12 +360,27 @@ package enum AgentRegistry {
             let rawTool = str(payload, "tool_name")
             let tool = formatMCPTool(rawTool)
             let input = payload["tool_input"] as? [String: Any] ?? [:]
+            let response = payload["tool_response"] as? [String: Any] ?? [:]
             let target = extractToolTarget(tool: rawTool, input: input)
             var meta = EventMeta()
+            meta.model = model
+            meta.exitCodeKnown = true
+            meta.durationMs = int64(payload, "duration_ms") ?? int64(payload, "durationMs")
+            if event == "PostToolUseFailure" {
+                meta.errorDetail = optStr(payload, "error")
+                    ?? optStr(payload, "error_details")
+                    ?? optStr(response, "stderr")
+                    ?? optStr(response, "error")
+                    ?? optStr(payload, "tool_response")
+            }
             if rawTool == "TodoWrite", let todos = input["todos"] as? [[String: Any]] {
                 meta.plan = extractPlan(from: todos, textKey: "content")
             } else if rawTool == "TaskCreate" || rawTool == "TaskUpdate" {
-                meta.taskID = optStr(input, "taskId") ?? optStr(input, "id")
+                meta.taskID = optStr(input, "taskId")
+                    ?? optStr(input, "id")
+                    ?? optStr(response, "taskId")
+                    ?? optStr(response, "id")
+                    ?? optStr(input, "subject")
                 meta.taskStatus = optStr(input, "status") ?? (rawTool == "TaskCreate" ? "pending" : nil)
             }
             return .emit(kind: .tool, tool: tool, isError: event == "PostToolUseFailure", meta: meta, message: target)
@@ -404,6 +446,7 @@ package enum AgentRegistry {
                 return .emit(kind: .status, message: "background tasks running")
             }
             var meta = EventMeta()
+            meta.model = model
             meta.hasBackgroundWork = !bgTasks.isEmpty || !(payload["session_crons"] as? [Any] ?? []).isEmpty
             return .emit(kind: .turn, meta: meta, message: str(payload, "last_assistant_message"))
         case "StopFailure":
@@ -423,20 +466,38 @@ package enum AgentRegistry {
     // MARK: - Codex
 
     private static func interpretCodex(event: String, payload: [String: Any]) -> ParsedHookAction {
+        let model = optStr(payload, "model")
         switch event {
         case "SessionStart":
-            return .emit(kind: .start)
+            var meta = EventMeta()
+            meta.model = model
+            return .emit(kind: .start, meta: meta)
         case "UserPromptSubmit":
-            return .emit(kind: .working, message: str(payload, "prompt"))
+            var meta = EventMeta()
+            meta.model = model
+            return .emit(kind: .working, meta: meta, message: str(payload, "prompt"))
         case "PostToolUse":
             let rawTool = str(payload, "tool_name")
             let input = payload["tool_input"] as? [String: Any] ?? [:]
             var meta = EventMeta()
+            meta.model = model
+            meta.durationMs = int64(payload, "duration_ms") ?? int64(payload, "durationMs")
             if rawTool == "update_plan", let planItems = input["plan"] as? [[String: Any]] {
                 meta.plan = extractPlan(from: planItems, textKey: "step")
             }
+            // Never fabricate green "passed" when Codex omits exit_code!
+            var isErr = bool(payload, "is_error")
+            if let exitCode = int64(payload, "exit_code") ?? int64(payload, "exitCode") {
+                meta.exitCodeKnown = true
+                if exitCode != 0 {
+                    isErr = true
+                    meta.errorDetail = optStr(payload, "error") ?? "exit code \(exitCode)"
+                }
+            } else {
+                meta.exitCodeKnown = isErr ? true : false
+            }
             let target = extractToolTarget(tool: rawTool, input: input)
-            return .emit(kind: .tool, tool: formatMCPTool(rawTool), meta: meta, message: target)
+            return .emit(kind: .tool, tool: formatMCPTool(rawTool), isError: isErr, meta: meta, message: target)
         case "SubagentStart":
             return .emit(kind: .start)
         case "SubagentStop":
@@ -448,7 +509,9 @@ package enum AgentRegistry {
         case "Interrupt":
             return .emit(kind: .stopped)
         case "Stop":
-            return .emit(kind: .turn, message: str(payload, "last_assistant_message"))
+            var meta = EventMeta()
+            meta.model = model
+            return .emit(kind: .turn, meta: meta, message: str(payload, "last_assistant_message"))
         case "SessionEnd":
             var meta = EventMeta()
             meta.endReason = EndReason.parse(optStr(payload, "reason"))
@@ -464,8 +527,21 @@ package enum AgentRegistry {
         switch event {
         case "sessionStart":
             return .emit(kind: .start)
+        case "beforeSubmitPrompt":
+            return .emit(kind: .working, message: str(payload, "prompt"))
         case "afterShellExecution":
-            return .emit(kind: .tool, tool: "Shell", message: str(payload, "command"))
+            var meta = EventMeta()
+            var isErr = false
+            if let exitCode = int64(payload, "exit_code") ?? int64(payload, "exitCode") {
+                meta.exitCodeKnown = true
+                if exitCode != 0 {
+                    isErr = true
+                    meta.errorDetail = optStr(payload, "stderr") ?? "exit code \(exitCode)"
+                }
+            } else {
+                meta.exitCodeKnown = false
+            }
+            return .emit(kind: .tool, tool: "Shell", isError: isErr, meta: meta, message: str(payload, "command"))
         case "afterFileEdit":
             return .emit(kind: .tool, tool: "Edit", message: str(payload, "file_path"))
         case "afterMCPExecution":
@@ -474,7 +550,10 @@ package enum AgentRegistry {
             if bool(payload, "is_interrupt") { return .emit(kind: .stopped) }
             let tool = str(payload, "tool_name")
             let input = payload["tool_input"] as? [String: Any] ?? [:]
-            return .emit(kind: .tool, tool: tool, isError: true, message: extractToolTarget(tool: tool, input: input))
+            var meta = EventMeta()
+            meta.exitCodeKnown = true
+            meta.errorDetail = optStr(payload, "error") ?? optStr(payload, "error_message")
+            return .emit(kind: .tool, tool: tool, isError: true, meta: meta, message: extractToolTarget(tool: tool, input: input))
         case "afterAgentResponse":
             return .emit(kind: .tool, tool: nil, message: str(payload, "text"))
         case "stop":
@@ -506,7 +585,16 @@ package enum AgentRegistry {
             return .emit(kind: .status, tool: str(payload, "tool_name"), message: str(payload, "target"))
         case "session.tool.success", "session.tool.failed":
             let isErr = event == "session.tool.failed" || bool(payload, "is_error")
-            return .emit(kind: .tool, tool: str(payload, "tool_name"), isError: isErr, message: str(payload, "target"))
+            var meta = EventMeta()
+            meta.exitCodeKnown = true
+            if isErr { meta.errorDetail = optStr(payload, "error") }
+            return .emit(kind: .tool, tool: str(payload, "tool_name"), isError: isErr, meta: meta, message: str(payload, "target"))
+        case "todo.updated":
+            var meta = EventMeta()
+            if let todos = payload["todos"] as? [[String: Any]] {
+                meta.plan = extractPlan(from: todos, textKey: "content")
+            }
+            return .emit(kind: .status, meta: meta, message: meta.plan?.activeStep ?? "")
         case "permission.asked":
             return .emit(kind: .permission, tool: optStr(payload, "tool_name"), message: str(payload, "message"))
         case "question.asked", "form.created":
@@ -546,10 +634,14 @@ package enum AgentRegistry {
             if bool(payload, "is_interrupt") { return .emit(kind: .stopped) }
             let rawTool = str(payload, "tool_name")
             let input = payload["tool_input"] as? [String: Any] ?? [:]
+            var meta = EventMeta()
+            meta.exitCodeKnown = true
+            if event == "PostToolUseFailure" { meta.errorDetail = optStr(payload, "error") }
             return .emit(
                 kind: .tool,
                 tool: formatMCPTool(rawTool),
                 isError: event == "PostToolUseFailure",
+                meta: meta,
                 message: extractToolTarget(tool: rawTool, input: input)
             )
         case "PermissionRequest":
@@ -601,6 +693,8 @@ package enum AgentRegistry {
             return .emit(kind: .start, message: str(payload, "initialPrompt"))
         case "userPromptSubmitted":
             return .emit(kind: .working, message: str(payload, "prompt"))
+        case "subagentStart":
+            return .emit(kind: .start)
         case "postToolUse", "postToolUseFailure":
             let tool = str(payload, "toolName")
             var target = ""
@@ -610,7 +704,10 @@ package enum AgentRegistry {
             {
                 target = extractToolTarget(tool: tool, input: obj)
             }
-            return .emit(kind: .tool, tool: tool, isError: event == "postToolUseFailure", message: target)
+            var meta = EventMeta()
+            meta.exitCodeKnown = true
+            if event == "postToolUseFailure" { meta.errorDetail = optStr(payload, "error") }
+            return .emit(kind: .tool, tool: tool, isError: event == "postToolUseFailure", meta: meta, message: target)
         case "notification":
             let kind = str(payload, "type").isEmpty ? str(payload, "notification_type") : str(payload, "type")
             if kind == "permission_prompt" { return .emit(kind: .permission, message: str(payload, "message")) }
@@ -628,7 +725,7 @@ package enum AgentRegistry {
                 ? .emit(kind: .status, message: "compacting")
                 : .ignore(reason: "manual compact")
         case "agentStop":
-            return .emit(kind: .turn)
+            return .emit(kind: .turn, message: str(payload, "last_assistant_message"))
         case "sessionEnd":
             var meta = EventMeta()
             meta.endReason = EndReason.parse(optStr(payload, "reason"))
@@ -653,7 +750,11 @@ package enum AgentRegistry {
         case "tool_execution_start":
             return .emit(kind: .status, tool: str(payload, "tool_name"), message: str(payload, "target"))
         case "tool_execution_end":
-            return .emit(kind: .tool, tool: str(payload, "tool_name"), isError: bool(payload, "is_error"), message: str(payload, "target"))
+            let isErr = bool(payload, "is_error")
+            var meta = EventMeta()
+            meta.exitCodeKnown = true
+            if isErr { meta.errorDetail = optStr(payload, "error") }
+            return .emit(kind: .tool, tool: str(payload, "tool_name"), isError: isErr, meta: meta, message: str(payload, "target"))
         case "ui_prompt_start":
             let kind = str(payload, "kind").lowercased()
             if kind == "custom" { return .ignore(reason: "non-blocking custom prompt") }
@@ -694,8 +795,15 @@ package enum AgentRegistry {
             } else {
                 tool = formatMCPTool(rawTool)
             }
+            var isErr = bool(payload, "is_error")
+            if let exitCode = int64(payload, "exit_code") ?? int64(payload, "exitCode") {
+                meta.exitCodeKnown = true
+                if exitCode != 0 { isErr = true }
+            } else {
+                meta.exitCodeKnown = isErr ? true : false
+            }
             let input = payload["tool_input"] as? [String: Any] ?? [:]
-            return .emit(kind: .tool, tool: tool, meta: meta, message: extractToolTarget(tool: rawTool, input: input))
+            return .emit(kind: .tool, tool: tool, isError: isErr, meta: meta, message: extractToolTarget(tool: rawTool, input: input))
         case "Notification":
             let ntype = str(payload, "notification_type")
             if ntype == "permission_prompt" { return .emit(kind: .permission, meta: meta, message: str(payload, "message")) }
@@ -728,6 +836,13 @@ package enum AgentRegistry {
         (dict[key] as? Bool) ?? false
     }
 
+    private static func int64(_ dict: [String: Any], _ key: String) -> Int64? {
+        if let n = dict[key] as? NSNumber { return n.int64Value }
+        if let i = dict[key] as? Int64 { return i }
+        if let i = dict[key] as? Int { return Int64(i) }
+        return nil
+    }
+
     private static func formatMCPTool(_ raw: String) -> String {
         guard raw.hasPrefix("mcp__") else { return raw }
         let rest = raw.dropFirst("mcp__".count)
@@ -739,6 +854,13 @@ package enum AgentRegistry {
 
     private static func extractToolTarget(tool: String, input: [String: Any]) -> String {
         let lower = tool.lowercased()
+        if lower == "apply_patch" {
+            let patch = optStr(input, "patch") ?? optStr(input, "command") ?? optStr(input, "input") ?? ""
+            let files = parseApplyPatchFiles(patch)
+            if !files.isEmpty {
+                return files.prefix(3).joined(separator: ", ") + (files.count > 3 ? " (+\(files.count - 3))" : "")
+            }
+        }
         if lower == "agent" || lower == "task" {
             return optStr(input, "description") ?? optStr(input, "subagent_type") ?? ""
         }
@@ -752,6 +874,21 @@ package enum AgentRegistry {
             if let v = optStr(input, key) { return v }
         }
         return ""
+    }
+
+    private static func parseApplyPatchFiles(_ raw: String) -> [String] {
+        var files: [String] = []
+        let prefixes = ["*** Update File: ", "*** Add File: ", "*** Delete File: "]
+        for line in raw.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            for p in prefixes {
+                if trimmed.hasPrefix(p) {
+                    let path = String(trimmed.dropFirst(p.count)).trimmingCharacters(in: .whitespaces)
+                    if !path.isEmpty { files.append(URL(fileURLWithPath: path).lastPathComponent) }
+                }
+            }
+        }
+        return files
     }
 
     private static func describeToolAsk(tool: String, input: [String: Any]) -> String {

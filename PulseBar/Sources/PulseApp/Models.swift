@@ -6,7 +6,7 @@ import os
 // MARK: - Version & Identity (Single Source of Truth)
 
 package enum PulseVersion {
-    package static let semver = "48.0.0"
+    package static let semver = "49.0.0"
     package static let bundleID = "io.github.hxddh.pulse"
     package static let releasesURL = URL(string: "https://github.com/hxddh/Pulse/releases")!
 

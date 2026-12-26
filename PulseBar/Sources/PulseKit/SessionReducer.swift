@@ -35,6 +35,9 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
     package var status: SessionStatus
     package var explicitName: String?
     package var firstPrompt: String?
+    package var currentPrompt: String?
+    package var model: String?
+    package var contextPercent: Int?
     package var lastWords: String
     package var lastEventMs: Int64
     package var turnStartMs: Int64?
@@ -59,6 +62,9 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
         status: SessionStatus = .idle(.atPrompt),
         explicitName: String? = nil,
         firstPrompt: String? = nil,
+        currentPrompt: String? = nil,
+        model: String? = nil,
+        contextPercent: Int? = nil,
         lastWords: String = "",
         lastEventMs: Int64 = 0,
         turnStartMs: Int64? = nil,
@@ -82,6 +88,9 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
         self.status = status
         self.explicitName = explicitName
         self.firstPrompt = firstPrompt
+        self.currentPrompt = currentPrompt
+        self.model = model
+        self.contextPercent = contextPercent
         self.lastWords = lastWords
         self.lastEventMs = lastEventMs
         self.turnStartMs = turnStartMs
@@ -95,9 +104,48 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
         self.closed = closed
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case key, agent, sessionID, cwd, branch, pid, pidStartMs, landing, status,
+             explicitName, firstPrompt, currentPrompt, model, contextPercent, lastWords,
+             lastEventMs, turnStartMs, latestVerification, deniedCount, tasks,
+             waitingQueue, dismissedWait, heldTurn, preWait, closed
+    }
+
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(SessionKey.self, forKey: .key)
+        agent = try c.decode(AgentID.self, forKey: .agent)
+        sessionID = try c.decode(String.self, forKey: .sessionID)
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        pid = try c.decodeIfPresent(Int32.self, forKey: .pid) ?? 0
+        pidStartMs = try c.decodeIfPresent(Int64.self, forKey: .pidStartMs)
+        landing = try c.decodeIfPresent(LandingHandle.self, forKey: .landing) ?? LandingHandle()
+        status = try c.decode(SessionStatus.self, forKey: .status)
+        explicitName = try c.decodeIfPresent(String.self, forKey: .explicitName)
+        firstPrompt = try c.decodeIfPresent(String.self, forKey: .firstPrompt)
+        currentPrompt = try c.decodeIfPresent(String.self, forKey: .currentPrompt)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        contextPercent = try c.decodeIfPresent(Int.self, forKey: .contextPercent)
+        lastWords = try c.decodeIfPresent(String.self, forKey: .lastWords) ?? ""
+        lastEventMs = try c.decodeIfPresent(Int64.self, forKey: .lastEventMs) ?? 0
+        turnStartMs = try c.decodeIfPresent(Int64.self, forKey: .turnStartMs)
+        latestVerification = try c.decodeIfPresent(VerificationSignal.self, forKey: .latestVerification)
+        deniedCount = try c.decodeIfPresent(Int.self, forKey: .deniedCount) ?? 0
+        tasks = try c.decodeIfPresent([String: String].self, forKey: .tasks) ?? [:]
+        waitingQueue = try c.decodeIfPresent([WaitingPrompt].self, forKey: .waitingQueue) ?? []
+        dismissedWait = try c.decodeIfPresent(DismissedWait.self, forKey: .dismissedWait)
+        heldTurn = try c.decodeIfPresent(HeldTurn.self, forKey: .heldTurn)
+        preWait = try c.decodeIfPresent(PreWaitSnapshot.self, forKey: .preWait)
+        closed = try c.decodeIfPresent(Bool.self, forKey: .closed) ?? false
+    }
+
     package var displayTitle: String {
         if let name = explicitName, TitleHeuristics.isUsefulTitle(name) {
             return name
+        }
+        if let prompt = currentPrompt, TitleHeuristics.isUsefulTitle(prompt) {
+            return prompt
         }
         if let prompt = firstPrompt, TitleHeuristics.isUsefulTitle(prompt) {
             return prompt
@@ -172,15 +220,16 @@ package struct InboxProjection: Equatable, Sendable {
 package struct SessionBook: Equatable, Sendable {
     package static let echoGraceMs: Int64 = 20_000
     package static let resultRetentionMs: Int64 = 24 * 60 * 60 * 1000
+    package static let historyRetentionMs: Int64 = 14 * 24 * 60 * 60 * 1000
     package static let multiSessionIdleMs: Int64 = 15 * 60 * 1000
     package static let pidlessWorkingTimeoutMs: Int64 = 30 * 60 * 1000
     package static let workingSilentIdleMs: Int64 = 2 * 60 * 60 * 1000
-    package static let maxReviewedHistory = 30
+    package static let maxReviewedHistory = 80
 
     package private(set) var sessions: [SessionKey: SessionRecord] = [:]
     /// Maps child session keys (e.g. Droid Task subagents) to their root caller session key.
     package private(set) var subagentCallers: [SessionKey: SessionKey] = [:]
-    /// Recently reviewed turns kept for 24h for quick inspection and undo (`⌘Z`).
+    /// Recently reviewed turns kept in memory (synced with SQLite 14-day durable history).
     package private(set) var reviewedHistory: [ReviewedTurn] = []
 
     package init(sessions: [SessionRecord] = [], reviewedHistory: [ReviewedTurn] = []) {
@@ -190,11 +239,34 @@ package struct SessionBook: Equatable, Sendable {
         self.reviewedHistory = reviewedHistory
     }
 
-    package mutating func load(_ records: [SessionRecord]) {
+    package mutating func load(
+        _ records: [SessionRecord],
+        subagentCallers: [String: SessionKey] = [:],
+        reviewedHistory: [ReviewedTurn]? = nil
+    ) {
         sessions.removeAll(keepingCapacity: true)
         for s in records {
             sessions[s.key] = s
         }
+        if !subagentCallers.isEmpty {
+            self.subagentCallers.removeAll(keepingCapacity: true)
+            for (rawKey, root) in subagentCallers {
+                if let parsed = parseSessionKeyString(rawKey) {
+                    self.subagentCallers[parsed] = root
+                }
+            }
+        }
+        if let reviewedHistory {
+            self.reviewedHistory = Array(reviewedHistory.prefix(Self.maxReviewedHistory))
+        }
+    }
+
+    package var serializedSubagentCallers: [String: SessionKey] {
+        var out: [String: SessionKey] = [:]
+        for (k, v) in subagentCallers {
+            out[k.description] = v
+        }
+        return out
     }
 
     package var allSessions: [SessionRecord] {
@@ -227,6 +299,9 @@ package struct SessionBook: Equatable, Sendable {
                 branch: turn.branch,
                 status: .ready(turn.outcome),
                 explicitName: turn.title,
+                currentPrompt: turn.outcome.prompt,
+                model: turn.outcome.model,
+                contextPercent: turn.outcome.contextPercent,
                 lastWords: turn.outcome.summary,
                 lastEventMs: turn.outcome.endedAtMs,
                 latestVerification: turn.outcome.verification,
@@ -239,7 +314,7 @@ package struct SessionBook: Equatable, Sendable {
     // MARK: - Event Application
 
     package mutating func apply(_ rawEvent: PulseEvent) {
-        guard rawEvent.kind != .ignored else { return }
+        guard rawEvent.kind != .ignored, rawEvent.kind != .restore else { return }
 
         // Resolve subagent-as-session caller mapping (e.g. Droid Task subagents).
         var event = rawEvent
@@ -247,7 +322,6 @@ package struct SessionBook: Equatable, Sendable {
             let childKey = SessionKey(agent: event.agent, sessionID: event.sessionID, cwd: event.cwd)
             let rootKey = resolveRootCaller(SessionKey(agent: event.agent, sessionID: callerID, cwd: event.cwd))
             subagentCallers[childKey] = rootKey
-            // Merge any earlier child state into root before routing.
             if let orphan = sessions.removeValue(forKey: childKey), let wait = orphan.waitingQueue.first {
                 var root = sessions[rootKey] ?? SessionRecord(
                     key: rootKey,
@@ -281,10 +355,15 @@ package struct SessionBook: Equatable, Sendable {
         let key = event.sessionKey
         let isSubagent = !(event.subagentID?.isEmpty ?? true)
 
+        if event.kind == .archive {
+            sessions.removeValue(forKey: key)
+            return
+        }
+
         // Certain events never manufacture a brand-new session out of thin air.
         if sessions[key] == nil {
             switch event.kind {
-            case .title, .dismiss, .seen, .done, .end, .stopped:
+            case .title, .dismiss, .seen, .done, .end, .stopped, .restore, .archive:
                 return
             case .turn, .failed, .idle:
                 if event.sessionID.isEmpty { return }
@@ -301,6 +380,7 @@ package struct SessionBook: Equatable, Sendable {
             sessionID: event.sessionID,
             cwd: SessionKey.normalizePath(event.cwd),
             pid: isSubagent ? 0 : event.pid,
+            pidStartMs: (!isSubagent && event.pid > 1) ? ProcessMonitor.processStartMs(pid: event.pid) : nil,
             landing: isSubagent ? LandingHandle() : event.landing,
             status: .idle(.atPrompt),
             lastEventMs: event.tsMs
@@ -309,7 +389,10 @@ package struct SessionBook: Equatable, Sendable {
         // Update metadata safely (subagents never hijack PID, cwd, or landing handles).
         if !isSubagent {
             if event.pid > 0 && !session.closed {
-                session.pid = event.pid
+                if session.pid != event.pid || session.pidStartMs == nil {
+                    session.pid = event.pid
+                    session.pidStartMs = ProcessMonitor.processStartMs(pid: event.pid) ?? session.pidStartMs
+                }
             }
             if !event.landing.isEmpty {
                 session.landing = event.landing.merged(with: session.landing)
@@ -317,10 +400,15 @@ package struct SessionBook: Equatable, Sendable {
             if !event.cwd.isEmpty && (session.cwd.isEmpty || event.kind == .start || event.kind == .working) {
                 session.cwd = SessionKey.normalizePath(event.cwd)
             }
+            if let model = event.meta.model, !model.isEmpty {
+                session.model = model
+            }
+            if let ctx = event.meta.contextPercent {
+                session.contextPercent = ctx
+            }
         }
         session.lastEventMs = max(session.lastEventMs, event.tsMs)
 
-        // Handle explicit session name riding on metadata.
         if !isSubagent, let name = event.meta.sessionName, TitleHeuristics.isUsefulTitle(name) {
             session.explicitName = name
         }
@@ -329,6 +417,7 @@ package struct SessionBook: Equatable, Sendable {
         if session.closed && !isSubagent && event.pid > 0 && (event.kind == .working || event.kind == .tool || event.kind.waitKind != nil) {
             session.closed = false
             session.pid = event.pid
+            session.pidStartMs = ProcessMonitor.processStartMs(pid: event.pid)
         }
 
         // Apply state transition.
@@ -338,7 +427,6 @@ package struct SessionBook: Equatable, Sendable {
                 if TitleHeuristics.isUsefulTitle(event.message) {
                     session.explicitName = ContentSanitizer.flatten(event.message, maxChars: 80)
                 }
-                // Background session supervisor restart must NOT wipe an unseen result.
                 if session.landing.attachID == nil {
                     if !session.status.isWorking && !session.status.isReady {
                         session.status = .idle(.atPrompt)
@@ -346,7 +434,6 @@ package struct SessionBook: Equatable, Sendable {
                         session.heldTurn = nil
                     }
                 }
-                // Single-session-per-process agent starting a new conversation retires older ones on same PID.
                 if event.agent.singleSessionPerProcess && event.pid > 0 {
                     retireEarlierSessions(onPID: event.pid, agent: event.agent, keeping: key)
                 }
@@ -359,12 +446,14 @@ package struct SessionBook: Equatable, Sendable {
             }
 
         case .working:
-            if isSubagent {
-                // Subagent prompt never overwrites user prompt or revives an ended turn.
-                break
-            }
-            if session.firstPrompt == nil, let title = TitleHeuristics.cleanPromptTitle(event.message) {
-                session.firstPrompt = title
+            if isSubagent { break }
+            let rawPrompt = event.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rawPrompt.isEmpty {
+                let flattenedPrompt = ContentSanitizer.flatten(rawPrompt, maxChars: 240)
+                session.currentPrompt = flattenedPrompt
+                if session.firstPrompt == nil, let title = TitleHeuristics.cleanPromptTitle(rawPrompt) {
+                    session.firstPrompt = title
+                }
             }
             startNewTurn(on: &session, at: event.tsMs)
             if event.agent.singleSessionPerProcess && event.pid > 0 {
@@ -376,20 +465,20 @@ package struct SessionBook: Equatable, Sendable {
             let hasTool = !(toolName?.isEmpty ?? true)
 
             if !isSubagent && !hasTool && !event.message.isEmpty {
-                // Streamed assistant reply (e.g. Cursor afterAgentResponse)
                 session.lastWords = TurnText.preserveHeadAndTail(event.message)
                 if !session.status.isWaiting && !session.status.isWorking {
-                    startNewTurn(on: &session, at: event.tsMs)
+                    resumeOrStartTurn(on: &session, at: event.tsMs)
                 }
                 break
             }
 
             if !isSubagent {
-                // Extract test/build verification signal!
                 if let signal = VerificationDetector.detect(
                     tool: toolName,
                     target: event.message,
                     isError: event.isError,
+                    exitCodeKnown: event.meta.exitCodeKnown ?? true,
+                    errorExcerpt: event.meta.errorDetail,
                     nowMs: event.tsMs
                 ) {
                     session.latestVerification = signal
@@ -397,30 +486,44 @@ package struct SessionBook: Equatable, Sendable {
                 updatePlan(on: &session, meta: event.meta)
             }
 
-            // Answer matching wait raised by the same speaker (subagent never answers main & vice versa).
             if session.status.isWaiting {
                 answerWaitIfMatching(on: &session, speaker: event.subagentID, tool: toolName, at: event.tsMs)
             }
 
             if !isSubagent {
-                let target = ContentSanitizer.flatten(event.message, maxChars: 120)
+                let target = ContentSanitizer.flatten(event.message, maxChars: 140)
                 if case .working(var w) = session.status {
                     w.currentTool = toolName
                     w.currentTarget = target
                     w.plan = currentPlan(for: session, meta: event.meta) ?? w.plan
                     if let toolName, !toolName.isEmpty {
-                        w.recordStep(tool: toolName, target: target, isError: event.isError, completed: true, tsMs: event.tsMs)
+                        w.recordStep(
+                            tool: toolName,
+                            target: target,
+                            isError: event.isError,
+                            completed: true,
+                            tsMs: event.tsMs,
+                            durationMs: event.meta.durationMs,
+                            errorDetail: event.meta.errorDetail
+                        )
                     }
                     session.status = .working(w)
                 } else if !session.status.isWaiting {
-                    // Cursor sends no prompt event; a tool after idle/ready begins a turn.
-                    startNewTurn(on: &session, at: event.tsMs)
+                    resumeOrStartTurn(on: &session, at: event.tsMs)
                     if case .working(var w) = session.status {
                         w.currentTool = toolName
                         w.currentTarget = target
                         w.plan = currentPlan(for: session, meta: event.meta)
                         if let toolName, !toolName.isEmpty {
-                            w.recordStep(tool: toolName, target: target, isError: event.isError, completed: true, tsMs: event.tsMs)
+                            w.recordStep(
+                                tool: toolName,
+                                target: target,
+                                isError: event.isError,
+                                completed: true,
+                                tsMs: event.tsMs,
+                                durationMs: event.meta.durationMs,
+                                errorDetail: event.meta.errorDetail
+                            )
                         }
                         session.status = .working(w)
                     }
@@ -436,7 +539,7 @@ package struct SessionBook: Equatable, Sendable {
             }
             if case .working(var w) = session.status {
                 if let tool = event.tool, !tool.isEmpty {
-                    let target = ContentSanitizer.flatten(event.message, maxChars: 120)
+                    let target = ContentSanitizer.flatten(event.message, maxChars: 140)
                     w.currentTool = tool
                     w.currentTarget = target
                     w.recordStep(tool: tool, target: target, isError: false, completed: false, tsMs: event.tsMs)
@@ -446,10 +549,9 @@ package struct SessionBook: Equatable, Sendable {
                 }
                 session.status = .working(w)
             } else if !isSubagent, let tool = event.tool, !tool.isEmpty, !session.status.isWaiting {
-                // Tool-start status starts a turn if not already working.
-                startNewTurn(on: &session, at: event.tsMs)
+                resumeOrStartTurn(on: &session, at: event.tsMs)
                 if case .working(var w) = session.status {
-                    let target = ContentSanitizer.flatten(event.message, maxChars: 120)
+                    let target = ContentSanitizer.flatten(event.message, maxChars: 140)
                     w.currentTool = tool
                     w.currentTarget = target
                     w.recordStep(tool: tool, target: target, isError: false, completed: false, tsMs: event.tsMs)
@@ -486,7 +588,6 @@ package struct SessionBook: Equatable, Sendable {
         case .turn, .failed:
             let failed = (event.kind == .failed)
             if isSubagent {
-                // Subagent finishing only resolves its own wait; never ends the user's turn.
                 resolveWait(on: &session, speaker: event.subagentID, at: event.tsMs, viaDismiss: false)
                 break
             }
@@ -495,7 +596,6 @@ package struct SessionBook: Equatable, Sendable {
                 : TurnText.preserveHeadAndTail(event.message)
             session.lastWords = words
 
-            // If a wait was raised < 20s ago, hold the turn briefly so out-of-order hooks don't drop it.
             if case .waiting(let activeWait) = session.status,
                event.tsMs - activeWait.raisedAtMs < Self.echoGraceMs
             {
@@ -517,7 +617,6 @@ package struct SessionBook: Equatable, Sendable {
 
         case .idle:
             if !isSubagent {
-                // Never revive an already-seen turn; only settle a live working/waiting session.
                 if session.status.isWorking || session.status.isWaiting {
                     finishTurn(
                         on: &session,
@@ -545,7 +644,6 @@ package struct SessionBook: Equatable, Sendable {
             }
             let reason = event.meta.endReason ?? .unknown
             if session.status.isReady && !reason.isPersonInitiated {
-                // Preserve unseen result past session end!
                 session.closed = true
                 session.pid = 0
                 session.landing = session.landing.afterExit()
@@ -554,7 +652,7 @@ package struct SessionBook: Equatable, Sendable {
                 return
             }
 
-        case .ignored:
+        case .ignored, .restore, .archive:
             return
         }
 
@@ -563,7 +661,6 @@ package struct SessionBook: Equatable, Sendable {
 
     // MARK: - Maintenance & Enrichment
 
-    /// Attaches a computed Git diff summary to a ready session without altering non-ready states.
     package mutating func attachDiffSummary(_ summary: DiffSummary, branch: String?, forKey key: SessionKey) {
         guard var session = sessions[key] else { return }
         if let branch, !branch.isEmpty {
@@ -576,18 +673,25 @@ package struct SessionBook: Equatable, Sendable {
         sessions[key] = session
     }
 
-    /// Backfills missing title, turn words, silent errors, or missed completions from read-only local transcript inspection.
     package mutating func applyEnrichment(
         title: String?,
         lastWords: String?,
         failedError: String?,
         completedSummary: String? = nil,
+        model: String? = nil,
+        contextPercent: Int? = nil,
         forKey key: SessionKey,
         nowMs: Int64
     ) {
         guard var session = sessions[key] else { return }
         if session.firstPrompt == nil, let title, TitleHeuristics.isUsefulTitle(title) {
             session.firstPrompt = ContentSanitizer.flatten(title, maxChars: 80)
+        }
+        if let model, !model.isEmpty {
+            session.model = model
+        }
+        if let contextPercent {
+            session.contextPercent = contextPercent
         }
         if let failedError, !failedError.isEmpty, session.status.isWorking {
             finishTurn(
@@ -607,18 +711,21 @@ package struct SessionBook: Equatable, Sendable {
                 summary: preserved,
                 hasBackgroundWork: false
             )
-        } else if let lastWords, !lastWords.isEmpty {
-            if case .ready(var outcome) = session.status, outcome.summary.isEmpty {
-                let preserved = TurnText.preserveHeadAndTail(lastWords)
-                outcome.summary = preserved
-                session.lastWords = preserved
+        } else {
+            if case .ready(var outcome) = session.status {
+                if let lastWords, !lastWords.isEmpty, outcome.summary.isEmpty {
+                    let preserved = TurnText.preserveHeadAndTail(lastWords)
+                    outcome.summary = preserved
+                    session.lastWords = preserved
+                }
+                if let model, !model.isEmpty { outcome.model = model }
+                if let contextPercent { outcome.contextPercent = contextPercent }
                 session.status = .ready(outcome)
             }
         }
         sessions[key] = session
     }
 
-    /// Handles dead or reused OS processes (preserving unseen ready results).
     package mutating func markProcessExited(pid: Int32) {
         guard pid > 0 else { return }
         for (key, var session) in sessions where session.pid == pid && !session.closed {
@@ -634,10 +741,12 @@ package struct SessionBook: Equatable, Sendable {
     }
 
     /// Advances held turns past the 20s grace window and prunes expired idle/old results.
-    package mutating func tick(nowMs: Int64) {
+    /// Returns keys of any held turns that just promoted to `.ready` so callers trigger diff measurement!
+    @discardableResult
+    package mutating func tick(nowMs: Int64) -> [SessionKey] {
+        var promotedReady: [SessionKey] = []
         var toRemove: [SessionKey] = []
         for (key, var session) in sessions {
-            // Land held turns after 20s grace.
             if let held = session.heldTurn, nowMs - held.endedAtMs >= Self.echoGraceMs {
                 finishTurn(
                     on: &session,
@@ -647,10 +756,10 @@ package struct SessionBook: Equatable, Sendable {
                     hasBackgroundWork: held.hasBackgroundWork
                 )
                 sessions[key] = session
+                promotedReady.append(key)
                 continue
             }
 
-            // Expire stale working sessions without a live process.
             if case .working = session.status {
                 let timeout = session.pid == 0 ? Self.pidlessWorkingTimeoutMs : Self.workingSilentIdleMs
                 if nowMs - session.lastEventMs >= timeout {
@@ -661,7 +770,6 @@ package struct SessionBook: Equatable, Sendable {
                 }
             }
 
-            // Prune unseen results past 24 hours.
             if case .ready(let outcome) = session.status {
                 if nowMs - outcome.endedAtMs >= Self.resultRetentionMs {
                     if session.closed || session.pid == 0 {
@@ -674,7 +782,6 @@ package struct SessionBook: Equatable, Sendable {
                 continue
             }
 
-            // Prune idle rows for multi-session / pid-less agents after 15 minutes.
             if session.status.isIdle {
                 let shouldPrune = session.closed || session.pid == 0 || !session.agent.singleSessionPerProcess
                 if shouldPrune && nowMs - session.lastEventMs >= Self.multiSessionIdleMs {
@@ -686,9 +793,9 @@ package struct SessionBook: Equatable, Sendable {
         for key in toRemove {
             sessions.removeValue(forKey: key)
         }
-        // Clean orphaned caller links & prune 24h reviewed history.
         subagentCallers = subagentCallers.filter { sessions[$0.value] != nil }
-        reviewedHistory.removeAll { nowMs - $0.reviewedAtMs >= Self.resultRetentionMs }
+        reviewedHistory.removeAll { nowMs - $0.reviewedAtMs >= Self.historyRetentionMs }
+        return promotedReady
     }
 
     // MARK: - Projection
@@ -699,7 +806,6 @@ package struct SessionBook: Equatable, Sendable {
     ) -> InboxProjection {
         var liveRecords: [SessionRecord] = Array(sessions.values)
 
-        // Attach unclaimed live processes as `.idle(.discovered)`.
         let claimedPIDs = Set(liveRecords.compactMap { $0.pid > 0 && !$0.closed ? $0.pid : nil })
         let claimedDirs = Set(liveRecords.compactMap { !$0.closed && $0.pid == 0 && !$0.cwd.isEmpty ? $0.cwd : nil })
         for proc in discoveredProcesses {
@@ -725,7 +831,6 @@ package struct SessionBook: Equatable, Sendable {
             liveRecords.append(discovered)
         }
 
-        // Detect concurrent active sessions working in the same repository folder.
         var activeByFolder: [String: [SessionRecord]] = [:]
         for record in liveRecords where !record.cwd.isEmpty && (record.status.isWorking || record.status.isWaiting) {
             activeByFolder[record.cwd, default: []].append(record)
@@ -748,8 +853,6 @@ package struct SessionBook: Equatable, Sendable {
             return InboxItem(record: record, landingPlan: plan, sharedFolderAgents: Array(Set(shared)).sorted())
         }
 
-        // Deterministic priority order:
-        // waiting (oldest first) -> ready/failed (newest first) -> working -> idle -> discovered.
         items.sort { lhs, rhs in
             let lp = lhs.record.status.priority
             let rp = rhs.record.status.priority
@@ -814,6 +917,19 @@ package struct SessionBook: Equatable, Sendable {
 
     // MARK: - Private Transition Helpers
 
+    private func parseSessionKeyString(_ raw: String) -> SessionKey? {
+        let parts = raw.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count == 3, let agent = AgentID(rawValue: String(parts[0])) else { return nil }
+        let scope: SessionKey.Scope
+        switch parts[1] {
+        case "s": scope = .session
+        case "f": scope = .folder
+        case "p": scope = .process
+        default: return nil
+        }
+        return SessionKey(agent: agent, scope: scope, identifier: String(parts[2]))
+    }
+
     private func resolveRootCaller(_ key: SessionKey) -> SessionKey {
         var current = key
         var visited: Set<SessionKey> = [current]
@@ -845,6 +961,16 @@ package struct SessionBook: Equatable, Sendable {
         session.status = .working(WorkingState(startedAtMs: tsMs))
     }
 
+    /// Resumes an active turn after `.idle(.dismissed)` without wiping turnStartMs/verification/tasks;
+    /// otherwise starts a clean new turn.
+    private func resumeOrStartTurn(on session: inout SessionRecord, at tsMs: Int64) {
+        if case .idle(.dismissed) = session.status, let existingStart = session.turnStartMs {
+            session.status = .working(WorkingState(startedAtMs: existingStart))
+            return
+        }
+        startNewTurn(on: &session, at: tsMs)
+    }
+
     private func finishTurn(
         on session: inout SessionRecord,
         failed: Bool,
@@ -853,6 +979,12 @@ package struct SessionBook: Equatable, Sendable {
         hasBackgroundWork: Bool
     ) {
         let duration: Int64? = session.turnStartMs.map { max(0, endedAtMs - $0) }
+        let capturedSteps: [TurnStep]
+        if case .working(let w) = session.status {
+            capturedSteps = w.recentSteps
+        } else {
+            capturedSteps = []
+        }
         session.waitingQueue.removeAll()
         session.heldTurn = nil
         session.preWait = nil
@@ -862,10 +994,14 @@ package struct SessionBook: Equatable, Sendable {
             endedAtMs: endedAtMs,
             durationMs: duration,
             summary: summary,
+            prompt: session.currentPrompt ?? session.firstPrompt,
             verification: session.latestVerification,
             diffSummary: nil,
             deniedCount: session.deniedCount,
-            hasBackgroundWork: hasBackgroundWork
+            hasBackgroundWork: hasBackgroundWork,
+            steps: capturedSteps,
+            model: session.model,
+            contextPercent: session.contextPercent
         )
         session.status = .ready(outcome)
     }
@@ -890,7 +1026,6 @@ package struct SessionBook: Equatable, Sendable {
         }
         session.status = .idle(.atPrompt)
         if session.closed {
-            // Closed results leave active list once looked at (preserved in reviewedHistory for 24h).
             sessions.removeValue(forKey: session.key)
             return true
         }
@@ -905,17 +1040,16 @@ package struct SessionBook: Equatable, Sendable {
         subagentID: String?,
         at tsMs: Int64
     ) {
-        // Ignore echo of a wait dismissed within 20s unless it says something genuinely new.
+        // Ignore echo of a wait dismissed within 20s of dismissal unless it says something genuinely new.
         if let dismissed = session.dismissedWait,
            dismissed.kind == kind,
-           tsMs - dismissed.raisedAtMs <= Self.echoGraceMs
+           tsMs - dismissed.dismissedAtMs <= Self.echoGraceMs
         {
             if prompt.isEmpty || prompt == dismissed.prompt || isGenericWaitText(prompt) {
                 return
             }
         }
 
-        // Deduplicate same-kind re-raise within 20s (e.g. Claude PermissionRequest -> Notification).
         if let idx = session.waitingQueue.firstIndex(where: {
             $0.kind == kind && abs(tsMs - $0.raisedAtMs) <= Self.echoGraceMs
                 && ($0.subagentID == subagentID || subagentID == nil)
@@ -932,7 +1066,6 @@ package struct SessionBook: Equatable, Sendable {
             return
         }
 
-        // Remember prior non-working state (so background subagent ask returns to ready/idle cleanly).
         if !session.status.isWaiting && !session.status.isWorking {
             switch session.status {
             case .ready(let outcome): session.preWait = .ready(outcome)
@@ -954,7 +1087,6 @@ package struct SessionBook: Equatable, Sendable {
 
     private func answerWaitIfMatching(on session: inout SessionRecord, speaker: String?, tool: String?, at tsMs: Int64) {
         guard !session.waitingQueue.isEmpty else { return }
-        // Only remove waits belonging to the same speaker & matching tool (if both specify a tool).
         let before = session.waitingQueue.count
         session.waitingQueue.removeAll { wait in
             guard tsMs >= wait.raisedAtMs else { return false }
@@ -1032,7 +1164,7 @@ package struct SessionBook: Equatable, Sendable {
         guard !session.tasks.isEmpty else { return nil }
         let total = session.tasks.count
         let done = session.tasks.values.filter { $0 == "completed" }.count
-        return PlanProgress(done: done, total: total, activeStep: meta.plan?.activeStep)
+        return PlanProgress(done: done, total: total, activeStep: nil)
     }
 
     private func isGenericWaitText(_ text: String) -> Bool {
@@ -1064,18 +1196,16 @@ package struct PendingBanner: Equatable, Sendable {
 }
 
 package struct NotificationPlanner: Sendable {
-    package static let longTurnThresholdMs: Int64 = 120_000
-    package static let resultBatchWindowMs: Int64 = 4_000
+    package static let longTurnThresholdMs: Int64 = 60_000
 
     private var knownWaits: [SessionKey: Int64] = [:]
     private var knownResults: [SessionKey: Int64] = [:]
+    private var activeBatchIDs: [String: Set<SessionKey>] = [:]
     private var queuedDuringQuiet: [SessionKey: PendingBanner] = [:]
     private var initialized = false
 
     package init() {}
 
-    /// Computes new banners to post and stale banner IDs to withdraw.
-    /// The very first call establishes the launch baseline (never spams historical events).
     package mutating func plan(
         projection: InboxProjection,
         settings: PulseSettings,
@@ -1104,7 +1234,6 @@ package struct NotificationPlanner: Sendable {
             return ([], [])
         }
 
-        // Withdraw banners for waits/results that are no longer active.
         var withdraw: [String] = []
         for (k, ts) in knownWaits where currentWaits[k]?.1.raisedAtMs != ts {
             withdraw.append(Self.waitBannerID(key: k, tsMs: ts))
@@ -1116,18 +1245,23 @@ package struct NotificationPlanner: Sendable {
             knownResults.removeValue(forKey: k)
             queuedDuringQuiet.removeValue(forKey: k)
         }
+        // Withdraw any batch notification once all its constituent results have been seen.
+        for (batchID, keys) in activeBatchIDs {
+            if keys.allSatisfy({ currentResults[$0] == nil }) {
+                withdraw.append(batchID)
+                activeBatchIDs.removeValue(forKey: batchID)
+            }
+        }
 
         let quiet = settings.isQuiet(at: nowMs)
         var toPost: [PendingBanner] = []
 
-        // Flush quiet-mode catch-up once quiet ends.
         if !quiet && !queuedDuringQuiet.isEmpty {
             let pending = Array(queuedDuringQuiet.values)
             queuedDuringQuiet.removeAll()
             toPost.append(contentsOf: pending)
         }
 
-        // New wait edges.
         for (key, (item, wait)) in currentWaits {
             guard knownWaits[key] != wait.raisedAtMs else { continue }
             knownWaits[key] = wait.raisedAtMs
@@ -1145,25 +1279,27 @@ package struct NotificationPlanner: Sendable {
             }
         }
 
-        // New long-turn or failed results.
+        let thresholdMs = Int64(max(0, settings.longTurnThresholdSec)) * 1000
         var newResults: [(SessionKey, InboxItem, TurnOutcome)] = []
         for (key, (item, outcome)) in currentResults {
             guard knownResults[key] != outcome.endedAtMs else { continue }
             knownResults[key] = outcome.endedAtMs
             guard settings.notifyLongTurns else { continue }
             if panelOpen || frontmostSessionKey == key { continue }
-            let isLong = (outcome.durationMs ?? 0) >= Self.longTurnThresholdMs
+            let isLong = thresholdMs == 0 || (outcome.durationMs ?? 0) >= thresholdMs
             guard outcome.failed || isLong else { continue }
             newResults.append((key, item, outcome))
         }
 
         if newResults.count > 1 {
             let keys = newResults.map(\.0)
+            let batchID = "pulse.batch.\(nowMs)"
+            activeBatchIDs[batchID] = Set(keys)
             let banner = PendingBanner(
-                id: "pulse.batch.\(nowMs)",
+                id: batchID,
                 kind: .resultBatch(count: newResults.count, keys: keys),
-                sessionKey: keys.first,
-                isTimeSensitive: false
+                sessionKey: nil,
+                isTimeSensitive: newResults.contains { $0.2.failed }
             )
             if quiet {
                 if let firstKey = keys.first { queuedDuringQuiet[firstKey] = banner }
@@ -1175,7 +1311,7 @@ package struct NotificationPlanner: Sendable {
                 id: Self.resultBannerID(key: key, tsMs: outcome.endedAtMs),
                 kind: .result(key, item.record.agent, item.record.displayTitle, outcome.failed, outcome.summary),
                 sessionKey: key,
-                isTimeSensitive: false
+                isTimeSensitive: outcome.failed
             )
             if quiet {
                 queuedDuringQuiet[key] = banner

@@ -14,7 +14,7 @@ package enum PulseBarMain {
         if args.contains("--selftest") {
             Darwin.exit(PulseSelfTest.run() ? 0 : 1)
         }
-        if args.contains("--status") {
+        if args.contains("--status") || args.contains("status") || args.contains("doctor") || args.contains("--doctor") || args.contains("diff") || args.contains("--diff") {
             let output = StatusCLI.render(arguments: args)
             if !output.isEmpty {
                 try? FileHandle.standardOutput.write(contentsOf: Data((output + "\n").utf8))
@@ -46,6 +46,7 @@ package enum PulseBarMain {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = AppStore()
     private var panelController: InboxPanelController?
+    private var workbenchController: WorkbenchWindowController?
     private var statusController: StatusItemController?
     private var reopenObserver: NSObjectProtocol?
     private var activationObserver: NSObjectProtocol?
@@ -56,18 +57,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installMainMenu()
 
         let panel = InboxPanelController(store: store)
-        let status = StatusItemController(store: store, panelController: panel)
+        let workbench = WorkbenchWindowController(store: store)
+        let status = StatusItemController(store: store, panelController: panel, workbenchController: workbench)
         self.panelController = panel
+        self.workbenchController = workbench
         self.statusController = status
 
         store.onTogglePanel = { [weak status] in
             status?.togglePanel()
         }
-        store.onOpenPanel = { [weak status] key, expand in
-            status?.openPanel(selectKey: key, expand: expand)
+        store.onOpenPanel = { [weak status] key in
+            status?.openPanel(selectKey: key)
         }
         store.onClosePanel = { [weak status] in
             status?.closePanel()
+        }
+        store.onOpenWorkbench = { [weak workbench] key, tab in
+            workbench?.open(selectKey: key, tab: tab)
+        }
+        store.onCloseWorkbench = { [weak workbench] in
+            workbench?.close()
         }
         store.onOpenSettings = { [weak self] tab in
             guard let self else { return }
@@ -80,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.statusController?.openPanel(selectKey: nil, expand: nil)
+                self?.statusController?.openPanel(selectKey: nil)
             }
         }
 
@@ -102,11 +111,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        statusController?.stop()
         store.stop()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        statusController?.openPanel(selectKey: nil, expand: nil)
+        statusController?.openPanel(selectKey: nil)
         return false
     }
 
@@ -127,21 +137,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
-        // Standard Edit menu so ⌘C / ⌘A / ⌘V work in NSTextView & Settings.
+        // Complete standard Edit menu so Undo/Redo/Cut/Copy/Paste/Select All work natively in every text field & viewer.
         let editMenuItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        let redo = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redo)
+        editMenu.addItem(.separator())
+        editMenu.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
         editMenu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        editMenu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
         editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
         let windowMenuItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
+        let wbItem = NSMenuItem(title: store.l10n.openWorkbench, action: #selector(openWorkbenchWindow), keyEquivalent: "1")
+        wbItem.target = self
+        windowMenu.addItem(wbItem)
+        windowMenu.addItem(.separator())
         windowMenu.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 
         NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func openWorkbenchWindow() {
+        workbenchController?.open(selectKey: store.selectedKey, tab: nil)
     }
 
     @objc private func openSettings() {

@@ -63,10 +63,10 @@ package enum ContentSanitizer {
 // MARK: - Turn Text (Never Cut From Tail)
 
 package enum TurnText {
-    package static let maxStoredBytes = 4096
+    package static let maxStoredBytes = 12 * 1024
 
     /// Preserves both the beginning (what was done) and the end (remaining work / questions),
-    /// trimming only the middle when a response exceeds `maxBytes`.
+    /// trimming only the middle when a response exceeds `maxBytes`, and repairing split code fences.
     package static func preserveHeadAndTail(_ raw: String, maxBytes: Int = maxStoredBytes) -> String {
         let normalized = raw
             .replacingOccurrences(of: "\r\n", with: "\n")
@@ -78,11 +78,25 @@ package enum TurnText {
         let headBudget = Int(Double(budget) * 0.58)
         let tailBudget = budget - headBudget
 
-        let head = prefixUTF8(normalized, maxBytes: headBudget)
+        var head = prefixUTF8(normalized, maxBytes: headBudget)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let tail = suffixUTF8(normalized, maxBytes: tailBudget)
+        var tail = suffixUTF8(normalized, maxBytes: tailBudget)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Close an unclosed fenced code block in head/tail so Markdown never swallows the remainder.
+        if countCodeFences(in: head) % 2 != 0 {
+            head += "\n```"
+        }
+        if countCodeFences(in: tail) % 2 != 0 {
+            tail = "```\n" + tail
+        }
         return head + separator + tail
+    }
+
+    private static func countCodeFences(in text: String) -> Int {
+        text.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { acc, line in
+            line.trimmingCharacters(in: .whitespaces).hasPrefix("```") ? acc + 1 : acc
+        }
     }
 
     /// Extract a clean one-line summary (first meaningful line, skipping markdown headings/fences).
@@ -201,25 +215,27 @@ package enum TitleHeuristics {
     }
 }
 
-// MARK: - Verification Signal Detector
+// MARK: - Verification Signal Detector (Command-Position Strict + Tri-State)
 
 package enum VerificationDetector {
+    private static let cmdPrefix = #"(?:^|(?:&&|\|\||[;|\n])\s*)(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+|env|npx|uv\s+run|poetry\s+run|bundle\s+exec|bash|sh)\s+)*"#
+
     private static let testPatterns: [(label: String, pattern: String)] = [
-        ("swift test", #"\bswift\s+test\b"#),
-        ("swift build", #"\bswift\s+build\b"#),
-        ("cargo test", #"\bcargo\s+test\b"#),
-        ("cargo check", #"\bcargo\s+(?:check|clippy)\b"#),
-        ("go test", #"\bgo\s+test\b"#),
-        ("pytest", #"\bpytest\b"#),
-        ("npm test", #"\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b"#),
-        ("vitest", #"\bvitest\b"#),
-        ("jest", #"\bjest\b"#),
-        ("xcodebuild test", #"\bxcodebuild\b.*\btest\b"#),
-        ("make test", #"\bmake\s+test\b"#),
-        ("tsc", #"\btsc\b"#),
-        ("eslint", #"\beslint\b"#),
-        ("ruff", #"\bruff\s+check\b"#),
-        ("gates", #"\bgates\.sh\b"#),
+        ("swift test", cmdPrefix + #"swift\s+test\b"#),
+        ("swift build", cmdPrefix + #"swift\s+build\b"#),
+        ("cargo test", cmdPrefix + #"cargo\s+test\b"#),
+        ("cargo check", cmdPrefix + #"cargo\s+(?:check|clippy)\b"#),
+        ("go test", cmdPrefix + #"go\s+test\b"#),
+        ("pytest", cmdPrefix + #"(?:python3?\s+-m\s+)?pytest\b"#),
+        ("npm test", cmdPrefix + #"(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b"#),
+        ("vitest", cmdPrefix + #"vitest\b"#),
+        ("jest", cmdPrefix + #"jest\b"#),
+        ("xcodebuild test", cmdPrefix + #"xcodebuild\b[^\n;&|]*\btest\b"#),
+        ("make test", cmdPrefix + #"make\s+test\b"#),
+        ("tsc", cmdPrefix + #"tsc\b"#),
+        ("eslint", cmdPrefix + #"eslint\b"#),
+        ("ruff", cmdPrefix + #"ruff\s+check\b"#),
+        ("gates", cmdPrefix + #"(?:\./|scripts/)?gates\.sh\b"#),
     ]
 
     private static let compiled: [(label: String, regex: NSRegularExpression)] = {
@@ -231,8 +247,16 @@ package enum VerificationDetector {
         }
     }()
 
-    /// Detects test / build / lint shell commands to surface a crisp verification pill on finished turns.
-    package static func detect(tool: String?, target: String, isError: Bool, nowMs: Int64) -> VerificationSignal? {
+    /// Detects test / build / lint shell commands at actual command positions.
+    /// Never fabricates `.passed` unless `exitCodeKnown == true` and `isError == false`.
+    package static func detect(
+        tool: String?,
+        target: String,
+        isError: Bool,
+        exitCodeKnown: Bool = true,
+        errorExcerpt: String? = nil,
+        nowMs: Int64
+    ) -> VerificationSignal? {
         let lowerTool = (tool ?? "").lowercased()
         let shellTools: Set<String> = [
             "bash", "shell", "sh", "exec_command", "run_command", "terminal", "execute", "powershell",
@@ -240,15 +264,24 @@ package enum VerificationDetector {
         guard shellTools.contains(lowerTool) || lowerTool.contains("bash") || lowerTool.contains("shell") else {
             return nil
         }
-        let cleanTarget = ContentSanitizer.flatten(target, maxChars: 160)
+        let cleanTarget = ContentSanitizer.flatten(target, maxChars: 180)
         guard !cleanTarget.isEmpty else { return nil }
         let range = NSRange(cleanTarget.startIndex..<cleanTarget.endIndex, in: cleanTarget)
         for item in compiled {
             if item.regex.firstMatch(in: cleanTarget, range: range) != nil {
+                let status: VerificationStatus
+                if isError {
+                    status = .failed
+                } else if exitCodeKnown {
+                    status = .passed
+                } else {
+                    status = .ran
+                }
                 return VerificationSignal(
                     command: item.label,
-                    passed: !isError,
+                    status: status,
                     summary: cleanTarget,
+                    errorExcerpt: errorExcerpt,
                     recordedAtMs: nowMs
                 )
             }
