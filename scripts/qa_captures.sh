@@ -28,4 +28,4 @@ for language in zh-Hans en; do
   done
 done
 COUNT="$(find "$OUT" -name '*.png' | wc -l | tr -d ' ')"
-[[ "$COUNT" == 36 ]] || { echo "error: $COUNT of 36 pictures" >&2; exit 1; }
+[[ "$COUNT" == 64 ]] || { echo "error: $COUNT of 64 pictures" >&2; exit 1; }
