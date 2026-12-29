@@ -17,13 +17,14 @@ package struct WorkbenchView: View {
             WorkbenchSidebar(store: store)
                 .navigationSplitViewColumnWidth(min: 240, ideal: 290, max: 380)
         } detail: {
+            // The window decides the size, never the page: without the zeros, a page taller than the window at its
+            // narrowest is centered in it, and its title slides under the toolbar.
             detail
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
                 .background(Color(nsColor: .textBackgroundColor))
                 .overlay(alignment: .bottom) { toast }
         }
         .toolbar {
-            ToolbarSpacer(.flexible)
             ToolbarItemGroup {
                 if store.projection.readyCount > 1 {
                     Button(l.markAllSeen, systemImage: "checkmark.circle") { store.markAllSeen() }

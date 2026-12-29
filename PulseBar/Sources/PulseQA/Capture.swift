@@ -307,8 +307,13 @@ enum Capture {
             backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
-        window.titleVisibility = .hidden
-        (content as? NSHostingController<WorkbenchView>)?.sizingOptions = []
+        // As the app sets them up: only the review window shows its title.
+        if let review = content as? NSHostingController<WorkbenchView> {
+            review.sizingOptions = []
+            window.title = "Pulse"
+        } else {
+            window.titleVisibility = .hidden
+        }
         window.contentViewController = content
         window.setContentSize(size)
         window.makeKeyAndOrderFront(nil)
@@ -367,6 +372,10 @@ enum Capture {
         let area = scroll.convert(visible, to: root)
         guard area.maxX <= root.bounds.maxX + 1 else {
             throw Failed(description: "the page runs \(area.maxX - root.bounds.maxX) points past the window's edge in \(name)")
+        }
+        let below = root.isFlipped ? root.bounds.maxY - area.maxY : area.minY - root.bounds.minY
+        guard abs(below) <= 1 else {
+            throw Failed(description: "the page ends \(below) points from the window's bottom edge in \(name)")
         }
         let top = root.isFlipped ? area.minY : root.bounds.height - area.maxY
         var inked = 0

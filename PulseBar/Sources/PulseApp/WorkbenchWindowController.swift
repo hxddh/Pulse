@@ -62,7 +62,6 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
             defer: false
         )
         win.title = "Pulse"
-        win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.isMovableByWindowBackground = true
         win.contentViewController = hosting
