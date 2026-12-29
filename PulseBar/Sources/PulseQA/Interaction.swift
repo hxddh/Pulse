@@ -70,7 +70,7 @@ enum Interaction {
         try await Task.sleep(for: .milliseconds(500))
         try await press(126, arrow)
         try check(store.selectedKey == keys[0], "↑ in the review window")
-        guard let result = keys.first(where: { $0.sessionID == "result" }), let failed = keys.first(where: { $0.sessionID == "failed" })
+        guard let result = keys.first(where: { $0.identifier == "result" }), let failed = keys.first(where: { $0.identifier == "failed" })
         else { throw Failed(description: "no result to review") }
         store.select(failed)
         store.dismissOrMarkSeen(result)

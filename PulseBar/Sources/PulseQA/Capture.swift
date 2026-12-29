@@ -117,7 +117,7 @@ enum Capture {
         try await draw(NSHostingController(rootView: WorkbenchView(store: store)), NSSize(width: 880, height: 580),
                        to: directory, "hard-diff-\(suffix)")
         for (id, name) in [("ask", "waiting"), ("run", "working")] {
-            guard let item = store.projection.items.first(where: { $0.record.key.sessionID == id }) else {
+            guard let item = store.projection.items.first(where: { $0.record.key.identifier == id }) else {
                 throw Failed(description: "no session \(id)")
             }
             store.select(item.record.key, tab: .summary)
