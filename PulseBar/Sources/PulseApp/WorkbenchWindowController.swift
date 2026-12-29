@@ -65,8 +65,10 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.isMovableByWindowBackground = true
-        win.minSize = NSSize(width: 880, height: 580)
         win.contentViewController = hosting
+        // Taking in its content changes both.
+        win.setContentSize(NSSize(width: 1120, height: 720))
+        win.minSize = NSSize(width: 880, height: 580)
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.setFrameAutosaveName("PulseWorkbenchWindow")

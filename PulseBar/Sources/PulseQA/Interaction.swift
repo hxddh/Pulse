@@ -89,10 +89,11 @@ enum Interaction {
         try await check(store.filterText.isEmpty && review.isVisible, "Esc clears the search and leaves the window open")
 
         // At its smallest, the window keeps its size whatever page is in it.
-        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.minSize.width == 880 }) else {
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.title == "Pulse" && !($0 is NSPanel) }) else {
             throw Failed(description: "no review window")
         }
-        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: true)
+        try await check(window.minSize.width == 880, "the review window can be made as small as 880 points (\(window.minSize))")
+        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 880, height: 580)), display: true)
         if let ready = store.projection.items.first(where: \.record.status.isReady) { store.select(ready.record.key, tab: .diff) }
         try await Task.sleep(for: .milliseconds(700))
         try await check(window.frame.width == 880, "the review window stays as wide as it was made (\(window.frame.width))")
