@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -9,8 +10,9 @@ import Foundation
 /// by the repository's own config. An agent can write that config from inside its sandbox; Pulse is outside it.
 ///
 /// What belongs to a turn: the commits this folder's own HEAD log records since the turn began (a pull is not
-/// the agent's work), and uncommitted files whose file time is no older than the turn. A partial answer is no
-/// answer: whatever Git could not tell whole is nil.
+/// the agent's work), and uncommitted files that are not as they were when it began — told by what they held then,
+/// or, when nobody looked, by their file time. A partial answer is no answer: whatever Git could not tell whole is
+/// nil, and what it cannot tell at all (`DiffSummary.incomplete`) is said.
 package enum GitDiffEngine {
     package static let timeout: TimeInterval = 5
     package static let outputLimit = 4 * 1024 * 1024
@@ -95,6 +97,28 @@ package enum GitDiffEngine {
         return nil
     }
 
+    /// What is already changed in the folder of `cwd` now; ask as a turn begins. Nil in no repository, when
+    /// Git did not answer, or when it is too much to keep.
+    package static func dirtyState(cwd: String) async -> DirtyState? {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: executable().flatMap { dirtyState(cwd: cwd, git: $0) })
+            }
+        }
+    }
+
+    static func dirtyState(cwd: String, git: String) -> DirtyState? {
+        guard let root = root(cwd: cwd), let runner = Runner(git: git, root: root),
+              let status = runner.run(Self.status)
+        else { return nil }
+        let paths = Set(entries(status).map(\.path))
+        guard paths.count <= DirtyState.maxFiles else { return nil }
+        return DirtyState(
+            takenAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+            files: Dictionary(uniqueKeysWithValues: paths.map { ($0, held(root + "/" + $0)) })
+        )
+    }
+
     // MARK: - One Turn
 
     /// What `turn` changed, who else worked in its folder meanwhile, and who changed the same files in another
@@ -110,7 +134,7 @@ package enum GitDiffEngine {
     /// On the queue. The changes are read now: call as the turn ends.
     static func measure(_ turn: WorkStretch, others: [WorkStretch] = [], git: String) -> TurnDiff? {
         guard let root = root(cwd: turn.cwd), let runner = Runner(git: git, root: root),
-              let changes = changes(runner, sinceMs: turn.startMs)
+              let changes = changes(runner, turn, apart: Set(others.filter { $0.key != turn.key }.compactMap { Self.root(cwd: $0.cwd) }))
         else { return nil }
         let placed = others.compactMap { other in Self.root(cwd: other.cwd).map { (work: other, root: $0) } }
             .filter { $0.work.key != turn.key }
@@ -128,12 +152,14 @@ package enum GitDiffEngine {
                 deletions: changes.files.reduce(0) { $0 + ($1.removed ?? 0) },
                 commitState: open ? (kept ? .mixed : .uncommitted) : (kept || !changes.commits.isEmpty ? .committed : .none),
                 commitCount: changes.commits.count,
-                sharedWith: shared.sorted().map(\.shortName)
+                sharedWith: shared.sorted().map(\.shortName),
+                incomplete: changes.incomplete
             ),
             files: changes.files.map {
                 DiffFile(
                     path: $0.path, additions: $0.added ?? 0, deletions: $0.removed ?? 0,
-                    isBinary: $0.added == nil, isUntracked: $0.untracked, isDeleted: $0.deleted
+                    isBinary: $0.added == nil, isUntracked: $0.untracked, isDeleted: $0.deleted,
+                    hadEarlierEdits: $0.earlier
                 )
             },
             unifiedPatch: patch.chunks.joined(),
@@ -155,7 +181,7 @@ package enum GitDiffEngine {
         let paths = Set(mine.files.map(\.path))
         return others.prefix(maxOthers).compactMap { other in
             guard let theirs = Runner(git: runner.git, root: other.root), commonFolder(theirs) == common,
-                  let changes = changes(theirs, sinceMs: other.work.startMs)
+                  let changes = changes(theirs, other.work)
             else { return nil }
             let both = changes.files.map(\.path).filter(paths.contains)
             guard !both.isEmpty else { return nil }
@@ -192,6 +218,8 @@ package enum GitDiffEngine {
             var uncommitted = false
             var untracked = false
             var deleted = false
+            /// Already changed as the turn began, and changed since.
+            var earlier = false
         }
 
         var files: [File] = []
@@ -199,19 +227,40 @@ package enum GitDiffEngine {
         var ranges: [(range: Range, paths: [String])] = []
         /// Newest first.
         var commits: [TurnCommit] = []
+        var incomplete = false
     }
 
-    private static func changes(_ runner: Runner, sinceMs: Int64) -> Changes? {
+    private static let status = [
+        "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty",
+    ]
+
+    /// `apart`: folders whose work is another agent's, known by itself.
+    private static func changes(_ runner: Runner, _ turn: WorkStretch, apart: Set<String> = []) -> Changes? {
+        let sinceMs = turn.startMs
         guard sinceMs > 0 else { return nil }
         let root = runner.root
-        guard let status = runner.run([
-            "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty",
-        ]) else { return nil }
+        guard let status = runner.run(Self.status) else { return nil }
         // No commit yet: every file is compared with an empty folder.
         let head = runner.run(["rev-parse", "--verify", "--quiet", "HEAD"]).map(text)?.trimmingCharacters(in: .newlines) ?? ""
         let dirty = entries(status)
-        let recent = dirty.filter { changedSince(sinceMs, path: root + "/" + $0.path) }
-        let loose = Set(recent.filter { !$0.untracked }.map(\.path))
+        // Files changed before the turn that still are as they were then: not its work.
+        let before = turn.start?.files ?? [:]
+        let untouched = Set(before.filter { path, then in
+            guard held(root + "/" + path) == then else { return false }
+            // Written after the turn began, but before anyone looked.
+            return !(fileTime(root + "/" + path).map { $0 >= sinceMs && $0 <= turn.start?.takenAtMs ?? 0 } ?? false)
+        }.keys)
+        let recent = dirty.filter {
+            turn.start == nil ? changedSince(sinceMs, path: root + "/" + $0.path) : !untouched.contains($0.path)
+        }
+        var loose = Set(recent.filter { !$0.untracked }.map(\.path))
+        var incomplete = false
+        // A merge still open: what is as the other branch has it is the other branch's.
+        if !loose.isEmpty, let theirs = runner.run(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]) {
+            guard let apart = runner.run(diff + ["--name-only", "-z", text(theirs).trimmingCharacters(in: .newlines)]) else { return nil }
+            loose.formIntersection(fields(apart))
+            incomplete = true
+        }
         let open = Set(dirty.map(\.path))
 
         var made = Made()
@@ -220,15 +269,20 @@ package enum GitDiffEngine {
                 "log", "-g", "--no-show-signature", "-n", "\(maxLog)", "--date=unix", "--format=%H%x00%P%x00%at%x00%gd%x00%gs", "HEAD",
             ]), let read = turnCommits(text(log), sinceMs: sinceMs) else { return nil }
             made = read
+            // Nothing in the log leads here: it is turned off, and commits went by unseen.
+            if made.last != head {
+                guard let date = runner.run(["log", "-1", "--no-show-signature", "--format=%ct", head]) else { return nil }
+                incomplete = incomplete || (Int64(text(date).trimmingCharacters(in: .newlines)) ?? 0) + 1 > sinceMs / 1000
+            }
         }
 
         // A commit no branch holds any more was taken back, or rewritten into another.
         var live: [Commit] = []
         if !made.commits.isEmpty {
-            guard let held = runner.run(
+            guard let reached = runner.run(
                 ["rev-list", "--max-age=\(sinceMs / 1000 - 1)", "HEAD", "--branches"] + (made.rebased ? [] : ["--remotes"])
             ) else { return nil }
-            let kept = Set(text(held).split(separator: "\n").map(String.init))
+            let kept = Set(text(reached).split(separator: "\n").map(String.init))
             live = made.commits.filter { kept.contains($0.new) }
             guard live.count <= maxCommits else { return nil }
         }
@@ -239,7 +293,7 @@ package enum GitDiffEngine {
         /// the files asked for.
         func count(_ range: Range, only paths: Set<String>?) -> Bool {
             guard let stat = runner.run(diff + ["--numstat", "-z", range.from] + (range.to.map { [$0] } ?? [])) else { return false }
-            let lines = numstat(stat).filter { paths?.contains($0.path) ?? true }
+            let lines = numstat(stat).filter { paths?.contains($0.path) ?? true && !untouched.contains($0.path) }
             if !lines.isEmpty { ranges.append((range, lines.map(\.path))) }
             for line in lines {
                 let before = counts[line.path] ?? (0, 0)
@@ -285,11 +339,16 @@ package enum GitDiffEngine {
         }
         var changes = Changes()
         changes.ranges = ranges
+        changes.incomplete = incomplete || made.resolved
+            // Changed before the turn, and gone from view since: thrown away, or put aside.
+            || before.keys.contains { !untouched.contains($0) && counts[$0] == nil }
+            || movedElsewhere(runner, sinceMs: sinceMs, nested: nested(status), apart: apart)
         changes.files = counts.map { path, lines in
             Changes.File(
                 path: path, added: lines.added, removed: lines.removed, committed: committed.contains(path),
                 uncommitted: made.linear || made.commits.isEmpty ? open.contains(path) : loose.contains(path) || untracked.contains(path),
-                untracked: untracked.contains(path), deleted: fileTime(root + "/" + path) == nil
+                untracked: untracked.contains(path), deleted: fileTime(root + "/" + path) == nil,
+                earlier: before[path] != nil
             )
         }.sorted { $0.path < $1.path }
         if !live.isEmpty {
@@ -304,6 +363,45 @@ package enum GitDiffEngine {
     }
 
     private static let diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty"]
+
+    // MARK: - What Lies Outside
+
+    /// Repositories looked into, at most.
+    private static let maxNested = 40
+
+    /// Whether work was done in a submodule, a repository inside this one, or another worktree: none of it is in
+    /// this folder's own answer.
+    private static func movedElsewhere(_ runner: Runner, sinceMs: Int64, nested: [String], apart: Set<String>) -> Bool {
+        let root = runner.root
+        func moved(_ log: String) -> Bool { (fileTime(log) ?? 0) >= sinceMs }
+        var inside = nested
+        if fileTime(root + "/.gitmodules") != nil {
+            // No match is a failure to Git: then there is no submodule.
+            let listed = runner.run(["config", "--file", ".gitmodules", "--null", "--get-regexp", #"^submodule\..*\.path$"#])
+            inside += listed.map { fields($0).compactMap { $0.split(separator: "\n", maxSplits: 1).last.map(String.init) } } ?? []
+        }
+        inside = inside.map { root + "/" + $0 }.filter { fileTime($0 + "/.git") != nil && !apart.contains($0) }
+        guard inside.count <= maxNested else { return true }
+        for folder in inside {
+            guard let own = Runner(git: runner.git, root: folder), let place = own.run(["rev-parse", "--absolute-git-dir"]),
+                  let status = own.run(Self.status)
+            else { return true }
+            if moved(text(place).trimmingCharacters(in: .newlines) + "/logs/HEAD")
+                || entries(status).contains(where: { changedSince(sinceMs, path: folder + "/" + $0.path) }) { return true }
+        }
+
+        guard let common = commonFolder(runner),
+              let linked = try? FileManager.default.contentsOfDirectory(atPath: common + "/worktrees")
+        else { return false }
+        let skip = apart.union([root])
+        if !skip.contains((common as NSString).deletingLastPathComponent), moved(common + "/logs/HEAD") { return true }
+        return linked.contains { name in
+            let place = common + "/worktrees/" + name
+            let folder = (try? String(contentsOfFile: place + "/gitdir", encoding: .utf8))
+                .map { ($0.trimmingCharacters(in: .newlines) as NSString).deletingLastPathComponent } ?? ""
+            return !skip.contains(URL(fileURLWithPath: folder).resolvingSymlinksInPath().path) && moved(place + "/logs/HEAD")
+        }
+    }
 
     // MARK: - The Patch, As Text
 
@@ -328,12 +426,12 @@ package enum GitDiffEngine {
                 }
             }
             for file in changes.files where file.untracked && !truncated {
-                let header = "diff --git a/\(file.path) b/\(file.path)\nnew file\n"
+                let header = TurnDiff.header(file.path) + "\nnew file\n"
                 guard let lines = textLines(runner.root + "/" + file.path) else {
                     append(header + "Binary or large file: not shown\n")
                     continue
                 }
-                append(header + "--- /dev/null\n+++ b/\(file.path)\n@@ -0,0 +1,\(lines.count) @@\n" + lines.map { "+\($0)\n" }.joined())
+                append(header + "--- /dev/null\n+++ \(TurnDiff.quoted("b/" + file.path))\n@@ -0,0 +1,\(lines.count) @@\n" + lines.map { "+\($0)\n" }.joined())
             }
         }
 
@@ -367,6 +465,10 @@ package enum GitDiffEngine {
         /// Nothing but these commits moved the folder since the first.
         var linear = true
         var rebased = false
+        /// A merge was finished by hand: what was decided in it is in no answer.
+        var resolved = false
+        /// Where the log says the folder is.
+        var last = ""
     }
 
     /// The commits made in this folder since `sinceMs`, out of its HEAD log
@@ -383,7 +485,7 @@ package enum GitDiffEngine {
         guard rows.allSatisfy({ $0.count == 5 && seconds($0) != nil }) else { return nil }
         let end = rows.firstIndex { ((seconds($0) ?? 0) + 1) * 1000 <= sinceMs } ?? rows.count
         if end == rows.count, rows.count >= limit { return nil }
-        var made = Made()
+        var made = Made(last: rows.first?[0] ?? "")
         var origin: [String: String] = [:]
         for index in stride(from: end - 1, through: 0, by: -1) {
             let (new, parents, written, action) = (rows[index][0], rows[index][1], Int64(rows[index][2]) ?? 0, rows[index][4])
@@ -392,6 +494,7 @@ package enum GitDiffEngine {
             let picked = rebase && ["pick", "reword", "edit", "continue", "squash", "fixup"].contains { action.contains("(\($0)):") }
             if !own, !made.commits.isEmpty { made.linear = false }
             if rebase { made.rebased = true }
+            if action.hasPrefix("commit (merge)") { made.resolved = true }
             // A rebase replays older commits as well: those kept their date.
             guard own || (picked && (written + 1) * 1000 > sinceMs) else { continue }
             let from: String
@@ -422,6 +525,11 @@ package enum GitDiffEngine {
         }
         // A nested repository is listed as its folder: not a file.
         .filter { !$0.path.hasSuffix("/") }
+    }
+
+    /// Repositories inside this one, which Git lists as a folder.
+    private static func nested(_ status: Data) -> [String] {
+        fields(status).filter { $0.hasPrefix("?? ") && $0.hasSuffix("/") }.map { String($0.dropFirst(3).dropLast()) }
     }
 
     /// `git diff --numstat -z --no-renames`; "-" counts are a binary file.
@@ -458,6 +566,17 @@ package enum GitDiffEngine {
         guard lstat(path, &info) == 0 else { return nil }
         func ms(_ time: timespec) -> Int64 { Int64(time.tv_sec) * 1000 + Int64(time.tv_nsec) / 1_000_000 }
         return max(ms(info.st_mtimespec), ms(info.st_ctimespec))
+    }
+
+    /// What a file holds, short enough to keep: "" when it is gone. A large one is told by its size and time.
+    private static func held(_ path: String) -> String {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return "" }
+        let kind = String(info.st_mode, radix: 8)
+        let data = (info.st_mode & S_IFMT) == S_IFLNK
+            ? (try? FileManager.default.destinationOfSymbolicLink(atPath: path)).map { Data($0.utf8) } : contents(path)
+        guard let data else { return "\(kind) \(info.st_size) \(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)" }
+        return kind + " " + SHA256.hash(data: data).prefix(12).map { String($0, radix: 16) }.joined(separator: ".")
     }
 
     /// A regular file's bytes; nil when it is something else, larger than `fileLimit`, or unreadable.
@@ -558,11 +677,38 @@ extension TurnDiff {
     package static func section(of patch: String, path: String) -> String {
         var kept: [Substring] = []
         var inside = false
-        for line in patch.split(separator: "\n", omittingEmptySubsequences: false) {
+        let header = header(path)
+        for line in lines(of: patch) {
             // A line of a file's own text always starts with a mark, never with "diff".
-            if line.hasPrefix("diff --git ") { inside = line == "diff --git a/\(path) b/\(path)" }
+            if line.hasPrefix("diff --git ") { inside = line == header }
             if inside { kept.append(line) }
         }
         return kept.joined(separator: "\n")
+    }
+
+    /// The lines of a patch. By scalar: "\r\n" is one Character, so splitting by "\n" runs a Windows file's lines together.
+    package static func lines(of patch: String) -> [Substring] {
+        patch.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map(Substring.init)
+    }
+
+    static func header(_ path: String) -> String { "diff --git \(quoted("a/" + path)) \(quoted("b/" + path))" }
+
+    /// A name as Git writes it in a patch: quoted when it holds a quote, a backslash or a control character.
+    static func quoted(_ name: String) -> String {
+        let named: [UInt32: String] = [7: "a", 8: "b", 9: "t", 10: "n", 11: "v", 12: "f", 13: "r", 34: "\"", 92: "\\"]
+        var out = "", plain = true
+        for scalar in name.unicodeScalars {
+            if let letter = named[scalar.value] {
+                out += "\\" + letter
+            } else if scalar.value < 32 || scalar.value == 127 {
+                let octal = String(scalar.value, radix: 8)
+                out += "\\" + String(repeating: "0", count: 3 - octal.count) + octal
+            } else {
+                out.unicodeScalars.append(scalar)
+                continue
+            }
+            plain = false
+        }
+        return plain ? name : "\"\(out)\""
     }
 }

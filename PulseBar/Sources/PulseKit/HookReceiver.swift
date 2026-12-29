@@ -136,6 +136,10 @@ package enum HookReceiver {
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             {
                 payload = obj
+            } else if let whole = replacingCutEmoji(trimmed),
+                      let obj = try? JSONSerialization.jsonObject(with: Data(whole.utf8)) as? [String: Any]
+            {
+                payload = obj
             } else if let salvaged = salvageLargePostToolPayload(eventName: eventName, raw: trimmed) {
                 payload = salvaged
             } else {
@@ -212,6 +216,11 @@ package enum HookReceiver {
             if let err = cleanMeta.errorDetail {
                 cleanMeta.errorDetail = ContentSanitizer.flatten(ContentSanitizer.redact(err), maxChars: 600)
             }
+            cleanMeta.sessionName = cleanMeta.sessionName.map(ContentSanitizer.redact)
+            cleanMeta.taskID = cleanMeta.taskID.map(ContentSanitizer.redact)
+            if let step = cleanMeta.plan?.activeStep {
+                cleanMeta.plan?.activeStep = ContentSanitizer.redact(step)
+            }
             let redacted = ContentSanitizer.redact(rawMessage)
             let formattedMessage: String
             if kind == .turn || kind == .failed || (kind == .tool && tool == nil) {
@@ -235,6 +244,18 @@ package enum HookReceiver {
                 message: formattedMessage
             )
         }
+    }
+
+    /// JavaScript cuts text between the halves of an emoji and writes the half left over as "\ud83d", which is no
+    /// character: the whole event would be refused. Nil when there is none.
+    private static func replacingCutEmoji(_ raw: String) -> String? {
+        let pattern = #"\\\\|\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}|(\\u[dD][89a-fA-F][0-9a-fA-F]{2})"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let text = NSMutableString(string: raw)
+        let halves = regex.matches(in: raw, range: NSRange(location: 0, length: text.length))
+            .map { $0.range(at: 1) }.filter { $0.location != NSNotFound }
+        for range in halves.reversed() { text.replaceCharacters(in: range, with: "\\ufffd") }
+        return halves.isEmpty ? nil : text as String
     }
 
     /// Safely salvages ONLY `PostToolUse` / `postToolUse` events whose giant `tool_response` exceeded `maxStdinBytes`.

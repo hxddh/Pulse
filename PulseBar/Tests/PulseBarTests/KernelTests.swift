@@ -173,15 +173,15 @@ struct KernelTests {
         var planner30 = NotificationPlanner()
         var settings30 = PulseSettings()
         settings30.longTurnThresholdSec = 30
-        _ = planner30.plan(projection: .empty, settings: settings30, frontmostSessionKey: nil, panelOpen: false, nowMs: t0)
-        let (banners30, _) = planner30.plan(projection: proj, settings: settings30, frontmostSessionKey: nil, panelOpen: false, nowMs: t0 + 36_000)
+        _ = planner30.plan(projection: .empty, settings: settings30, frontmostSessionKey: nil, resultsOnScreen: false, nowMs: t0)
+        let (banners30, _) = planner30.plan(projection: proj, settings: settings30, frontmostSessionKey: nil, resultsOnScreen: false, nowMs: t0 + 36_000)
         #expect(banners30.count == 1)
 
         var planner60 = NotificationPlanner()
         var settings60 = PulseSettings()
         settings60.longTurnThresholdSec = 60
-        _ = planner60.plan(projection: .empty, settings: settings60, frontmostSessionKey: nil, panelOpen: false, nowMs: t0)
-        let (banners60, _) = planner60.plan(projection: proj, settings: settings60, frontmostSessionKey: nil, panelOpen: false, nowMs: t0 + 36_000)
+        _ = planner60.plan(projection: .empty, settings: settings60, frontmostSessionKey: nil, resultsOnScreen: false, nowMs: t0)
+        let (banners60, _) = planner60.plan(projection: proj, settings: settings60, frontmostSessionKey: nil, resultsOnScreen: false, nowMs: t0 + 36_000)
         #expect(banners60.isEmpty)
 
         book.apply(PulseEvent(tsMs: t0 + 40_000, agent: .claude, kind: .archive, eventName: "pulse.archive", sessionID: "s1", cwd: "/tmp/p"))

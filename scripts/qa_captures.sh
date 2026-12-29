@@ -19,6 +19,10 @@ trap 'rm -rf "$HOME_DIR"' EXIT
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
+# Keys pressed in the real windows first: a picture cannot tell whether ↓ works.
+echo "--- keys ---"
+HOME="$HOME_DIR" CFFIXED_USER_HOME="$HOME_DIR" "$PULSE_QA" --interact
+
 for language in zh-Hans en; do
   for appearance in "" --dark; do
     echo "--- $language ${appearance:---light} ---"

@@ -39,9 +39,7 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
 
     package func open(anchoredTo button: NSStatusBarButton?, selectKey: SessionKey?) {
         anchorButton = button ?? anchorButton
-        if let selectKey {
-            store.select(selectKey)
-        }
+        store.popoverKey = selectKey
 
         let panel = ensurePanel()
         previousApp = NSWorkspace.shared.frontmostApplication
@@ -63,6 +61,7 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
         panel?.orderOut(nil)
         store.panelOpen = false
         if wasVisible {
+            store.clearFilter()
             lastClosedAt = Date()
         }
         if restorePreviousApp, let prev = previousApp, !prev.isTerminated {
@@ -148,7 +147,9 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
     private func observeSizeChanges() {
         withObservationTracking {
             _ = store.projection.items.count
-            _ = store.projection.reviewedHistory.count
+            _ = store.historyTurns.count
+            _ = store.toastMessage
+            _ = store.filterText
             _ = store.quietExpanded
             _ = store.reviewedExpanded
             _ = store.isFiltering

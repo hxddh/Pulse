@@ -75,20 +75,19 @@ package enum TranscriptEnricher {
             guard let matchURL = findRecentMatchingFile(under: sessionsRoot, containing: sessionID) else {
                 return nil
             }
-            let lines = readHeadAndTailJSONLines(at: matchURL)
-            guard !lines.isEmpty else {
-                return ActiveRunProbe(fileURL: matchURL)
-            }
+            let (head, tail) = readHeadAndTailJSONLines(at: matchURL)
             var firstPrompt: String?
             var terminalError: String?
             var terminalComplete: String?
 
-            for obj in lines {
+            for (index, obj) in (head + tail).enumerated() {
+                // How it stands is in the tail alone: what lies between it and the head was not read.
+                if index == head.count { (terminalError, terminalComplete) = (nil, nil) }
                 let type = (obj["type"] as? String) ?? ""
                 let payload = (obj["payload"] as? [String: Any]) ?? obj
                 let innerType = (payload["type"] as? String) ?? type
 
-                if innerType == "user_message" || (payload["role"] as? String) == "user" {
+                if innerType == "task_started" || innerType == "user_message" || (payload["role"] as? String) == "user" {
                     terminalError = nil
                     terminalComplete = nil
                     if firstPrompt == nil,
@@ -121,14 +120,12 @@ package enum TranscriptEnricher {
             guard let path = locateClaudeTranscript(sessionID: sessionID, cwd: cwd, home: homeDirectory) else {
                 return nil
             }
-            let lines = readHeadAndTailJSONLines(at: path)
-            guard !lines.isEmpty else {
-                return ActiveRunProbe(fileURL: path)
-            }
+            let (head, tail) = readHeadAndTailJSONLines(at: path)
             var firstPrompt: String?
             var terminalError: String?
 
-            for obj in lines {
+            for (index, obj) in (head + tail).enumerated() {
+                if index == head.count { terminalError = nil }
                 let type = obj["type"] as? String
                 if type == "user" {
                     terminalError = nil
@@ -166,20 +163,18 @@ package enum TranscriptEnricher {
         guard isSafeFilename(sessionID),
               let path = locateClaudeTranscript(sessionID: sessionID, cwd: cwd, home: home)
         else { return nil }
-        let lines = readHeadAndTailJSONLines(at: path)
-        guard !lines.isEmpty else { return nil }
+        let (head, tail) = readHeadAndTailJSONLines(at: path)
 
         var firstPrompt: String?
         var lastAssistant: String?
 
-        for obj in lines {
+        for (index, obj) in (head + tail).enumerated() {
+            // The last words are this turn's: after its prompt, and never from before the part not read.
+            if index == head.count { lastAssistant = nil }
             let type = obj["type"] as? String
-            if firstPrompt == nil && type == "user" {
-                if let text = extractClaudeMessageText(obj["message"]),
-                   let clean = TitleHeuristics.cleanPromptTitle(text)
-                {
-                    firstPrompt = ContentSanitizer.redact(clean)
-                }
+            if type == "user", let text = extractClaudeMessageText(obj["message"]) {
+                lastAssistant = nil
+                if firstPrompt == nil { firstPrompt = TitleHeuristics.cleanPromptTitle(text).map(ContentSanitizer.redact) }
             }
             if type == "assistant" {
                 if let text = extractClaudeMessageText(obj["message"]), !text.isEmpty {
@@ -203,23 +198,22 @@ package enum TranscriptEnricher {
         guard let matchURL = findRecentMatchingFile(under: sessionsRoot, containing: sessionID) else {
             return nil
         }
-        let lines = readHeadAndTailJSONLines(at: matchURL)
-        guard !lines.isEmpty else { return nil }
+        let (head, tail) = readHeadAndTailJSONLines(at: matchURL)
 
         var firstPrompt: String?
         var lastAssistant: String?
         var failedError: String?
 
-        for obj in lines {
+        for (index, obj) in (head + tail).enumerated() {
+            if index == head.count { (lastAssistant, failedError) = (nil, nil) }
             let type = (obj["type"] as? String) ?? ""
             let payload = (obj["payload"] as? [String: Any]) ?? obj
             let innerType = (payload["type"] as? String) ?? type
 
-            if firstPrompt == nil && (innerType == "user_message" || (payload["role"] as? String) == "user") {
-                if let msg = extractCodexMessageText(payload),
-                   let clean = TitleHeuristics.cleanPromptTitle(msg)
-                {
-                    firstPrompt = ContentSanitizer.redact(clean)
+            if innerType == "user_message" || (payload["role"] as? String) == "user" {
+                (lastAssistant, failedError) = (nil, nil)
+                if firstPrompt == nil {
+                    firstPrompt = extractCodexMessageText(payload).flatMap(TitleHeuristics.cleanPromptTitle).map(ContentSanitizer.redact)
                 }
             }
             if innerType == "agent_message" || innerType == "task_complete" || (payload["role"] as? String) == "assistant" {
@@ -366,32 +360,28 @@ package enum TranscriptEnricher {
         return nil
     }
 
-    private static func readHeadAndTailJSONLines(at url: URL) -> [[String: Any]] {
+    /// A file short enough to read whole is all tail.
+    private static func readHeadAndTailJSONLines(at url: URL) -> (head: [[String: Any]], tail: [[String: Any]]) {
         let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-        guard fd >= 0 else { return [] }
+        guard fd >= 0 else { return ([], []) }
         defer { Darwin.close(fd) }
 
         var st = stat()
-        guard Darwin.fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return [] }
+        guard Darwin.fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return ([], []) }
         let fileSize = Int(st.st_size)
-        guard fileSize > 0 else { return [] }
+        guard fileSize > 0 else { return ([], []) }
 
-        var parsed: [[String: Any]] = []
-
-        if fileSize <= maxHeadBytes + maxTailBytes {
-            if let chunk = readSlice(fd: fd, offset: 0, length: fileSize) {
-                parsed.append(contentsOf: parseJSONLines(chunk, dropFirstPartial: false, dropLastPartial: false))
-            }
-        } else {
-            if let head = readSlice(fd: fd, offset: 0, length: maxHeadBytes) {
-                parsed.append(contentsOf: parseJSONLines(head, dropFirstPartial: false, dropLastPartial: true))
-            }
-            let tailOffset = fileSize - maxTailBytes
-            if let tail = readSlice(fd: fd, offset: off_t(tailOffset), length: maxTailBytes) {
-                parsed.append(contentsOf: parseJSONLines(tail, dropFirstPartial: true, dropLastPartial: false))
-            }
+        func read(_ offset: Int, _ length: Int, dropFirst: Bool, dropLast: Bool) -> [[String: Any]] {
+            readSlice(fd: fd, offset: off_t(offset), length: length)
+                .map { parseJSONLines($0, dropFirstPartial: dropFirst, dropLastPartial: dropLast) } ?? []
         }
-        return parsed
+        if fileSize <= maxHeadBytes + maxTailBytes {
+            return ([], read(0, fileSize, dropFirst: false, dropLast: false))
+        }
+        return (
+            read(0, maxHeadBytes, dropFirst: false, dropLast: true),
+            read(fileSize - maxTailBytes, maxTailBytes, dropFirst: true, dropLast: false)
+        )
     }
 
     private static func readSlice(fd: Int32, offset: off_t, length: Int) -> String? {

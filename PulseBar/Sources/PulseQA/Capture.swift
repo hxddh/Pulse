@@ -29,13 +29,17 @@ enum Capture {
         Darwin.exit(1)
     }
 
-    private static func run(to directory: URL, suffix: String) async throws {
-        // Starting the store refreshes hooks in the home folder: never the person's own.
+    /// Starting the store refreshes hooks in the home folder: never the person's own.
+    static func throwawayHome() throws -> URL {
         guard let home = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"], !home.isEmpty else {
             throw Failed(description: "set CFFIXED_USER_HOME to a throwaway folder (use scripts/qa_captures.sh)")
         }
+        return URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent("capture-\(UUID().uuidString)")
+    }
+
+    private static func run(to directory: URL, suffix: String) async throws {
+        let work = try throwawayHome()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let work = URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent("capture-\(UUID().uuidString)")
         let data = work.appendingPathComponent("pulse"), repo = work.appendingPathComponent("shop")
         try seed(data: data, repo: repo)
 
@@ -56,7 +60,7 @@ enum Capture {
                            to: directory, "review-\(tab.rawValue)-\(suffix)")
         }
         try await draw(NSHostingController(rootView: WorkbenchSidebar(store: store)), NSSize(width: 295, height: 720),
-                       to: directory, "sidebar-live-\(suffix)")
+                       to: directory, "sidebar-\(suffix)")
         store.markSeen(result)
         try await wait("the reviewed turn in history") { store.historyTurns.first?.outcome.diffSummary?.fileCount == 2 }
         store.selectReviewed(store.historyTurns[0])
@@ -216,7 +220,7 @@ enum Capture {
 
     // MARK: - The Work Shown
 
-    private static func seed(data: URL, repo: URL) throws {
+    static func seed(data: URL, repo: URL) throws {
         let sources = repo.appendingPathComponent("Sources")
         try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
         let cart = "struct Cart {\n    var items: [Item] = []\n\n    func total() -> Int {\n        items.reduce(0) { $0 + $1.price }\n    }\n}\n"
@@ -289,7 +293,7 @@ enum Capture {
 
     // MARK: - Pictures
 
-    private static func wait(_ what: String, until done: () -> Bool) async throws {
+    static func wait(_ what: String, until done: () -> Bool) async throws {
         for _ in 0..<150 {
             if done() { return }
             try await Task.sleep(for: .milliseconds(100))

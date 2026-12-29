@@ -137,7 +137,7 @@ struct SessionReducerTests {
         // Launch baseline: existing wait does NOT post a banner.
         book.apply(PulseEvent(tsMs: t0, agent: .claude, kind: .permission, eventName: "PermissionRequest", sessionID: "s0", cwd: "/tmp/p", message: "Bash: old"))
         let baseProj = book.project(nowMs: t0 + 100)
-        let basePlan = planner.plan(projection: baseProj, settings: PulseSettings(), frontmostSessionKey: nil, panelOpen: false, nowMs: t0 + 100)
+        let basePlan = planner.plan(projection: baseProj, settings: PulseSettings(), frontmostSessionKey: nil, resultsOnScreen: false, nowMs: t0 + 100)
         #expect(basePlan.post.isEmpty)
 
         // Dismiss s0 -> echo within 20s is ignored.
@@ -148,10 +148,10 @@ struct SessionReducerTests {
         // New wait during quiet mode is held, then delivered when quiet ends!
         let quietSettings = PulseSettings(quietUntilMs: t0 + 60_000)
         book.apply(PulseEvent(tsMs: t0 + 10_000, agent: .claude, kind: .permission, eventName: "PermissionRequest", sessionID: "s1", cwd: "/tmp/p", message: "Bash: deploy"))
-        let duringQuiet = planner.plan(projection: book.project(nowMs: t0 + 11_000), settings: quietSettings, frontmostSessionKey: nil, panelOpen: false, nowMs: t0 + 11_000)
+        let duringQuiet = planner.plan(projection: book.project(nowMs: t0 + 11_000), settings: quietSettings, frontmostSessionKey: nil, resultsOnScreen: false, nowMs: t0 + 11_000)
         #expect(duringQuiet.post.isEmpty)
 
-        let afterQuiet = planner.plan(projection: book.project(nowMs: t0 + 65_000), settings: quietSettings, frontmostSessionKey: nil, panelOpen: false, nowMs: t0 + 65_000)
+        let afterQuiet = planner.plan(projection: book.project(nowMs: t0 + 65_000), settings: quietSettings, frontmostSessionKey: nil, resultsOnScreen: false, nowMs: t0 + 65_000)
         #expect(afterQuiet.post.count == 1)
     }
 
@@ -344,5 +344,159 @@ struct SessionReducerTests {
         }
         #expect(outcome.steps.map(\.tool) == ["Edit", "Bash"])
         #expect(outcome.startedAtMs == t0)
+    }
+
+    private func outcome(_ book: SessionBook, _ session: String = "a") -> TurnOutcome? {
+        guard case .ready(let outcome)? = book.sessions[SessionKey(agent: .claude, sessionID: session, cwd: "/tmp/p")]?.status
+        else { return nil }
+        return outcome
+    }
+
+    @Test("A turn that ends without words does not repeat the last turn's")
+    func wordsAreOfTheirOwnTurn() {
+        var book = SessionBook()
+        book.apply(event(.working, "a", at: 0, "One"))
+        book.apply(event(.turn, "a", at: 5_000, "One done"))
+        book.apply(event(.working, "a", at: 9_000, "Two"))
+        book.apply(event(.turn, "a", at: 20_000))
+        #expect(outcome(book)?.summary == "")
+    }
+
+    @Test("A result behind a wait is kept when the session ends, exits or is stopped", arguments: ["end", "exit", "stop"], [true, false])
+    func aResultBehindAWaitIsKept(_ how: String, _ waitFirst: Bool) {
+        var book = SessionBook()
+        book.apply(event(.working, "a", at: 0, pid: 7, "Go"))
+        let wait = event(.permission, "a", at: waitFirst ? 9_000 : 30_000, pid: 7, tool: "Bash", "Bash: ls")
+        if waitFirst { book.apply(wait) }
+        book.apply(event(.turn, "a", at: 10_000, pid: 7, "Done"))
+        if !waitFirst { book.apply(wait) }
+        switch how {
+        case "end": book.apply(event(.end, "a", at: 31_000, pid: 7))
+        case "exit": book.markProcessExited(pid: 7)
+        default: book.apply(event(.stopped, "a", at: 31_000, pid: 7))
+        }
+        #expect(outcome(book)?.summary == "Done")
+    }
+
+    @Test("A step written just after its turn ended does not set it to work again", arguments: [EventKind.tool, .status])
+    func aLateStepStartsNothing(_ kind: EventKind) {
+        var book = SessionBook()
+        book.apply(event(.working, "a", at: 0, "Go"))
+        book.apply(event(.turn, "a", at: 5_000, "Done"))
+        book.apply(event(kind, "a", at: 5_010, tool: "Bash", "ls"))
+        #expect(outcome(book)?.summary == "Done")
+        book.apply(event(.seen, "a", at: 5_100))
+        book.apply(event(kind, "a", at: 5_200, tool: "Bash", "ls"))
+        #expect(book.project(nowMs: t0 + 6_000).workingCount == 0)
+        book.apply(event(.working, "a", at: 5_300, "At once"))
+        book.apply(event(kind, "a", at: 5_400, tool: "Bash", "ls"))
+        #expect(book.project(nowMs: t0 + 6_000).workingCount == 1)
+    }
+
+    @Test("Of two commands that wait at once, running one answers only that one")
+    func oneOfTwoWaitsIsAnswered() {
+        var book = SessionBook()
+        book.apply(event(.working, "a", at: 0, "Go"))
+        book.apply(event(.permission, "a", at: 1_000, tool: "Bash", "Bash: rm x"))
+        book.apply(event(.permission, "a", at: 1_100, tool: "Bash", "Bash: rm y"))
+        book.apply(event(.tool, "a", at: 2_000, tool: "Bash", "ls"))
+        #expect(book.project(nowMs: t0 + 3_000).waitingCount == 1)
+        book.apply(event(.tool, "a", at: 3_000, tool: "Bash", "rm x"))
+        #expect(book.project(nowMs: t0 + 4_000).waitingCount == 1)
+        book.apply(event(.tool, "a", at: 4_000, tool: "Bash", "rm y"))
+        #expect(book.project(nowMs: t0 + 5_000).waitingCount == 0)
+    }
+
+    @Test("A turn first seen at a finished step has no known start")
+    func aStartNobodySawIsUnknown() {
+        var book = SessionBook()
+        book.apply(event(.tool, "a", at: 0, tool: "Edit", "a.swift"))
+        book.apply(event(.turn, "a", at: 5_000, "Done"))
+        #expect(outcome(book)?.summary == "Done")
+        #expect(outcome(book)?.startedAtMs == nil)
+    }
+
+    @Test("A second end keeps when the turn began and what it did", arguments: [true, false])
+    func aSecondEndKeepsTheStart(_ workBetween: Bool) {
+        var book = SessionBook()
+        book.apply(event(.working, "a", at: 0, "Go"))
+        book.apply(event(.tool, "a", at: 1_000, tool: "Edit", "a.swift"))
+        book.apply(event(.turn, "a", at: 5_000, "Done"))
+        if workBetween { book.apply(event(.tool, "a", at: 8_000, tool: "Bash", "ls")) }
+        book.apply(event(.turn, "a", at: 9_000, "Really done"))
+        #expect(outcome(book)?.startedAtMs == t0)
+        #expect(outcome(book)?.steps.map(\.tool) == (workBetween ? ["Edit", "Bash"] : ["Edit"]))
+    }
+
+    @Test("What was changed before a turn is kept with it, unless it was read too late")
+    func theStartIsKeptWithItsTurn() {
+        var book = SessionBook()
+        let key = SessionKey(agent: .claude, sessionID: "a", cwd: "/tmp/p")
+        book.apply(event(.working, "a", at: 0, "Go"))
+        book.attachStart(DirtyState(takenAtMs: t0 + 60_000, files: [:]), forKey: key, startedAtMs: t0)
+        #expect(book.workStretches.first?.start == nil)
+        let state = DirtyState(takenAtMs: t0 + 100, files: ["a": "x"])
+        book.attachStart(state, forKey: key, startedAtMs: t0)
+        book.attachStart(DirtyState(takenAtMs: t0 + 900, files: ["own": "y"]), forKey: key, startedAtMs: t0)
+        book.apply(event(.turn, "a", at: 5_000, "Done"))
+        #expect(book.workStretches.first?.start == state)
+        book.apply(event(.working, "a", at: 9_000, "Next"))
+        #expect(book.workStretches.first?.start == nil)
+    }
+
+    private func posted(
+        _ planner: inout NotificationPlanner, _ book: SessionBook, at offset: Int64, front: String? = nil,
+        onScreen: Bool = false, quietUntil: Int64 = 0
+    ) -> [PendingBanner] {
+        var settings = PulseSettings(quietUntilMs: quietUntil == 0 ? 0 : t0 + quietUntil)
+        settings.longTurnThresholdSec = 0
+        return planner.plan(
+            projection: book.project(nowMs: t0 + offset), settings: settings,
+            frontmostSessionKey: front.map { SessionKey(agent: .claude, sessionID: $0, cwd: "/tmp/p") },
+            resultsOnScreen: onScreen, nowMs: t0 + offset
+        ).post
+    }
+
+    @Test("A wait in the terminal in front is said once that is left, or after a minute")
+    func theTerminalInFrontOnlyPutsItOff() {
+        var book = SessionBook()
+        var planner = NotificationPlanner()
+        _ = posted(&planner, book, at: 0)
+        book.apply(event(.permission, "a", at: 1_000, tool: "Bash", "Bash: ls"))
+        #expect(posted(&planner, book, at: 2_000, front: "a").isEmpty)
+        var stayed = planner
+        #expect(posted(&planner, book, at: 3_000).count == 1)
+        #expect(posted(&planner, book, at: 4_000).isEmpty, "once")
+        #expect(posted(&stayed, book, at: 62_000, front: "a").count == 1)
+    }
+
+    @Test("Seeing one of the results put off by quiet time does not lose the others")
+    func quietTimeLosesNothing() {
+        var book = SessionBook()
+        var planner = NotificationPlanner()
+        _ = posted(&planner, book, at: 0)
+        for (i, id) in ["a", "b", "c"].enumerated() {
+            book.apply(event(.working, id, at: Int64(i), "Go"))
+            book.apply(event(.turn, id, at: 5_000 + Int64(i), "Done"))
+        }
+        #expect(posted(&planner, book, at: 6_000, quietUntil: 60_000).isEmpty)
+        book.apply(event(.seen, "a", at: 7_000))
+        #expect(posted(&planner, book, at: 8_000, quietUntil: 60_000).isEmpty)
+        let after = posted(&planner, book, at: 61_000, quietUntil: 60_000)
+        guard case .resultBatch(let count, let keys)? = after.first?.kind else { Issue.record("expected one banner for both"); return }
+        #expect(count == 2)
+        #expect(Set(keys.map(\.identifier)) == ["b", "c"])
+    }
+
+    @Test("A result on screen needs no banner; a wait still does")
+    func onlyResultsAreQuietOnScreen() {
+        var book = SessionBook()
+        var planner = NotificationPlanner()
+        _ = posted(&planner, book, at: 0)
+        book.apply(event(.working, "a", at: 0, "Go"))
+        book.apply(event(.turn, "a", at: 5_000, "Done"))
+        book.apply(event(.permission, "b", at: 5_000, tool: "Bash", "Bash: ls"))
+        #expect(posted(&planner, book, at: 6_000, onScreen: true).map(\.sessionKey?.identifier) == ["b"])
+        #expect(posted(&planner, book, at: 7_000).isEmpty)
     }
 }

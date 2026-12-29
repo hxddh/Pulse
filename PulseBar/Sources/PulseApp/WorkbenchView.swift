@@ -2,8 +2,8 @@ import AppKit
 import PulseKit
 import SwiftUI
 
-/// Native macOS 26 review window (`NavigationSplitView`): sessions and 14-day history on the left, and on an
-/// opaque canvas what one turn said and what it changed. It only reads.
+/// The review window: sessions and 14 days of history on the left; on the right what one turn came to,
+/// and what it changed. It only reads.
 package struct WorkbenchView: View {
     @Bindable var store: AppStore
 
@@ -12,711 +12,71 @@ package struct WorkbenchView: View {
     }
 
     package var body: some View {
+        let l = store.l10n
         NavigationSplitView {
             WorkbenchSidebar(store: store)
-                .navigationSplitViewColumnWidth(min: 250, ideal: 295, max: 370)
+                .navigationSplitViewColumnWidth(min: 240, ideal: 290, max: 380)
         } detail: {
-            detailCanvas
+            detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: .textBackgroundColor))
+                .overlay(alignment: .bottom) { toast }
         }
         .toolbar {
-            ToolbarItemGroup(placement: .navigation) {
-                Button {
-                    store.updateSetting { $0.groupByProject.toggle() }
-                } label: {
-                    Image(systemName: store.settings.groupByProject ? "folder.fill" : "folder")
-                }
-                .help(store.l10n.groupByProjectLabel)
-            }
             ToolbarItemGroup(placement: .primaryAction) {
-                if store.projection.readyCount > 0 {
-                    Button {
-                        store.markAllSeen()
-                    } label: {
-                        Label(store.l10n.markAllSeen, systemImage: "checkmark.circle")
-                    }
+                if store.projection.readyCount > 1 {
+                    Button(l.markAllSeen, systemImage: "checkmark.circle") { store.markAllSeen() }
+                        .help(l.markAllSeen)
                 }
-                Button {
-                    store.toggleWorkbenchPinned()
-                } label: {
-                    Image(systemName: store.workbenchPinned ? "pin.fill" : "pin")
-                }
-                .help(store.workbenchPinned ? store.l10n.unpinPanel : store.l10n.pinPanel)
-
-                Button {
-                    store.onOpenSettings?(nil)
-                } label: {
-                    Image(systemName: "gearshape")
-                }
-                .help(store.l10n.settingsMenu)
+                Toggle(l.groupByProjectLabel, systemImage: "folder", isOn: Binding(
+                    get: { store.settings.groupByProject },
+                    set: { on in store.updateSetting { $0.groupByProject = on } }
+                ))
+                .help(l.groupByProjectLabel)
+                Toggle(l.pinPanel, systemImage: "pin", isOn: Binding(
+                    get: { store.workbenchPinned },
+                    set: { _ in store.toggleWorkbenchPinned() }
+                ))
+                .help(store.workbenchPinned ? l.unpinPanel : l.pinPanel)
+                Button(l.settingsMenu, systemImage: "gearshape") { store.onOpenSettings?(nil) }
+                    .help(l.settingsMenu)
             }
         }
     }
 
-    // MARK: - Detail Canvas (Opaque High-Contrast Surface)
-
     @ViewBuilder
-    private var detailCanvas: some View {
-        if let reviewed = store.selectedReviewed {
-            reviewedDetailView(reviewed)
+    private var detail: some View {
+        if let turn = store.selectedReviewed {
+            TurnView(store: store, page: TurnPage(turn))
+                .id(turn.id)
         } else if let item = store.selectedItem {
-            liveSessionDetailView(item)
+            TurnView(store: store, page: TurnPage(item))
+                .id(item.record.key)
         } else {
-            VStack(spacing: 10) {
-                Image(systemName: "square.stack.3d.up")
-                    .font(.system(size: 32))
-                    .foregroundStyle(.tertiary)
-                Text(store.l10n.emptyTitle)
-                    .font(.system(size: 14, weight: .semibold))
-                Text(store.l10n.emptySubtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private func liveSessionDetailView(_ item: InboxItem) -> some View {
-        let rec = item.record
-        let l = store.l10n
-
-        return VStack(spacing: 0) {
-            // Top Detail Header
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .center, spacing: 10) {
-                    StatusDotBadge(status: rec.status)
-                    agentIconView(rec.agent, size: 16)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(rec.displayTitle)
-                            .font(.system(size: 15, weight: .semibold))
-                            .lineLimit(1)
-                        metadataStrip(
-                            agent: rec.agent,
-                            project: rec.projectName,
-                            branch: rec.branch,
-                            durationMs: durationFor(rec),
-                            verification: verificationFor(rec)
-                        )
-                    }
-                    Spacer(minLength: 8)
-
-                    if item.landingPlan.canJump {
-                        Button {
-                            store.jumpToSession(item)
-                        } label: {
-                            Label(
-                                item.landingPlan.attachCommand != nil ? l.copyAttach : l.goToTerminal,
-                                systemImage: "arrow.up.forward.square"
-                            )
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    }
-
-                    if rec.status.isWaiting || rec.status.isReady {
-                        Button(rec.status.isWaiting ? l.dismissWait : l.markSeen) {
-                            store.dismissOrMarkSeen(rec.key)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                }
-
-                // Brief / Changes
-                HStack(spacing: 10) {
-                    Picker("", selection: Binding(
-                        get: { store.activeTab },
-                        set: { store.setActiveTab($0) }
-                    )) {
-                        Text(l.summaryTab).tag(DetailTab.summary)
-                        Text(diffTabTitle).tag(DetailTab.diff)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 280)
-
-                    Spacer()
-
-                    Button {
-                        store.copySelectedText()
-                    } label: {
-                        Label(l.copyText, systemImage: "doc.on.doc")
-                            .font(.system(size: 11))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 13)
-            .background(Color(nsColor: .windowBackgroundColor).opacity(0.65))
-
-            Divider().opacity(0.4)
-
-            // Tab Body
-            switch store.activeTab {
-            case .summary:
-                briefAndTimelineTab(item: item)
-            case .diff:
-                codeDiffTab
-            }
-        }
-    }
-
-    private func reviewedDetailView(_ turn: ReviewedTurn) -> some View {
-        let l = store.l10n
-        return VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    agentIconView(turn.agent, size: 16)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(turn.title)
-                            .font(.system(size: 15, weight: .semibold))
-                            .lineLimit(1)
-                        metadataStrip(
-                            agent: turn.agent,
-                            project: turn.projectName,
-                            branch: turn.branch,
-                            durationMs: turn.outcome.durationMs,
-                            verification: turn.outcome.verification
-                        )
-                    }
-                    Spacer()
-                    Button(l.restoreToInbox) {
-                        store.restoreReviewedTurn(turn)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-
-                Picker("", selection: Binding(
-                    get: { store.activeTab },
-                    set: { store.setActiveTab($0) }
-                )) {
-                    Text(l.summaryTab).tag(DetailTab.summary)
-                    Text(diffTabTitle).tag(DetailTab.diff)
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 280)
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 13)
-            .background(Color(nsColor: .windowBackgroundColor).opacity(0.65))
-
-            Divider().opacity(0.4)
-
-            if store.activeTab == .diff {
-                codeDiffTab
-            } else {
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        changeNotices
-                        if let prompt = turn.outcome.prompt, !prompt.isEmpty {
-                            promptBox(prompt)
-                        }
-                        MarkdownMessageView(
-                            text: turn.outcome.summary.isEmpty ? turn.title : turn.outcome.summary,
-                            isError: turn.outcome.failed
-                        )
-                        commitsSection
-                        if !turn.outcome.steps.isEmpty {
-                            timelineSection(steps: turn.outcome.steps)
-                        }
-                    }
-                    .padding(18)
-                }
-            }
-        }
-    }
-
-    // MARK: - Tab 1: Brief & Execution Timeline
-
-    private func briefAndTimelineTab(item: InboxItem) -> some View {
-        let rec = item.record
-        let l = store.l10n
-
-        return ScrollView(.vertical, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 14) {
-                changeNotices
-                if store.selectedDiff == nil && !item.sharedFolderAgents.isEmpty {
-                    alertStrip(
-                        icon: "folder.badge.person.crop",
-                        color: .yellow,
-                        text: l.sharedFolderNotice(item.sharedFolderAgents)
-                    )
-                }
-
-                // Current / Turn Prompt
-                if let prompt = promptFor(rec), !prompt.isEmpty {
-                    promptBox(prompt)
-                }
-
-                // Main Content (Waiting Prompt / Ready Summary / Working Progress)
-                switch rec.status {
-                case .waiting(let w):
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(l.waitLabel(w.kind))
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.red)
-                        MarkdownMessageView(text: w.prompt.isEmpty ? l.waitLabel(w.kind) : w.prompt, isError: false)
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.red.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.red.opacity(0.22), lineWidth: 0.8))
-
-                case .ready(let o):
-                    if let v = o.verification, v.status == .failed, let excerpt = v.errorExcerpt, !excerpt.isEmpty {
-                        alertStrip(icon: "xmark.octagon.fill", color: .red, text: "\(v.command): \(excerpt)")
-                    }
-                    MarkdownMessageView(
-                        text: o.summary.isEmpty ? (l.isZh ? "本轮已完成，未返回文本摘要。" : "Turn completed without a text summary.") : o.summary,
-                        isError: o.failed
-                    )
-
-                case .working(let w):
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(w.currentTool.map { l.isZh ? "正在执行：\($0)" : "Running: \($0)" } ?? (l.isZh ? "正在思考与执行中…" : "Working…"))
-                            .font(.system(size: 13, weight: .medium))
-                    }
-                    if !rec.lastWords.isEmpty {
-                        MarkdownMessageView(text: rec.lastWords, isError: false)
-                            .opacity(0.85)
-                    }
-
-                case .idle:
-                    if !rec.lastWords.isEmpty {
-                        MarkdownMessageView(text: rec.lastWords, isError: false)
-                    } else {
-                        Text(l.isZh ? "会话当前处于空闲状态。" : "Session is currently idle.")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                commitsSection
-
-                // Execution Timeline (persisted across both .working AND .ready!)
-                let steps = stepsFor(rec)
-                if !steps.isEmpty {
-                    timelineSection(steps: steps)
-                }
-            }
-            .padding(18)
-        }
-    }
-
-    /// What to know before trusting the changes: whose they may be, and who else touched the same files.
-    @ViewBuilder
-    private var changeNotices: some View {
-        let l = store.l10n
-        if let diff = store.selectedDiff {
-            ForEach(diff.worktreeCollisions, id: \.self) { collision in
-                alertStrip(icon: "exclamationmark.triangle.fill", color: .orange, text: l.worktreeCollisionNotice(collision))
-            }
-            if diff.summary.hasChanges && !diff.summary.sharedWith.isEmpty {
-                alertStrip(icon: "person.2.fill", color: .yellow, text: l.sharedChangesNotice(diff.summary.sharedWith))
-            }
-            if store.selectedDiffIsLate {
-                alertStrip(icon: "clock", color: .yellow, text: l.lateChangesNotice)
-            }
+            ContentUnavailableView(store.l10n.emptyTitle, systemImage: "tray", description: Text(store.l10n.emptySubtitle))
         }
     }
 
     @ViewBuilder
-    private var commitsSection: some View {
-        if let commits = store.selectedDiff?.commits, !commits.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(store.l10n.commitsTitle)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                ForEach(commits) { commit in
-                    HStack(spacing: 8) {
-                        Text(String(commit.sha.prefix(7)))
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(Color.accentColor)
-                        Text(commit.subject)
-                            .font(.system(size: 12))
-                            .lineLimit(1)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                }
-            }
+    private var toast: some View {
+        if let text = store.toastMessage {
+            ToastBar(store: store, text: text)
+                .fixedSize()
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.separator))
+                .padding(.bottom, 18)
         }
-    }
-
-    // MARK: - Tab 2: Code Diff (Non-Copyable Gutter, Disambiguated Files)
-
-    @ViewBuilder
-    private var codeDiffTab: some View {
-        let l = store.l10n
-        switch store.changesState {
-        case .measured(let diff) where diff.summary.hasChanges: changesCanvas(diff)
-        case .measured: changesMessage(l.noChanges)
-        case .reading: changesMessage(l.readingChanges, busy: true)
-        case .noFinishedTurn(let working): changesMessage(working ? l.turnStillRunning : l.nothingToReview)
-        case .notMeasured(let canReadNow): changesMessage(l.changesNotRecorded, canReadNow: canReadNow)
-        case .startUnknown: changesMessage(l.changesStartUnknown)
-        case .unreadable: changesMessage(l.changesUnreadable)
-        }
-    }
-
-    private func changesMessage(_ text: String, busy: Bool = false, canReadNow: Bool = false) -> some View {
-        VStack(spacing: 8) {
-            if busy { ProgressView().controlSize(.small) }
-            Text(text)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            if canReadNow {
-                Button(store.l10n.readChangesNow) { store.readChangesNow() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                Text(store.l10n.readChangesNowHint)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func changesCanvas(_ diff: TurnDiff) -> some View {
-        let l = store.l10n
-        return VStack(spacing: 0) {
-            // Diff Toolbar
-            HStack(spacing: 8) {
-                Text(l.diffSummaryText(diff.summary))
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                if diff.truncated {
-                    Text(l.truncatedChangesNotice)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.orange)
-                }
-                if store.selectedDiffIsLate {
-                    Image(systemName: "clock")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.orange)
-                        .help(l.lateChangesNotice)
-                }
-
-                Spacer()
-
-                if store.diffHunkTotal > 0 {
-                    Text(store.diffHunkCurrent > 0 ? "\(store.diffHunkCurrent) / \(store.diffHunkTotal)" : l.hunkCount(store.diffHunkTotal))
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-
-                Button {
-                    store.jumpDiffHunk(delta: -1)
-                } label: {
-                    Image(systemName: "chevron.up")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help(l.prevHunkHelp)
-                .disabled(store.diffHunkTotal == 0)
-
-                Button {
-                    store.jumpDiffHunk(delta: 1)
-                } label: {
-                    Image(systemName: "chevron.down")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help(l.nextHunkHelp)
-                .disabled(store.diffHunkTotal == 0)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(Color(nsColor: .windowBackgroundColor).opacity(0.45))
-
-            Divider().opacity(0.35)
-
-            if !diff.files.isEmpty {
-                HSplitView {
-                    // Changed Files Pane
-                    ScrollView(.vertical, showsIndicators: true) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            fileRow(
-                                label: l.isZh ? "全部改动 (\(diff.files.count))" : "All files (\(diff.files.count))",
-                                stat: nil,
-                                isSelected: store.selectedDiffFile == nil,
-                                onSelect: { store.selectedDiffFile = nil }
-                            )
-                            Divider().opacity(0.25).padding(.vertical, 2)
-
-                            let disambiguated = disambiguatedNames(for: diff.files.map(\.path))
-                            ForEach(diff.files) { file in
-                                fileRow(
-                                    label: disambiguated[file.path] ?? file.path,
-                                    stat: file,
-                                    isSelected: store.selectedDiffFile == file.path,
-                                    onSelect: { store.selectedDiffFile = file.path }
-                                )
-                            }
-                        }
-                        .padding(8)
-                    }
-                    .frame(minWidth: 210, idealWidth: 250, maxWidth: 320)
-                    .background(Color(nsColor: .windowBackgroundColor).opacity(0.3))
-
-                    // Native Diff Canvas (Separate non-copyable clickable line-number gutter!)
-                    NativeDiffView(
-                        patch: diff.unifiedPatch,
-                        selectedFile: store.selectedDiffFile,
-                        hunkNonce: store.diffHunkNonce,
-                        hunkDelta: store.diffHunkDelta,
-                        scrollToFilePath: store.diffScrollToFilePath,
-                        scrollToFileNonce: store.diffScrollToFileNonce,
-                        onHunkStateChange: { cur, total in
-                            store.diffHunkCurrent = cur
-                            store.diffHunkTotal = total
-                        },
-                        onOpenLine: { relPath, line in
-                            store.openDiffFileInEditor(relPath, line: line)
-                        }
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            } else {
-                // Commits only (empty or merge commits): the brief lists them.
-                changesMessage(l.noChanges)
-            }
-        }
-    }
-
-    private func fileRow(label: String, stat: DiffFile?, isSelected: Bool, onSelect: @escaping () -> Void) -> some View {
-        let l = store.l10n
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                if let stat {
-                    let badge = stat.isDeleted ? "D" : (stat.isUntracked ? "A" : "M")
-                    Text(badge)
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(fileStatusColor(badge))
-                        .frame(width: 12)
-                }
-                Text(label)
-                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 4)
-                if let stat {
-                    Text("+\(stat.additions) −\(stat.deletions)")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if let stat, isSelected {
-                HStack(spacing: 6) {
-                    Button {
-                        store.openDiffFileInEditor(stat.path)
-                    } label: {
-                        Label(l.openInEditor, systemImage: "arrow.up.forward.app")
-                            .font(.system(size: 10))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                }
-                .padding(.top, 2)
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onSelect)
-    }
-
-    // MARK: - Subcomponents & Helpers
-
-    private func metadataStrip(
-        agent: AgentID,
-        project: String?,
-        branch: String?,
-        durationMs: Int64?,
-        verification: VerificationSignal?
-    ) -> some View {
-        HStack(spacing: 8) {
-            Text(agent.displayName)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-            if let project {
-                Text(branch.map { "\(project) · \($0)" } ?? project)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            if let dur = durationMs.flatMap({ store.l10n.durationText(ms: $0) }) {
-                Text(dur)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-            }
-            if let v = verification {
-                let color: Color = switch v.status {
-                case .passed: .green
-                case .failed: .red
-                case .ran: .secondary
-                }
-                Text(store.l10n.verificationLabel(v))
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(color.opacity(0.14), in: Capsule())
-                    .foregroundStyle(color)
-            }
-        }
-    }
-
-    private func promptBox(_ prompt: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(store.l10n.currentPromptTitle)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Text(prompt)
-                .font(.system(size: 12))
-                .textSelection(.enabled)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private func timelineSection(steps: [TurnStep]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(store.l10n.recentStepsTitle)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(steps) { step in
-                    HStack(spacing: 8) {
-                        Image(systemName: step.isError ? "xmark.circle.fill" : "checkmark.circle")
-                            .font(.system(size: 11))
-                            .foregroundStyle(step.isError ? Color.red : Color.secondary)
-                        Text(step.tool)
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        if !step.target.isEmpty {
-                            Text(step.target)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        Spacer()
-                        if let ms = step.durationMs, ms >= 500 {
-                            Text(String(format: "%.1fs", Double(ms) / 1000.0))
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(step.isError ? Color.red.opacity(0.08) : Color.primary.opacity(0.03))
-                    )
-                }
-            }
-        }
-    }
-
-    private func alertStrip(icon: String, color: Color, text: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-                .foregroundStyle(color)
-                .font(.system(size: 12))
-            Text(text)
-                .font(.system(size: 11.5, weight: .medium))
-            Spacer()
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(color.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private var diffTabTitle: String {
-        let base = store.l10n.diffTab
-        if let s = store.selectedDiff?.summary, s.hasChanges {
-            return "\(base) (\(s.fileCount))"
-        }
-        return base
-    }
-
-    private func durationFor(_ rec: SessionRecord) -> Int64? {
-        if case .ready(let o) = rec.status { return o.durationMs }
-        if case .working(let w) = rec.status {
-            return Int64(Date().timeIntervalSince1970 * 1000) - w.startedAtMs
-        }
-        return nil
-    }
-
-    private func verificationFor(_ rec: SessionRecord) -> VerificationSignal? {
-        if case .ready(let o) = rec.status { return o.verification }
-        return rec.latestVerification
-    }
-
-    private func promptFor(_ rec: SessionRecord) -> String? {
-        if case .ready(let o) = rec.status { return o.prompt ?? rec.currentPrompt }
-        return rec.currentPrompt
-    }
-
-    private func stepsFor(_ rec: SessionRecord) -> [TurnStep] {
-        switch rec.status {
-        case .working(let w): return w.recentSteps
-        case .ready(let o): return o.steps
-        default: return []
-        }
-    }
-
-    private func fileStatusColor(_ status: String) -> Color {
-        switch status {
-        case "A": return .green
-        case "D": return .red
-        default: return .orange
-        }
-    }
-
-    /// Disambiguates duplicate basenames (e.g. `PulseApp/Models.swift` vs `PulseKit/Models.swift`).
-    private func disambiguatedNames(for paths: [String]) -> [String: String] {
-        var counts: [String: Int] = [:]
-        for p in paths {
-            let base = (p as NSString).lastPathComponent
-            counts[base, default: 0] += 1
-        }
-        var result: [String: String] = [:]
-        for p in paths {
-            let base = (p as NSString).lastPathComponent
-            if (counts[base] ?? 0) <= 1 {
-                result[p] = base
-            } else {
-                let parts = p.split(separator: "/")
-                result[p] = parts.suffix(2).joined(separator: "/")
-            }
-        }
-        return result
     }
 }
 
-/// The left column: live sessions, and 14 days of searchable history.
+// MARK: - List
+
+/// Live sessions, then the quiet ones, then what was already seen — one list, one search, the arrow keys.
 package struct WorkbenchSidebar: View {
     @Bindable var store: AppStore
-    @State private var sidebarMode: SidebarMode = .live
-
-    private enum SidebarMode {
-        case live
-        case history
-    }
+    @FocusState private var searchFocused: Bool
 
     package init(store: AppStore) {
         self.store = store
@@ -724,256 +84,614 @@ package struct WorkbenchSidebar: View {
 
     package var body: some View {
         let l = store.l10n
-        return VStack(spacing: 0) {
-            // Mode Picker (Live vs 14-Day History)
-            Picker("", selection: $sidebarMode) {
-                Text(l.isZh ? "实时会话 (\(store.projection.items.count))" : "Live (\(store.projection.items.count))")
-                    .tag(SidebarMode.live)
-                Text(l.isZh ? "14天历史 (\(store.historyTurns.count))" : "History (\(store.historyTurns.count))")
-                    .tag(SidebarMode.history)
+        ScrollViewReader { scroll in
+            List(selection: Binding(get: { store.selectedEntry }, set: { if let entry = $0 { store.select(entry) } })) {
+                if store.settings.groupByProject {
+                    ForEach(store.projectGroups) { group in
+                        Section(group.name) { ForEach(group.items) { live($0) } }
+                    }
+                } else if !store.mainItems.isEmpty {
+                    Section { ForEach(store.mainItems) { live($0) } }
+                }
+                if !store.foldedQuietItems.isEmpty {
+                    Section(l.quietFoldLabel(store.foldedQuietItems.count), isExpanded: $store.quietExpanded) {
+                        ForEach(store.foldedQuietItems) { live($0) }
+                    }
+                }
+                if !store.historyTurns.isEmpty {
+                    Section(l.historyTitle, isExpanded: Binding(
+                        get: { store.windowHistoryExpanded || store.isSearching },
+                        set: { store.windowHistoryExpanded = $0 }
+                    )) {
+                        ForEach(store.historyTurns) { reviewed($0) }
+                    }
+                }
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 8)
-
-            // Search Field
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11))
+            .listStyle(.sidebar)
+            .onChange(of: store.selectedEntry) { _, entry in if let entry { scroll.scrollTo(entry) } }
+        }
+        .overlay {
+            if store.isSearching && store.mainItems.isEmpty && store.historyTurns.isEmpty {
+                Text(l.noMatches)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
-                if sidebarMode == .live {
-                    TextField(l.filterPlaceholder, text: $store.filterText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                    if !store.filterText.isEmpty {
-                        Button { store.clearFilter() } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        }.buttonStyle(.plain)
-                    }
-                } else {
-                    TextField(l.historySearchLabel, text: Binding(
-                        get: { store.historySearchQuery },
-                        set: { store.searchHistory($0) }
-                    ))
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    if !store.historySearchQuery.isEmpty {
-                        Button { store.searchHistory("") } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        }.buttonStyle(.plain)
-                    }
-                }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
+        }
+        .searchable(text: $store.filterText, placement: .sidebar, prompt: l.filterPlaceholder)
+        .searchFocused($searchFocused)
+        .onChange(of: store.isFiltering) { _, active in searchFocused = active }
+        .onChange(of: searchFocused) { _, focused in store.isFiltering = focused }
+    }
 
-            Divider().opacity(0.35)
-
-            if sidebarMode == .live {
-                liveSidebarList
-            } else {
-                historySidebarList
+    private func live(_ item: InboxItem) -> some View {
+        let record = item.record
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            StatusDotBadge(status: record.status, l10n: store.l10n)
+            VStack(alignment: .leading, spacing: 2) {
+                rowTitle(record.displayTitle, ms: record.lastEventMs)
+                FactsLine(agent: record.agent, project: record.projectName, branch: record.branch,
+                          outcome: record.status.outcome, l10n: store.l10n)
             }
+        }
+        .padding(.vertical, 3)
+        .contextMenu { SessionMenu(store: store, item: item) }
+        .tag(AppStore.ListEntry.live(record.key))
+        .id(AppStore.ListEntry.live(record.key))
+    }
 
-            if let toast = store.toastMessage {
-                Divider().opacity(0.3)
-                HStack(spacing: 6) {
-                    Text(toast)
-                        .font(.system(size: 11, weight: .medium))
+    private func reviewed(_ turn: ReviewedTurn) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            rowTitle(turn.title, ms: turn.outcome.endedAtMs)
+            FactsLine(agent: turn.agent, project: turn.projectName, branch: turn.branch, outcome: turn.outcome, l10n: store.l10n)
+        }
+        .padding(.vertical, 3)
+        .contextMenu { Button(store.l10n.restoreToInbox) { store.restoreReviewedTurn(turn) } }
+        .tag(AppStore.ListEntry.reviewed(turn.id))
+        .id(AppStore.ListEntry.reviewed(turn.id))
+    }
+
+    private func rowTitle(_ title: String, ms: Int64) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.body.weight(.medium))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            TimeAgo(sinceMs: ms, l10n: store.l10n)
+        }
+    }
+}
+
+// MARK: - One Turn
+
+/// A session as it stands, or one turn from history: the same page either way.
+private struct TurnPage {
+    let title: String
+    let agent: AgentID
+    let project: String?
+    let branch: String?
+    let prompt: String?
+    let status: SessionStatus
+    let lastWords: String
+    let sharedFolderAgents: [String]
+    let item: InboxItem?
+    let reviewed: ReviewedTurn?
+
+    init(_ item: InboxItem) {
+        let record = item.record
+        title = record.displayTitle
+        agent = record.agent
+        project = record.projectName
+        branch = record.branch
+        prompt = record.status.outcome?.prompt ?? record.currentPrompt
+        status = record.status
+        lastWords = record.lastWords
+        sharedFolderAgents = item.sharedFolderAgents
+        self.item = item
+        reviewed = nil
+    }
+
+    init(_ turn: ReviewedTurn) {
+        title = turn.title
+        agent = turn.agent
+        project = turn.projectName
+        branch = turn.branch
+        prompt = turn.outcome.prompt
+        status = .ready(turn.outcome)
+        lastWords = ""
+        sharedFolderAgents = []
+        item = nil
+        reviewed = turn
+    }
+
+    /// The instruction, when it says more than the title does.
+    var longerPrompt: String? {
+        guard let prompt = prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty, prompt != title else { return nil }
+        return prompt
+    }
+
+    var steps: [TurnStep] {
+        switch status {
+        case .working(let work): work.recentSteps
+        case .ready(let outcome): outcome.steps
+        default: []
+        }
+    }
+}
+
+private struct TurnView: View {
+    @Bindable var store: AppStore
+    let page: TurnPage
+    @State private var stepsShown = false
+
+    /// Long lines are hard to read; the page keeps to this however wide the window.
+    private static let textWidth: CGFloat = 700
+    private static let filesListed = 8
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            switch store.activeTab {
+            case .summary: brief
+            case .diff: ChangesView(store: store)
+            }
+        }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        let l = store.l10n
+        return VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if page.reviewed == nil { StatusDotBadge(status: page.status, l10n: l) }
+                    Text(page.title)
+                        .font(.title3.weight(.semibold))
                         .lineLimit(2)
-                    Spacer()
-                    if store.toastAllowsUndo && store.canUndo {
-                        Button(l.undoAction) { store.undoLastAction() }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                    }
+                        .textSelection(.enabled)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color.accentColor.opacity(0.10))
+                facts
+            }
+            HStack(spacing: 8) {
+                Picker(l.pageLabel, selection: $store.activeTab) {
+                    Text(l.summaryTab).tag(DetailTab.summary)
+                    Text(changesTitle).tag(DetailTab.diff)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                Spacer()
+                actions
             }
         }
-        .onChange(of: store.selectedReviewed?.id, initial: true) { _, turn in
-            if turn != nil { sidebarMode = .history }
+        .padding(.horizontal, 24)
+        .padding(.top, 14)
+        .padding(.bottom, 12)
+    }
+
+    private var facts: some View {
+        let l = store.l10n, outcome = page.status.outcome
+        return HStack(spacing: 6) {
+            agentIconView(page.agent, size: 12).accessibilityHidden(true)
+            Text([page.agent.displayName, page.project, page.branch].compactMap(\.self).joined(separator: " · "))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if let outcome {
+                if let took = outcome.durationMs.flatMap(l.durationText) { Text("· \(took)") }
+                if let check = outcome.verification {
+                    Text("·").accessibilityHidden(true)
+                    CheckLabel(check: check, l10n: l)
+                }
+            } else if case .working(let work) = page.status {
+                Text("·").accessibilityHidden(true)
+                TimeAgo(sinceMs: work.startedAtMs, l10n: l)
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+    }
+
+    private var changesTitle: String {
+        guard let summary = store.selectedDiff?.summary, summary.fileCount > 0 else { return store.l10n.diffTab }
+        return "\(store.l10n.diffTab) \(summary.fileCount)"
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        let l = store.l10n
+        Button(l.copyText, systemImage: "doc.on.doc") { store.copyText() }
+            .labelStyle(.iconOnly)
+            .help(l.copyText)
+        if let turn = page.reviewed {
+            Button(l.restoreToInbox) { store.restoreReviewedTurn(turn) }
+        } else if let item = page.item {
+            let terminal = item.landingPlan.canJump
+                ? Button(item.landingPlan.attachCommand == nil ? l.goToTerminal : l.copyAttach) { store.jumpToSession(item) } : nil
+            // The one that ends this page is the prominent one: answering a wait, or having seen a result.
+            if page.status.isReady {
+                terminal
+                Button(l.markSeen) { store.dismissOrMarkSeen(item.record.key) }
+                    .buttonStyle(.borderedProminent)
+            } else {
+                if page.status.isWaiting { Button(l.dismissWait) { store.dismissOrMarkSeen(item.record.key) } }
+                terminal.buttonStyle(.borderedProminent)
+            }
         }
     }
 
-    private var liveSidebarList: some View {
-        let proj = store.projection
-        let isSearching = !store.filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let showQuietFold = !isSearching && !proj.activeItems.isEmpty && !proj.quietItems.isEmpty
+    // MARK: Brief: what it came to, what it changed, then how it got there
 
-        return ScrollView(.vertical, showsIndicators: true) {
-            LazyVStack(alignment: .leading, spacing: 4) {
-                if store.visibleItems.isEmpty {
-                    VStack(spacing: 6) {
-                        Text(store.l10n.emptyTitle)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Text(store.l10n.emptySubtitle)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(24)
-                    .frame(maxWidth: .infinity)
-                } else if store.settings.groupByProject {
-                    ForEach(store.groupedVisibleItems) { group in
-                        Text(group.name)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.top, 8)
-                            .padding(.bottom, 2)
-                        ForEach(group.items) { item in
-                            workbenchSidebarRow(item)
-                        }
-                    }
-                } else {
-                    ForEach(store.visibleItems) { item in
-                        workbenchSidebarRow(item)
+    private var brief: some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 22) {
+                outcome
+                if let check = page.status.outcome?.verification, check.status == .failed, let excerpt = check.errorExcerpt, !excerpt.isEmpty {
+                    section(store.l10n.failedCheckTitle(check.command)) {
+                        Text(excerpt)
+                            .font(.callout.monospaced())
+                            .textSelection(.enabled)
                     }
                 }
-
-                if showQuietFold {
-                    Button {
-                        store.quietExpanded.toggle()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: store.quietExpanded ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 9, weight: .semibold))
-                            Text(store.l10n.quietFoldLabel(proj.quietItems.count))
-                                .font(.system(size: 11, weight: .medium))
-                            Spacer()
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .contentShape(Rectangle())
+                changes
+                commits
+                if let prompt = page.longerPrompt {
+                    section(store.l10n.currentPromptTitle) {
+                        Text(prompt)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
                     }
-                    .buttonStyle(.plain)
                 }
+                steps
             }
-            .padding(8)
+            .frame(maxWidth: Self.textWidth, alignment: .leading)
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private func workbenchSidebarRow(_ item: InboxItem) -> some View {
-        let rec = item.record
-        let isSelected = store.selectedReviewed == nil && store.selectedItem?.record.key == rec.key
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+    @ViewBuilder
+    private var outcome: some View {
+        let l = store.l10n
+        switch page.status {
+        case .waiting(let wait):
+            VStack(alignment: .leading, spacing: 8) {
+                Text(l.waitLabel(wait.kind))
+                    .font(.headline)
+                    .foregroundStyle(.red)
+                if !wait.prompt.isEmpty {
+                    Text(wait.prompt)
+                        .font(wait.kind == .permission ? Font.callout.monospaced() : Font.body)
+                        .textSelection(.enabled)
+                }
+                Text(l.answerInTerminal)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        case .ready(let outcome):
+            if outcome.failed { Label(l.statusBadge(page.status), systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.headline) }
+            if outcome.summary.isEmpty {
+                Text(l.noSummary).foregroundStyle(.secondary)
+            } else {
+                MarkdownMessageView(text: outcome.summary, l10n: l)
+            }
+        case .working(let work):
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(l.running(work.currentTool))
+            }
+            if !page.lastWords.isEmpty { MarkdownMessageView(text: page.lastWords, l10n: l) }
+        case .idle:
+            if page.lastWords.isEmpty {
+                Text(l.idleNote).foregroundStyle(.secondary)
+            } else {
+                MarkdownMessageView(text: page.lastWords, l10n: l)
+            }
+        }
+    }
 
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                StatusDotBadge(status: rec.status)
-                agentIconView(rec.agent, size: 13)
-                Text(rec.displayTitle)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Text(store.l10n.relativeTime(sinceMs: rec.lastEventMs, nowMs: nowMs))
-                    .font(.system(size: 10, design: .monospaced))
+    @ViewBuilder
+    private var changes: some View {
+        let l = store.l10n
+        if let diff = store.selectedDiff, diff.summary.hasChanges || diff.summary.incomplete {
+            section(l.diffSummaryText(diff.summary)) {
+                ChangeNotices(store: store, diff: diff)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(diff.files.prefix(Self.filesListed)) { file in
+                        Button {
+                            store.selectedDiffFile = file.path
+                            store.activeTab = .diff
+                        } label: {
+                            FileLine(file: file, name: file.path, l10n: l)
+                                .padding(.vertical, 4)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if diff.files.count > Self.filesListed {
+                        Button(l.moreFiles(diff.files.count - Self.filesListed)) {
+                            store.selectedDiffFile = nil
+                            store.activeTab = .diff
+                        }
+                        .buttonStyle(.link)
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+        } else if !page.sharedFolderAgents.isEmpty && !page.status.isIdle {
+            Notice(symbol: "person.2", text: l.sharedFolderNotice(page.sharedFolderAgents))
+        }
+    }
+
+    @ViewBuilder
+    private var commits: some View {
+        if let commits = store.selectedDiff?.commits, !commits.isEmpty {
+            section(store.l10n.commitsTitle) {
+                ForEach(commits) { commit in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(commit.sha.prefix(7))
+                            .font(.callout.monospaced())
+                            .foregroundStyle(.secondary)
+                        Text(commit.subject)
+                            .lineLimit(2)
+                    }
+                    .textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var steps: some View {
+        let l = store.l10n, steps = page.steps
+        if !steps.isEmpty {
+            DisclosureGroup(isExpanded: Binding(get: { stepsShown || page.status.isWorking }, set: { stepsShown = $0 })) {
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 6) {
+                    ForEach(steps) { step in
+                        GridRow {
+                            Text(step.tool)
+                                .foregroundStyle(step.isError ? .red : .secondary)
+                                .accessibilityLabel(step.isError ? "\(step.tool), \(l.stepFailed)" : step.tool)
+                            Text(step.target)
+                                .monospaced()
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(step.durationMs.flatMap { $0 >= 1000 ? l.durationText(ms: $0) : nil } ?? "")
+                                .monospacedDigit()
+                                .foregroundStyle(.tertiary)
+                                .gridColumnAlignment(.trailing)
+                        }
+                    }
+                }
+                .font(.callout)
+                .padding(.top, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                Text(l.stepsTitle(steps.count, failed: steps.filter(\.isError).count))
+                    .font(.headline)
+            }
+        }
+    }
+
+    private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            content()
+        }
+    }
+}
+
+/// "swift test · passed": green only when it is known to have passed.
+private struct CheckLabel: View {
+    let check: VerificationSignal
+    let l10n: L10n
+
+    var body: some View {
+        Label(l10n.verificationLabel(check), systemImage: symbol)
+            .labelStyle(.titleAndIcon)
+            .lineLimit(1)
+            .foregroundStyle(color)
+    }
+
+    private var symbol: String {
+        switch check.status {
+        case .passed: "checkmark.circle.fill"
+        case .failed: "xmark.circle.fill"
+        case .ran: "circle"
+        }
+    }
+
+    private var color: Color {
+        switch check.status {
+        case .passed: .green
+        case .failed: .red
+        case .ran: .secondary
+        }
+    }
+}
+
+private struct FileLine: View {
+    let file: DiffFile
+    let name: String
+    let l10n: L10n
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: file.isDeleted ? "minus.square" : (file.isUntracked ? "plus.square" : "square.and.pencil"))
+                .foregroundStyle(file.isDeleted ? .red : (file.isUntracked ? .green : .secondary))
+                .frame(width: 14)
+                .accessibilityLabel(l10n.fileState(file))
+            Text(name)
+                .lineLimit(1)
+                .truncationMode(.head)
+            Spacer(minLength: 6)
+            if file.hadEarlierEdits {
+                Image(systemName: "clock.arrow.circlepath")
+                    .foregroundStyle(.secondary)
+                    .help(l10n.earlierEdits)
+                    .accessibilityLabel(l10n.earlierEdits)
+            }
+            Text(l10n.lineCounts(added: file.additions, removed: file.deletions))
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .font(.callout)
+        .help(file.path)
+    }
+}
+
+private struct Notice: View {
+    let symbol: String
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: symbol)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// What to know before trusting the changes: whose they may be, and what could not be told.
+private struct ChangeNotices: View {
+    let store: AppStore
+    let diff: TurnDiff
+
+    var body: some View {
+        let l = store.l10n
+        ForEach(diff.worktreeCollisions, id: \.self) { Notice(symbol: "exclamationmark.triangle", text: l.worktreeCollisionNotice($0)) }
+        if !diff.summary.sharedWith.isEmpty { Notice(symbol: "person.2", text: l.sharedChangesNotice(diff.summary.sharedWith)) }
+        if store.selectedDiffIsLate { Notice(symbol: "clock", text: l.lateChangesNotice) }
+        if diff.summary.incomplete { Notice(symbol: "questionmark.circle", text: l.incompleteChangesNotice) }
+        if diff.files.contains(where: \.hadEarlierEdits) { Notice(symbol: "clock.arrow.circlepath", text: l.earlierEditsNotice) }
+        if diff.truncated { Notice(symbol: "scissors", text: l.truncatedChangesNotice) }
+    }
+}
+
+// MARK: - The Code
+
+private struct ChangesView: View {
+    @Bindable var store: AppStore
+
+    var body: some View {
+        let l = store.l10n
+        switch store.changesState {
+        case .measured(let diff) where !diff.files.isEmpty: code(diff)
+        case .measured(let diff): message(diff.summary.incomplete ? l.incompleteChangesNotice : (diff.summary.hasChanges ? l.onlyEmptyCommits : l.noChanges))
+        case .reading: message(l.readingChanges, busy: true)
+        case .noFinishedTurn(let working): message(working ? l.turnStillRunning : l.nothingToReview)
+        case .notMeasured(let canReadNow): message(l.changesNotRecorded, canReadNow: canReadNow)
+        case .startUnknown: message(l.changesStartUnknown)
+        case .unreadable: message(l.changesUnreadable)
+        case .textNotKept: message(l.changesTextNotKept)
+        }
+    }
+
+    private func message(_ text: String, busy: Bool = false, canReadNow: Bool = false) -> some View {
+        VStack(spacing: 10) {
+            if busy { ProgressView().controlSize(.small) }
+            Text(text)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            if canReadNow {
+                Button(store.l10n.readChangesNow) { store.readChangesNow() }
+                Text(store.l10n.readChangesNowHint)
+                    .font(.subheadline)
                     .foregroundStyle(.tertiary)
             }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 
-            HStack(spacing: 6) {
-                if let project = rec.projectName {
-                    Text(rec.branch.map { "\(project) · \($0)" } ?? project)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                if case .ready(let o) = rec.status, let d = o.diffSummary, d.hasChanges {
-                    Text("+\(d.additions) −\(d.deletions)")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            store.select(rec.key)
-        }
-        .contextMenu {
-            if item.landingPlan.canJump {
-                Button(store.l10n.goToTerminal) { store.jumpToSession(item) }
-            }
-            if rec.status.isWaiting || rec.status.isReady {
-                Button(rec.status.isWaiting ? store.l10n.dismissWait : store.l10n.markSeen) {
-                    store.dismissOrMarkSeen(rec.key)
-                }
-            }
+    private func code(_ diff: TurnDiff) -> some View {
+        VStack(spacing: 0) {
+            toolbar(diff)
             Divider()
-            Button(store.l10n.archiveSessionAction, role: .destructive) {
-                store.archiveSession(rec.key)
+            HSplitView {
+                // One file needs no list of files.
+                if diff.files.count > 1 {
+                    files(diff)
+                        .frame(minWidth: 150, idealWidth: 210, maxWidth: 340)
+                }
+                NativeDiffView(
+                    patch: diff.unifiedPatch,
+                    selectedFile: store.selectedDiffFile,
+                    hunkNonce: store.diffHunkNonce,
+                    hunkDelta: store.diffHunkDelta,
+                    onHunkStateChange: { current, total in
+                        store.diffHunkCurrent = current
+                        store.diffHunkTotal = total
+                    },
+                    onOpenLine: { store.openDiffFileInEditor($0, line: $1) }
+                )
+                .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(1)
             }
         }
     }
 
-    private var historySidebarList: some View {
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        return ScrollView(.vertical, showsIndicators: true) {
-            LazyVStack(alignment: .leading, spacing: 4) {
-                if store.historyTurns.isEmpty {
-                    Text(store.l10n.isZh ? "暂无已验收的历史记录" : "No reviewed history yet")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .padding(24)
-                        .frame(maxWidth: .infinity)
-                } else {
-                    ForEach(store.historyTurns) { turn in
-                        let isSelected = store.selectedReviewed?.id == turn.id
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                agentIconView(turn.agent, size: 12)
-                                Text(turn.title)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(store.l10n.relativeTime(sinceMs: turn.reviewedAtMs, nowMs: nowMs))
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            HStack(spacing: 6) {
-                                if let proj = turn.projectName {
-                                    Text(turn.branch.map { "\(proj) · \($0)" } ?? proj)
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                if turn.outcome.failed {
-                                    Text(store.l10n.isZh ? "出错" : "Failed")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(.orange)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
-                        )
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            store.selectReviewed(turn)
-                        }
-                    }
+    private func toolbar(_ diff: TurnDiff) -> some View {
+        let l = store.l10n
+        let file = store.selectedDiffFile ?? (diff.files.count == 1 ? diff.files[0].path : nil)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(l.diffSummaryText(diff.summary))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                if let file, diff.files.first(where: { $0.path == file })?.isDeleted == false {
+                    Button(l.openInEditor) { store.openDiffFileInEditor(file) }
                 }
+                Text(store.diffHunkCurrent > 0 ? "\(store.diffHunkCurrent) / \(store.diffHunkTotal)" : l.hunkCount(store.diffHunkTotal))
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                ControlGroup {
+                    Button(l.prevHunkHelp, systemImage: "chevron.up") { store.jumpDiffHunk(delta: -1) }
+                        .help(l.prevHunkHelp)
+                    Button(l.nextHunkHelp, systemImage: "chevron.down") { store.jumpDiffHunk(delta: 1) }
+                        .help(l.nextHunkHelp)
+                }
+                .labelStyle(.iconOnly)
+                .fixedSize()
+                .disabled(store.diffHunkTotal == 0)
             }
-            .padding(8)
+            .controlSize(.small)
+            ChangeNotices(store: store, diff: diff)
         }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 8)
+    }
+
+    private func files(_ diff: TurnDiff) -> some View {
+        let l = store.l10n
+        let names = Self.shortNames(diff.files.map(\.path))
+        // An empty path stands for all of them: a list cannot select nothing on purpose.
+        return List(selection: Binding(
+            get: { store.selectedDiffFile ?? "" },
+            set: { store.selectedDiffFile = $0?.isEmpty == false ? $0 : nil }
+        )) {
+            Text(l.allFiles(diff.files.count))
+                .font(.callout)
+                .tag("")
+            ForEach(diff.files) { file in
+                FileLine(file: file, name: names[file.path] ?? file.path, l10n: l)
+                    .tag(file.path)
+                    .contextMenu { if !file.isDeleted { Button(l.openInEditor) { store.openDiffFileInEditor(file.path) } } }
+            }
+        }
+        .listStyle(.inset)
+    }
+
+    /// The file name, with its folder where two share it.
+    static func shortNames(_ paths: [String]) -> [String: String] {
+        let shared = Dictionary(grouping: paths) { ($0 as NSString).lastPathComponent }
+        return Dictionary(paths.map { path in
+            let name = (path as NSString).lastPathComponent
+            return (path, shared[name]?.count == 1 ? name : path.split(separator: "/").suffix(2).joined(separator: "/"))
+        }, uniquingKeysWith: { first, _ in first })
     }
 }

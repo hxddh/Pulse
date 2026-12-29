@@ -16,6 +16,11 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
         window?.isVisible ?? false
     }
 
+    package var isOnScreen: Bool {
+        guard let window else { return false }
+        return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+    }
+
     package init(store: AppStore) {
         self.store = store
         super.init()
@@ -31,6 +36,7 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
         let win = ensureWindow()
         win.level = store.workbenchPinned ? .floating : .normal
         NSApp.activate()
+        if win.isMiniaturized { win.deminiaturize(nil) }
         win.makeKeyAndOrderFront(nil)
         store.workbenchOpen = true
         installMonitors()

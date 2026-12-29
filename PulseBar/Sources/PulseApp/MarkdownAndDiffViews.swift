@@ -75,6 +75,7 @@ package enum LampRenderer {
 
 package struct StatusDotBadge: View {
     let status: SessionStatus
+    let l10n: L10n
 
     package var body: some View {
         ZStack {
@@ -89,18 +90,17 @@ package struct StatusDotBadge: View {
             case .working:
                 Circle()
                     .strokeBorder(Color.green, lineWidth: 1.8)
-                    .background(Circle().fill(Color(nsColor: .windowBackgroundColor)))
             case .idle(.discovered):
                 Circle()
                     .strokeBorder(Color.secondary.opacity(0.7), style: StrokeStyle(lineWidth: 1.2, dash: [2, 1.5]))
-                    .background(Circle().fill(Color(nsColor: .windowBackgroundColor)))
             case .idle:
                 Circle()
                     .strokeBorder(Color.secondary.opacity(0.8), lineWidth: 1.3)
-                    .background(Circle().fill(Color(nsColor: .windowBackgroundColor)))
             }
         }
         .frame(width: 10, height: 10)
+        .accessibilityElement()
+        .accessibilityLabel(l10n.statusBadge(status))
     }
 }
 
@@ -108,32 +108,32 @@ package struct StatusDotBadge: View {
 
 package struct MarkdownMessageView: View {
     let text: String
-    let isError: Bool
+    let l10n: L10n
 
     @State private var copiedBlockIndex: Int?
 
-    package init(text: String, isError: Bool = false) {
+    package init(text: String, l10n: L10n) {
         self.text = text
-        self.isError = isError
+        self.l10n = l10n
     }
 
     package var body: some View {
         let blocks = MarkdownBlockCache.blocks(for: text)
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 11) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { idx, block in
                 switch block {
                 case .heading(let level, let content):
                     Text(inlineAttributed(content))
-                        .font(level == 1 ? .system(size: 14.5, weight: .semibold) : (level == 2 ? .system(size: 13.5, weight: .semibold) : .system(size: 12.5, weight: .semibold)))
-                        .foregroundStyle(isError ? Color.orange : Color.primary)
+                        .font(level == 1 ? Font.title3.weight(.semibold) : Font.headline)
+                        .accessibilityAddTraits(.isHeader)
                         .textSelection(.enabled)
                         .padding(.top, level <= 2 ? 3 : 1)
 
                 case .codeBlock(let lang, let code):
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(spacing: 6) {
-                            Text(lang.isEmpty ? "code" : lang)
-                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            Text(lang)
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button {
@@ -146,33 +146,26 @@ package struct MarkdownMessageView: View {
                                 }
                             } label: {
                                 Label(
-                                    copiedBlockIndex == idx ? "Copied" : "Copy",
+                                    copiedBlockIndex == idx ? l10n.copied : l10n.copyText,
                                     systemImage: copiedBlockIndex == idx ? "checkmark" : "doc.on.doc"
                                 )
-                                .font(.system(size: 10, weight: .medium))
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(Color.primary.opacity(0.04))
-
-                        Divider().opacity(0.35)
-
                         ScrollView(.horizontal, showsIndicators: true) {
                             Text(SyntaxHighlighter.highlight(code, language: lang))
-                                .font(.system(size: 11.5, design: .monospaced))
+                                .font(.callout.monospaced())
                                 .textSelection(.enabled)
-                                .padding(10)
+                                .padding(.horizontal, 10)
+                                .padding(.bottom, 10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .background(Color(nsColor: .textBackgroundColor).opacity(0.9), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
-                    )
+                    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                 case .table(let headers, let rows):
                     ScrollView(.horizontal, showsIndicators: true) {
@@ -180,7 +173,7 @@ package struct MarkdownMessageView: View {
                             HStack(spacing: 0) {
                                 ForEach(Array(headers.enumerated()), id: \.offset) { colIdx, cell in
                                     Text(inlineAttributed(cell))
-                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .font(.callout.weight(.semibold))
                                         .padding(.horizontal, 9)
                                         .padding(.vertical, 6)
                                         .frame(minWidth: 90, alignment: .leading)
@@ -197,7 +190,7 @@ package struct MarkdownMessageView: View {
                                     ForEach(0..<headers.count, id: \.self) { colIdx in
                                         let cell = colIdx < row.count ? row[colIdx] : ""
                                         Text(inlineAttributed(cell))
-                                            .font(.system(size: 11.5))
+                                            .font(.callout)
                                             .textSelection(.enabled)
                                             .padding(.horizontal, 9)
                                             .padding(.vertical, 5)
@@ -220,10 +213,10 @@ package struct MarkdownMessageView: View {
                 case .blockquote(let content):
                     HStack(alignment: .top, spacing: 8) {
                         RoundedRectangle(cornerRadius: 1.5)
-                            .fill(Color.accentColor.opacity(0.55))
+                            .fill(.quaternary)
                             .frame(width: 2.5)
                         Text(inlineAttributed(content))
-                            .font(.system(size: 12))
+                            .font(.body)
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
@@ -233,11 +226,10 @@ package struct MarkdownMessageView: View {
                 case .bullet(let indent, let marker, let content):
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(marker)
-                            .font(.system(size: 12, design: marker == "•" ? .default : .monospaced))
+                            .font(.body.monospacedDigit())
                             .foregroundStyle(.secondary)
                         Text(inlineAttributed(content))
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(isError ? Color.orange : Color.primary)
+                            .font(.body)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -248,9 +240,8 @@ package struct MarkdownMessageView: View {
 
                 case .paragraph(let content):
                     Text(inlineAttributed(content))
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(isError ? Color.orange : Color.primary)
-                        .lineSpacing(2.8)
+                        .font(.body)
+                        .lineSpacing(3)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -515,8 +506,6 @@ package struct NativeDiffView: NSViewRepresentable {
     let selectedFile: String?
     let hunkNonce: Int
     let hunkDelta: Int
-    let scrollToFilePath: String?
-    let scrollToFileNonce: Int
     let onHunkStateChange: (@MainActor (Int, Int) -> Void)?
     let onOpenLine: (@MainActor (String, Int) -> Void)?
 
@@ -525,8 +514,6 @@ package struct NativeDiffView: NSViewRepresentable {
         selectedFile: String?,
         hunkNonce: Int = 0,
         hunkDelta: Int = 0,
-        scrollToFilePath: String? = nil,
-        scrollToFileNonce: Int = 0,
         onHunkStateChange: (@MainActor (Int, Int) -> Void)? = nil,
         onOpenLine: (@MainActor (String, Int) -> Void)? = nil
     ) {
@@ -534,8 +521,6 @@ package struct NativeDiffView: NSViewRepresentable {
         self.selectedFile = selectedFile
         self.hunkNonce = hunkNonce
         self.hunkDelta = hunkDelta
-        self.scrollToFilePath = scrollToFilePath
-        self.scrollToFileNonce = scrollToFileNonce
         self.onHunkStateChange = onHunkStateChange
         self.onOpenLine = onOpenLine
     }
@@ -544,10 +529,8 @@ package struct NativeDiffView: NSViewRepresentable {
         var lastPatch: String = ""
         var lastFile: String?
         var hunkRanges: [NSRange] = []
-        var fileHeaderRanges: [String: NSRange] = [:]
         var currentHunkIndex: Int = -1
         var lastHunkNonce: Int = 0
-        var lastFileScrollNonce: Int = 0
     }
 
     package func makeCoordinator() -> Coordinator {
@@ -566,6 +549,8 @@ package struct NativeDiffView: NSViewRepresentable {
         let textView = DiffTextView()
         textView.isEditable = false
         textView.isSelectable = true
+        textView.usesFindBar = true
+        textView.isIncrementalSearchingEnabled = true
         textView.drawsBackground = true
         textView.backgroundColor = NSColor.textBackgroundColor
         textView.isHorizontallyResizable = true
@@ -610,7 +595,6 @@ package struct NativeDiffView: NSViewRepresentable {
             let filtered = selectedFile.map { TurnDiff.section(of: patch, path: $0) } ?? patch
             let parsed = Self.buildRenderedDiff(diff: filtered)
             coord.hunkRanges = parsed.hunkRanges
-            coord.fileHeaderRanges = parsed.fileHeaderRanges
             coord.currentHunkIndex = -1
             textView.lineMeta = parsed.lines
             ruler.lineMeta = parsed.lines
@@ -622,14 +606,6 @@ package struct NativeDiffView: NSViewRepresentable {
             let total = parsed.hunkRanges.count
             if let callback = onHunkStateChange {
                 Task { @MainActor in callback(0, total) }
-            }
-        }
-
-        if scrollToFileNonce != coord.lastFileScrollNonce {
-            coord.lastFileScrollNonce = scrollToFileNonce
-            if let targetFile = scrollToFilePath, let range = coord.fileHeaderRanges[targetFile] {
-                scrollView.show(range, in: textView)
-                textView.showFindIndicator(for: range)
             }
         }
 
@@ -655,175 +631,72 @@ package struct NativeDiffView: NSViewRepresentable {
 
     // MARK: - Line Metadata & Intra-Line Word-Diff Colorizer
 
-    enum DiffLineKind {
-        case fileHeader
-        case hunkHeader
-        case added
-        case removed
-        case context
-        case meta
-    }
-
     struct DiffLineMeta {
         let charRange: NSRange
-        let oldLine: Int?
-        let newLine: Int?
-        let kind: DiffLineKind
-        let filePath: String?
+        let kind: DiffLine.Kind
+        let number: Int?
+        let filePath: String
     }
 
     private struct RenderedDiff {
         let attributed: NSAttributedString
         let lines: [DiffLineMeta]
         let hunkRanges: [NSRange]
-        let fileHeaderRanges: [String: NSRange]
     }
 
     private static func buildRenderedDiff(diff: String) -> RenderedDiff {
-        let font = NSFont.monospacedSystemFont(ofSize: 12.0, weight: .regular)
-        let boldFont = NSFont.monospacedSystemFont(ofSize: 12.0, weight: .semibold)
+        let l10n = L10n()
+        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let title = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let code: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
+        let quiet: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.tertiaryLabelColor]
+        let lines = DiffLine.lines(of: diff)
         let result = NSMutableAttributedString()
-        var lineMetas: [DiffLineMeta] = []
+        var metas: [DiffLineMeta] = []
         var hunks: [NSRange] = []
-        var fileHeaders: [String: NSRange] = [:]
-
-        let addEmphasis = NSColor.systemGreen.withAlphaComponent(0.28)
-        let delEmphasis = NSColor.systemRed.withAlphaComponent(0.28)
-
-        let rawLines = diff.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var oldLine = 0
-        var newLine = 0
-        var inHunk = false
-        var currentFile: String?
-
-        // Precompute simple 1-to-1 intra-line word-diff emphasis ranges for adjacent `-` / `+` pairs.
-        var emphasisRanges: [Int: NSRange] = [:]
-        var scan = 0
-        while scan + 1 < rawLines.count {
-            let cur = rawLines[scan]
-            let nxt = rawLines[scan + 1]
-            if cur.hasPrefix("-") && !cur.hasPrefix("---") && nxt.hasPrefix("+") && !nxt.hasPrefix("+++") {
-                if let (delR, addR) = computeChangedSpan(old: cur, new: nxt) {
-                    emphasisRanges[scan] = delR
-                    emphasisRanges[scan + 1] = addR
-                }
-                scan += 2
-            } else {
-                scan += 1
+        metas.reserveCapacity(lines.count)
+        result.beginEditing()
+        for (index, line) in lines.enumerated() {
+            let attributes: [NSAttributedString.Key: Any]
+            let text: String
+            switch line.kind {
+            case .file:
+                text = line.text
+                attributes = [.font: title, .foregroundColor: NSColor.labelColor]
+            case .hunk:
+                text = line.text.isEmpty ? "⋯" : "⋯ " + line.text
+                attributes = quiet
+            case .noText:
+                text = l10n.noTextChange
+                attributes = quiet
+            case .noNewline:
+                text = l10n.noNewlineAtEnd
+                attributes = quiet
+            case .added, .removed, .context:
+                text = line.text
+                attributes = code
+            }
+            let start = result.length
+            result.append(NSAttributedString(string: index + 1 < lines.count ? text + "\n" : text, attributes: attributes))
+            if line.kind == .added || line.kind == .removed {
+                let color: NSColor = line.kind == .added ? .systemGreen : .systemRed
+                result.addAttribute(.foregroundColor, value: color, range: NSRange(location: start, length: 1))
+            }
+            let range = NSRange(location: start, length: result.length - start)
+            if line.kind == .hunk { hunks.append(range) }
+            metas.append(DiffLineMeta(charRange: range, kind: line.kind, number: line.number, filePath: line.path))
+            // A line and the one that took its place: the part that differs stands out.
+            if line.kind == .added, index > 0, lines[index - 1].kind == .removed, index < 2 || lines[index - 2].kind != .removed,
+               let (removed, added) = computeChangedSpan(old: lines[index - 1].text, new: line.text)
+            {
+                result.addAttribute(.backgroundColor, value: NSColor.systemRed.withAlphaComponent(0.28),
+                                    range: NSRange(location: metas[index - 1].charRange.location + removed.location, length: removed.length))
+                result.addAttribute(.backgroundColor, value: NSColor.systemGreen.withAlphaComponent(0.28),
+                                    range: NSRange(location: start + added.location, length: added.length))
             }
         }
-
-        for (idx, text) in rawLines.enumerated() {
-            let newline = idx + 1 < rawLines.count ? "\n" : ""
-            let startLoc = result.length
-            let fullLine = text + newline
-            let lineLen = (fullLine as NSString).length
-            let lineRange = NSRange(location: startLoc, length: lineLen)
-
-            if text.hasPrefix("diff --git ") {
-                inHunk = false
-                if let bRange = text.range(of: " b/") {
-                    currentFile = String(text[bRange.upperBound...])
-                    fileHeaders[currentFile!] = lineRange
-                }
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: boldFont,
-                    .foregroundColor: NSColor.labelColor,
-                ]
-                result.append(NSAttributedString(string: fullLine, attributes: attrs))
-                lineMetas.append(DiffLineMeta(charRange: lineRange, oldLine: nil, newLine: nil, kind: .fileHeader, filePath: currentFile))
-                continue
-            }
-
-            if text.hasPrefix("+++ ") || text.hasPrefix("--- ") || text.hasPrefix("index ") || text.hasPrefix("new file") || text.hasPrefix("deleted file") {
-                inHunk = false
-                if text.hasPrefix("+++ b/") {
-                    let p = String(text.dropFirst(6))
-                    currentFile = p
-                    if fileHeaders[p] == nil { fileHeaders[p] = lineRange }
-                }
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .foregroundColor: NSColor.tertiaryLabelColor,
-                ]
-                result.append(NSAttributedString(string: fullLine, attributes: attrs))
-                lineMetas.append(DiffLineMeta(charRange: lineRange, oldLine: nil, newLine: nil, kind: .meta, filePath: currentFile))
-                continue
-            }
-
-            if text.hasPrefix("@@") {
-                if let (o, n) = parseHunkHeader(text) {
-                    oldLine = o
-                    newLine = n
-                    inHunk = true
-                }
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .foregroundColor: NSColor.systemBlue,
-                ]
-                result.append(NSAttributedString(string: fullLine, attributes: attrs))
-                hunks.append(lineRange)
-                lineMetas.append(DiffLineMeta(charRange: lineRange, oldLine: nil, newLine: nil, kind: .hunkHeader, filePath: currentFile))
-                continue
-            }
-
-            if inHunk {
-                let kind: DiffLineKind
-                let oNum: Int?
-                let nNum: Int?
-                let fg: NSColor
-                if text.hasPrefix("+") {
-                    kind = .added
-                    oNum = nil
-                    nNum = newLine
-                    newLine += 1
-                    fg = NSColor.labelColor
-                } else if text.hasPrefix("-") {
-                    kind = .removed
-                    oNum = oldLine
-                    nNum = nil
-                    oldLine += 1
-                    fg = NSColor.labelColor
-                } else if text.hasPrefix("\\") {
-                    kind = .meta
-                    oNum = nil
-                    nNum = nil
-                    fg = NSColor.tertiaryLabelColor
-                } else {
-                    kind = .context
-                    oNum = oldLine
-                    nNum = newLine
-                    oldLine += 1
-                    newLine += 1
-                    fg = NSColor.labelColor
-                }
-
-                let attrLine = NSMutableAttributedString(string: fullLine, attributes: [
-                    .font: font,
-                    .foregroundColor: fg,
-                ])
-                // Subtle sign tint for leading +/-
-                if kind == .added && attrLine.length > 0 {
-                    attrLine.addAttribute(.foregroundColor, value: NSColor.systemGreen, range: NSRange(location: 0, length: 1))
-                } else if kind == .removed && attrLine.length > 0 {
-                    attrLine.addAttribute(.foregroundColor, value: NSColor.systemRed, range: NSRange(location: 0, length: 1))
-                }
-                // Apply intra-line word-diff emphasis
-                if let emp = emphasisRanges[idx], emp.location + emp.length <= attrLine.length {
-                    let bg = (kind == .added) ? addEmphasis : delEmphasis
-                    attrLine.addAttribute(.backgroundColor, value: bg, range: emp)
-                }
-                result.append(attrLine)
-                lineMetas.append(DiffLineMeta(charRange: lineRange, oldLine: oNum, newLine: nNum, kind: kind, filePath: currentFile))
-            } else {
-                result.append(NSAttributedString(string: fullLine, attributes: [
-                    .font: font,
-                    .foregroundColor: NSColor.labelColor,
-                ]))
-                lineMetas.append(DiffLineMeta(charRange: lineRange, oldLine: nil, newLine: nil, kind: .meta, filePath: currentFile))
-            }
-        }
-        return RenderedDiff(attributed: result, lines: lineMetas, hunkRanges: hunks, fileHeaderRanges: fileHeaders)
+        result.endEditing()
+        return RenderedDiff(attributed: result, lines: metas, hunkRanges: hunks)
     }
 
     private static func computeChangedSpan(old: String, new: String) -> (NSRange, NSRange)? {
@@ -848,18 +721,6 @@ package struct NativeDiffView: NSViewRepresentable {
         // Skip if almost the entire line changed (noise).
         if oldLen == oldNS.length - 1 && newLen == newNS.length - 1 { return nil }
         return (NSRange(location: prefix, length: oldLen), NSRange(location: prefix, length: newLen))
-    }
-
-    private static func parseHunkHeader(_ header: String) -> (Int, Int)? {
-        let pattern = #"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: header, range: NSRange(header.startIndex..<header.endIndex, in: header)),
-              let oldRange = Range(match.range(at: 1), in: header),
-              let newRange = Range(match.range(at: 2), in: header),
-              let oldVal = Int(header[oldRange]),
-              let newVal = Int(header[newRange])
-        else { return nil }
-        return (oldVal, newVal)
     }
 }
 
@@ -943,9 +804,8 @@ private final class DiffTextView: NSTextView {
             switch meta.kind {
             case .added: fillColor = NSColor.systemGreen.withAlphaComponent(0.11)
             case .removed: fillColor = NSColor.systemRed.withAlphaComponent(0.12)
-            case .hunkHeader: fillColor = NSColor.systemBlue.withAlphaComponent(0.08)
-            case .fileHeader: fillColor = NSColor.controlAccentColor.withAlphaComponent(0.06)
-            case .context, .meta: fillColor = nil
+            case .file: fillColor = NSColor.labelColor.withAlphaComponent(0.06)
+            case .hunk, .context, .noText, .noNewline: fillColor = nil
             }
             guard let fillColor else { continue }
 
@@ -961,8 +821,8 @@ private final class DiffTextView: NSTextView {
     }
 }
 
-/// Separate non-copyable dual-column line-number gutter (`NSRulerView`).
-/// Clicking any line number opens that exact file & line in the running editor!
+/// Line numbers beside the code, never in what is copied: where a line is now, or was if it is gone.
+/// Clicking one opens that line in the running editor.
 @MainActor
 private final class DiffLineNumberRulerView: NSRulerView {
     weak var textView: DiffTextView?
@@ -976,7 +836,7 @@ private final class DiffLineNumberRulerView: NSRulerView {
         self.textView = textView
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         self.clientView = textView
-        self.ruleThickness = 78
+        self.ruleThickness = 52
         // Views do not clip by default since macOS 14, and the ruler is asked to draw past its own edge:
         // unclipped, its background would cover the code beside it.
         self.clipsToBounds = true
@@ -999,10 +859,6 @@ private final class DiffLineNumberRulerView: NSRulerView {
     override func drawHashMarksAndLabels(in rect: NSRect) {
         NSColor.textBackgroundColor.setFill()
         rect.intersection(bounds).fill()
-
-        // Right border separator
-        NSColor.separatorColor.withAlphaComponent(0.45).setFill()
-        NSRect(x: bounds.maxX - 0.5, y: rect.minY, width: 0.5, height: rect.height).fill()
 
         guard let tv = textView, let lm = tv.layoutManager, let tc = tv.textContainer, !lineMeta.isEmpty else { return }
 
@@ -1039,23 +895,21 @@ private final class DiffLineNumberRulerView: NSRulerView {
             let h = frag.height
 
             let bg: NSColor? = switch meta.kind {
-            case .added: NSColor.systemGreen.withAlphaComponent(0.14)
-            case .removed: NSColor.systemRed.withAlphaComponent(0.15)
-            case .hunkHeader: NSColor.systemBlue.withAlphaComponent(0.10)
-            case .fileHeader: NSColor.controlAccentColor.withAlphaComponent(0.08)
-            case .context, .meta: nil
+            case .added: NSColor.systemGreen.withAlphaComponent(0.11)
+            case .removed: NSColor.systemRed.withAlphaComponent(0.12)
+            case .file: NSColor.labelColor.withAlphaComponent(0.06)
+            case .hunk, .context, .noText, .noNewline: nil
             }
             if let bg {
                 bg.setFill()
-                NSRect(x: 0, y: y, width: ruleThickness - 0.5, height: h).fill()
+                NSRect(x: 0, y: y, width: bounds.width, height: h).fill()
             }
 
-            let oldStr = meta.oldLine.map { String(format: "%4d", $0) } ?? "    "
-            let newStr = meta.newLine.map { String(format: "%4d", $0) } ?? "    "
-            let label = "\(oldStr) \(newStr)" as NSString
+            guard let number = meta.number else { continue }
+            let label = String(number) as NSString
             let textSize = label.size(withAttributes: attrs)
             let drawY = y + (h - textSize.height) / 2
-            label.draw(at: NSPoint(x: 6, y: drawY), withAttributes: attrs)
+            label.draw(at: NSPoint(x: bounds.width - textSize.width - 8, y: drawY), withAttributes: attrs)
         }
     }
 
@@ -1067,12 +921,12 @@ private final class DiffLineNumberRulerView: NSRulerView {
         let targetY = pt.y + visibleRect.minY - inset.y
 
         for meta in lineMeta {
-            guard let file = meta.filePath, let line = meta.newLine ?? meta.oldLine else { continue }
+            guard let line = meta.number else { continue }
             let glyphRange = lm.glyphRange(forCharacterRange: meta.charRange, actualCharacterRange: nil)
             if glyphRange.length == 0 { continue }
             let frag = lm.lineFragmentRect(forGlyphAt: glyphRange.location, effectiveRange: nil)
             if targetY >= frag.minY && targetY <= frag.maxY {
-                onOpenLine(file, line)
+                onOpenLine(meta.filePath, line)
                 return
             }
         }

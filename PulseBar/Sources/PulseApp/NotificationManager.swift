@@ -27,7 +27,10 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
     private static let actionSeen = "PULSE_SEEN"
     private static let actionMarkAllSeen = "PULSE_MARK_ALL_SEEN"
 
-    package private(set) var authState: NotificationAuthState = .unknown
+    private var authState: NotificationAuthState = .unknown {
+        didSet { if authState != oldValue { onAuthChange?(authState) } }
+    }
+    package var onAuthChange: ((NotificationAuthState) -> Void)?
     package var onAction: ((_ action: BannerAction, _ sessionKey: SessionKey?) -> Void)?
 
     private let l10n = L10n()
@@ -35,7 +38,8 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
     private var nextAllowedAttemptMs: Int64 = 0
 
     package enum BannerAction: Sendable {
-        case openOrJump
+        case open
+        case goToTerminal
         case dismissWait
         case markSeen
         case markAllSeen
@@ -200,6 +204,8 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
 
         let mapped: BannerAction
         switch actionID {
+        case Self.actionGo:
+            mapped = .goToTerminal
         case Self.actionDismiss:
             mapped = .dismissWait
         case Self.actionSeen:
@@ -207,7 +213,7 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
         case Self.actionMarkAllSeen:
             mapped = .markAllSeen
         default:
-            mapped = .openOrJump
+            mapped = .open
         }
 
         await MainActor.run {

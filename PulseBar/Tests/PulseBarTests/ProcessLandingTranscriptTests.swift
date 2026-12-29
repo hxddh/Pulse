@@ -177,4 +177,22 @@ struct ProcessLandingTranscriptTests {
         }
         #expect(installer.inspectCLISymlink() == .notInstalled)
     }
+
+    @Test("How a long Codex turn stands is read from the end of its file, not from an earlier turn at the start")
+    func anEarlierEndIsNotThisTurns() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("pulse-long-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let rollout = home.appendingPathComponent(".codex/sessions/2026/12/rollout-long-1.jsonl")
+        try FileManager.default.createDirectory(at: rollout.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let filler = #"{"type":"other","text":""# + String(repeating: "x", count: 1_000) + "\"}\n"
+        try (
+            #"{"type":"user_message","message":"First"}"# + "\n" + #"{"type":"task_complete","last_agent_message":"ANSWER ONE"}"# + "\n"
+                + String(repeating: filler, count: 40) + #"{"type":"user_message","message":"Second"}"# + "\n"
+                + String(repeating: filler, count: 300)
+        ).write(to: rollout, atomically: true, encoding: .utf8)
+        let probe = TranscriptEnricher.probeActiveRun(agent: .codex, sessionID: "long-1", cwd: "/tmp/p", homeDirectory: home)
+        #expect(probe != nil)
+        #expect(probe?.completedSummary == nil)
+        #expect(probe?.failedError == nil)
+    }
 }

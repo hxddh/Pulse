@@ -66,12 +66,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.onTogglePanel = { [weak status] in
             status?.togglePanel()
         }
-        store.onOpenPanel = { [weak status] key in
-            status?.openPanel(selectKey: key)
+        store.onClosePanel = { [weak status] backToApp in
+            status?.closePanel(backToApp: backToApp)
         }
-        store.onClosePanel = { [weak status] in
-            status?.closePanel()
-        }
+        store.isWorkbenchOnScreen = { [weak workbench] in workbench?.isOnScreen ?? false }
         store.onOpenWorkbench = { [weak workbench] key, tab in
             workbench?.open(selectKey: key, tab: tab)
         }
@@ -122,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func installMainMenu() {
         let mainMenu = NSMenu()
+        let l = store.l10n
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "Pulse")
@@ -139,26 +138,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Complete standard Edit menu so Undo/Redo/Cut/Copy/Paste/Select All work natively in every text field & viewer.
         let editMenuItem = NSMenuItem()
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
-        let redo = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        let editMenu = NSMenu(title: l.isZh ? "编辑" : "Edit")
+        editMenu.addItem(NSMenuItem(title: l.isZh ? "撤销" : "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        let redo = NSMenuItem(title: l.isZh ? "重做" : "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(redo)
         editMenu.addItem(.separator())
-        editMenu.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
-        editMenu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
-        editMenu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
-        editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editMenu.addItem(NSMenuItem(title: l.isZh ? "剪切" : "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        editMenu.addItem(NSMenuItem(title: l.isZh ? "拷贝" : "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        editMenu.addItem(NSMenuItem(title: l.isZh ? "粘贴" : "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        editMenu.addItem(NSMenuItem(title: l.isZh ? "全选" : "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editMenu.addItem(.separator())
+        let find = NSMenuItem(title: l.isZh ? "查找…" : "Find…", action: #selector(NSTextView.performTextFinderAction(_:)), keyEquivalent: "f")
+        find.tag = NSTextFinder.Action.showFindInterface.rawValue
+        editMenu.addItem(find)
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
         let windowMenuItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "Window")
+        let windowMenu = NSMenu(title: l.isZh ? "窗口" : "Window")
         let wbItem = NSMenuItem(title: store.l10n.openWorkbench, action: #selector(openWorkbenchWindow), keyEquivalent: "1")
         wbItem.target = self
         windowMenu.addItem(wbItem)
         windowMenu.addItem(.separator())
-        windowMenu.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        windowMenu.addItem(NSMenuItem(title: l.isZh ? "关闭" : "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 

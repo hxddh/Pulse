@@ -450,7 +450,7 @@ package final class HookInstaller: @unchecked Sendable {
 
     private func installUnlocked(_ agent: AgentID) throws {
         let contract = AgentRegistry.contract(for: agent)
-        let configURL = homeDirectory.appendingPathComponent(contract.configPath)
+        let configURL = Self.target(of: homeDirectory.appendingPathComponent(contract.configPath))
         try FileManager.default.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         let existed = FileManager.default.fileExists(atPath: configURL.path)
@@ -483,12 +483,9 @@ package final class HookInstaller: @unchecked Sendable {
         case .versionedJSON:
             var root = try original.map(JSONPatcher.parseObject) ?? [:]
             root["version"] = root["version"] ?? 1
-            var hooks = (root["hooks"] as? [String: Any]) ?? [:]
+            var hooks = stripPulseHooks(try Self.hooks(in: root, for: contract))
             for ev in contract.events {
                 var arr = (hooks[ev.name] as? [[String: Any]]) ?? []
-                arr.removeAll { item in
-                    (item["command"] as? String).map(JSONPatcher.isPulseCommand) ?? false
-                }
                 let cmd = "\(JSONPatcher.shellQuote(launcherURL.path)) \(agent.rawValue) \(ev.name)"
                 arr.append(["command": cmd])
                 hooks[ev.name] = arr
@@ -498,9 +495,8 @@ package final class HookInstaller: @unchecked Sendable {
 
         case .nestedJSON(let asyncEntries, let syncEvents, let timeouts):
             var root = try original.map(JSONPatcher.parseObject) ?? [:]
-            var hooks = (root["hooks"] as? [String: Any]) ?? [:]
             // Strip any previous Pulse entries cleanly (keeping user hooks in shared groups intact!).
-            hooks = stripPulseNestedHooks(hooks)
+            var hooks = stripPulseHooks(try Self.hooks(in: root, for: contract))
 
             for ev in contract.events {
                 var arr = (hooks[ev.name] as? [[String: Any]]) ?? []
@@ -524,16 +520,13 @@ package final class HookInstaller: @unchecked Sendable {
             newContent = try JSONPatcher.serialize(root, bom: bom, crlf: crlf)
         }
 
-        // Preserve original ledger baseline if already installed before!
         var ledger = loadLedgerUnlocked()
-        let prior = ledger.entries[agent.rawValue]
-        let preservedExisted = prior?.existedBefore ?? existed
-        let preservedOriginal = prior?.originalContent ?? original
+        let baseline = try beforePulse(original, contract: contract, entry: ledger.entries[agent.rawValue])
 
-        try writeAtomic(newContent, to: configURL, mode: 0o644)
+        try writeAtomic(newContent, to: configURL, mode: Self.mode(of: configURL))
         ledger.entries[agent.rawValue] = InstallLedgerEntry(
-            existedBefore: preservedExisted,
-            originalContent: preservedOriginal,
+            existedBefore: baseline != nil,
+            originalContent: baseline,
             writtenContent: newContent
         )
         try saveLedgerUnlocked(ledger)
@@ -541,72 +534,73 @@ package final class HookInstaller: @unchecked Sendable {
 
     private func uninstallUnlocked(_ agent: AgentID) throws {
         let contract = AgentRegistry.contract(for: agent)
-        let configURL = homeDirectory.appendingPathComponent(contract.configPath)
+        let configURL = Self.target(of: homeDirectory.appendingPathComponent(contract.configPath))
         var ledger = loadLedgerUnlocked()
-        let entry = ledger.entries[agent.rawValue]
 
-        guard FileManager.default.fileExists(atPath: configURL.path) else {
-            ledger.entries.removeValue(forKey: agent.rawValue)
-            try? saveLedgerUnlocked(ledger)
-            return
-        }
-
-        let current = try String(contentsOf: configURL, encoding: .utf8)
-
-        // Exact byte-for-byte restore if untouched since Pulse wrote it!
-        if let entry, current == entry.writtenContent {
-            if entry.existedBefore, let orig = entry.originalContent {
-                try writeAtomic(orig, to: configURL, mode: 0o644)
+        if FileManager.default.fileExists(atPath: configURL.path) {
+            let current = try String(contentsOf: configURL, encoding: .utf8)
+            if let left = try beforePulse(current, contract: contract, entry: ledger.entries[agent.rawValue]) {
+                if left != current { try writeAtomic(left, to: configURL, mode: Self.mode(of: configURL)) }
             } else {
                 try FileManager.default.removeItem(at: configURL)
             }
-            ledger.entries.removeValue(forKey: agent.rawValue)
-            try saveLedgerUnlocked(ledger)
-            return
         }
-
-        // User edited the file since install: remove ONLY Pulse's entries cleanly.
-        switch contract.format {
-        case .jsModule:
-            if current.contains("PULSE_HOOK") {
-                try FileManager.default.removeItem(at: configURL)
-            }
-        case .ownedExecJSON:
-            if current.contains(launcherURL.path) || current.contains("pulse-hook") {
-                try FileManager.default.removeItem(at: configURL)
-            }
-        case .versionedJSON:
-            let (bom, _) = JSONPatcher.splitBOM(current)
-            let crlf = current.contains("\r\n")
-            var root = try JSONPatcher.parseObject(current)
-            if var hooks = root["hooks"] as? [String: Any] {
-                for (eventName, val) in hooks {
-                    if var arr = val as? [[String: Any]] {
-                        arr.removeAll { ($0["command"] as? String).map(JSONPatcher.isPulseCommand) ?? false }
-                        hooks[eventName] = arr.isEmpty ? nil : arr
-                    }
-                }
-                root["hooks"] = hooks.isEmpty ? nil : hooks
-                let updated = try JSONPatcher.serialize(root, bom: bom, crlf: crlf)
-                try writeAtomic(updated, to: configURL, mode: 0o644)
-            }
-        case .nestedJSON:
-            let (bom, _) = JSONPatcher.splitBOM(current)
-            let crlf = current.contains("\r\n")
-            var root = try JSONPatcher.parseObject(current)
-            if let hooks = root["hooks"] as? [String: Any] {
-                let cleaned = stripPulseNestedHooks(hooks)
-                root["hooks"] = cleaned.isEmpty ? nil : cleaned
-                let updated = try JSONPatcher.serialize(root, bom: bom, crlf: crlf)
-                try writeAtomic(updated, to: configURL, mode: 0o644)
-            }
-        }
-
         ledger.entries.removeValue(forKey: agent.rawValue)
         try saveLedgerUnlocked(ledger)
     }
 
-    private func stripPulseNestedHooks(_ hooks: [String: Any]) -> [String: Any] {
+    /// What uninstalling gives back: byte for byte the file as it was before Pulse, as long as nobody has edited it
+    /// since; else the file as it is now, without Pulse. Nil when that is no file.
+    private func beforePulse(_ current: String?, contract: AgentContract, entry: InstallLedgerEntry?) throws -> String? {
+        let untouched = entry != nil && entry?.writtenContent == current
+        return try (untouched ? entry?.originalContent : current)
+            .flatMap { try withoutPulse($0, contract: contract, prior: entry) }
+    }
+
+    /// The file with Pulse's entries taken out, untouched when it has none; nil when nothing else is in it.
+    private func withoutPulse(_ text: String, contract: AgentContract, prior: InstallLedgerEntry?) throws -> String? {
+        switch contract.format {
+        case .jsModule:
+            return text.contains("PULSE_HOOK") ? nil : text
+        case .ownedExecJSON:
+            return text.contains("pulse-hook") ? nil : text
+        case .versionedJSON, .nestedJSON:
+            guard text.contains("pulse-hook") else { return text }
+            var root = try JSONPatcher.parseObject(text)
+            let hooks = stripPulseHooks((root["hooks"] as? [String: Any]) ?? [:])
+            root["hooks"] = hooks.isEmpty ? nil : hooks
+            // A file Pulse made goes with it, unless the person has put something in it.
+            if prior?.existedBefore == false, root.keys.allSatisfy({ $0 == "version" }) { return nil }
+            return try JSONPatcher.serialize(root, bom: JSONPatcher.splitBOM(text).bom, crlf: text.contains("\r\n"))
+        }
+    }
+
+    /// The person's hooks. Throws rather than write over something there that is not a list of hooks.
+    private static func hooks(in root: [String: Any], for contract: AgentContract) throws -> [String: Any] {
+        guard let value = root["hooks"] else { return [:] }
+        guard let hooks = value as? [String: Any],
+              contract.events.allSatisfy({ hooks[$0.name] == nil || hooks[$0.name] is [[String: Any]] })
+        else { throw JSONPatcher.PatchError.hooksNotObject }
+        return hooks
+    }
+
+    /// The file a link leads to, there or not: a settings file kept elsewhere is written there, and the link stays.
+    private static func target(of url: URL) -> URL {
+        var url = url
+        for _ in 0..<16 {
+            guard let next = try? FileManager.default.destinationOfSymbolicLink(atPath: url.path) else { break }
+            url = URL(fileURLWithPath: next, relativeTo: url.deletingLastPathComponent()).standardizedFileURL
+        }
+        return url
+    }
+
+    /// The file's own mode; private for a new one, as these files can hold keys.
+    private static func mode(of url: URL) -> mode_t {
+        var info = stat()
+        return Darwin.lstat(url.path, &info) == 0 ? info.st_mode & 0o777 : 0o600
+    }
+
+    private func stripPulseHooks(_ hooks: [String: Any]) -> [String: Any] {
         var result: [String: Any] = [:]
         for (eventName, value) in hooks {
             guard let groups = value as? [[String: Any]] else {

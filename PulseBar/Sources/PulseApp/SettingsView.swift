@@ -3,17 +3,12 @@ import Observation
 import PulseKit
 import SwiftUI
 
-/// Resizable native macOS 26 Settings window (General · Agents · About) with live tab switching,
-/// custom shortcut recorder, and live relative timestamps.
+/// Settings: General · Agents · About.
 @MainActor
 package final class SettingsWindowController: NSObject, NSWindowDelegate {
     package static let shared = SettingsWindowController()
     private var window: NSWindow?
     private let navState = SettingsNavState()
-
-    package var isOpen: Bool {
-        window?.isVisible ?? false
-    }
 
     package func show(store: AppStore, tab: Int? = nil) {
         if let tab { navState.selectedTab = tab }
@@ -26,13 +21,13 @@ package final class SettingsWindowController: NSObject, NSWindowDelegate {
         let root = SettingsRootView(store: store, navState: navState)
         let hosting = NSHostingController(rootView: root)
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 600, height: 580),
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 560),
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
         win.title = store.l10n.isZh ? "Pulse 设置" : "Pulse Settings"
-        win.minSize = NSSize(width: 540, height: 500)
+        win.minSize = NSSize(width: 520, height: 440)
         win.contentViewController = hosting
         win.delegate = self
         win.isReleasedWhenClosed = false
@@ -57,7 +52,6 @@ private final class SettingsNavState {
 private struct SettingsRootView: View {
     @Bindable var store: AppStore
     @Bindable var navState: SettingsNavState
-    @State private var diagnosticsExpanded = false
     @State private var copiedDiagnostics = false
 
     var body: some View {
@@ -73,10 +67,10 @@ private struct SettingsRootView: View {
                 .tabItem { Label(l.tabAbout, systemImage: "info.circle") }
                 .tag(2)
         }
-        .frame(minWidth: 540, minHeight: 500)
+        .frame(minWidth: 520, minHeight: 440)
     }
 
-    // MARK: - General Tab
+    // MARK: - General
 
     private var generalTab: some View {
         let l = store.l10n
@@ -86,270 +80,186 @@ private struct SettingsRootView: View {
                     get: { store.loginItemStatus == .enabled || store.loginItemStatus == .requiresApproval },
                     set: { store.setLaunchAtLogin($0) }
                 ))
-                if store.loginItemStatus == .requiresApproval {
-                    Text(l.isZh ? "macOS 正在等待你在「系统设置 → 登录项」里允许 Pulse。" : "macOS is waiting for approval in System Settings → Login Items.")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-
-                Toggle(l.globalShortcut, isOn: Binding(
-                    get: { store.settings.shortcutEnabled },
-                    set: { enabled in store.updateSetting { $0.shortcutEnabled = enabled } }
-                ))
+                if store.loginItemStatus == .requiresApproval { warning(l.loginNeedsApproval) }
+                Toggle(l.globalShortcut, isOn: setting(\.shortcutEnabled))
                 if store.settings.shortcutEnabled {
-                    Picker(l.isZh ? "预设快捷键" : "Preset Shortcut", selection: Binding(
-                        get: { store.settings.shortcut },
-                        set: { preset in
-                            store.updateSetting {
-                                $0.shortcut = preset
-                                $0.customShortcut = nil
-                            }
-                        }
-                    )) {
-                        ForEach(ShortcutPreset.allCases, id: \.self) { preset in
-                            Text(preset.label).tag(preset)
-                        }
-                    }
-
                     ShortcutRecorderRow(
-                        customShortcut: store.settings.customShortcut,
+                        label: store.settings.customShortcut?.displayLabel ?? store.settings.shortcut.label,
+                        isDefault: store.settings.customShortcut == nil && store.settings.shortcut == PulseSettings().shortcut,
                         l10n: l,
-                        onRecord: { recorded in
-                            store.updateSetting { $0.customShortcut = recorded }
-                        },
-                        onClear: {
-                            store.updateSetting { $0.customShortcut = nil }
-                        }
-                    )
-
-                    if store.shortcutConflict {
-                        Text(l.isZh ? "该快捷键已被其他应用占用，请更换组合。" : "Shortcut is already in use by another app.")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-                }
-            }
-
-            Section(l.isZh ? "通知与提示音" : "Notifications & Sounds") {
-                HStack {
-                    Text(notificationStatusText)
-                        .foregroundStyle(store.notificationAuth == .denied ? Color.orange : Color.secondary)
-                    Spacer()
-                    if store.notificationAuth == .notDetermined {
-                        Button(l.isZh ? "启用通知" : "Enable") {
-                            store.requestNotificationPermission()
-                        }
-                    } else if store.notificationAuth == .denied {
-                        Button(l.isZh ? "打开系统设置" : "Open Settings") {
-                            if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
-                                NSWorkspace.shared.open(url)
+                        onRecord: { recorded in store.updateSetting { $0.customShortcut = recorded } },
+                        onReset: {
+                            store.updateSetting {
+                                $0.customShortcut = nil
+                                $0.shortcut = PulseSettings().shortcut
                             }
                         }
-                    }
+                    )
+                    if store.shortcutConflict { warning(l.shortcutTaken) }
                 }
-
-                Toggle(l.notifyLongTurns, isOn: Binding(
-                    get: { store.settings.notifyLongTurns },
-                    set: { v in store.updateSetting { $0.notifyLongTurns = v } }
-                ))
-
-                if store.settings.notifyLongTurns {
-                    Picker(l.isZh ? "长任务通知阈值" : "Long-turn threshold", selection: Binding(
-                        get: { store.settings.longTurnThresholdSec },
-                        set: { sec in store.updateSetting { $0.longTurnThresholdSec = sec } }
-                    )) {
-                        Text(l.isZh ? "所有完成 (0 秒)" : "Every turn (0s)").tag(0)
-                        Text(l.isZh ? "30 秒" : "30 seconds").tag(30)
-                        Text(l.isZh ? "1 分钟" : "1 minute").tag(60)
-                        Text(l.isZh ? "2 分钟" : "2 minutes").tag(120)
-                        Text(l.isZh ? "5 分钟" : "5 minutes").tag(300)
-                    }
-                }
-
-                Toggle(l.isZh ? "等待权限/输入时播放提示音" : "Play sound on wait alerts", isOn: Binding(
-                    get: { store.settings.notifySound },
-                    set: { v in store.updateSetting { $0.notifySound = v } }
-                ))
-
-                Toggle(l.isZh ? "任务出错时播放提示音" : "Play sound when a turn fails", isOn: Binding(
-                    get: { store.settings.notifyFailureSound },
-                    set: { v in store.updateSetting { $0.notifyFailureSound = v } }
-                ))
             }
 
-            Section(l.isZh ? "审阅" : "Review") {
-                Picker(l.isZh ? "首选打开文件的编辑器（仅限运行中）" : "Preferred running editor for diff files", selection: Binding(
-                    get: { store.settings.preferredEditorBundle },
-                    set: { val in store.updateSetting { $0.preferredEditorBundle = val } }
+            Section(l.notificationsSection) {
+                if store.notificationAuth == .notDetermined {
+                    LabeledContent(l.notificationsNotAsked) { Button(l.turnOn) { store.requestNotificationPermission() } }
+                } else if store.notificationAuth == .denied {
+                    LabeledContent {
+                        openSystemSettings("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+                    } label: {
+                        warning(l.notificationsOff)
+                    }
+                }
+                Picker(l.notifyWhenDone, selection: Binding(
+                    get: { store.settings.notifyLongTurns ? store.settings.longTurnThresholdSec : -1 },
+                    set: { seconds in
+                        store.updateSetting {
+                            $0.notifyLongTurns = seconds >= 0
+                            if seconds >= 0 { $0.longTurnThresholdSec = seconds }
+                        }
+                    }
                 )) {
-                    Text(l.isZh ? "自动（优先宿主编辑器）" : "Auto (host editor first)").tag("")
-                    Text("Cursor").tag("com.todesktop.230313mzl4w4u92")
-                    Text("VS Code").tag("com.microsoft.VSCode")
-                    Text("Windsurf").tag("com.exafunction.windsurf")
-                    Text("Zed").tag("dev.zed.Zed")
-                    Text("Xcode").tag("com.apple.dt.Xcode")
-                    Text("Sublime Text").tag("com.sublimetext.4")
+                    ForEach(Set([0, 60, 300, store.settings.longTurnThresholdSec]).sorted(), id: \.self) { seconds in
+                        Text(l.notifyAfter(seconds: seconds)).tag(seconds)
+                    }
+                    Text(l.never).tag(-1)
                 }
-            }
-
-            Section(l.isZh ? "本地会话补全与窗口定位" : "Enrichment & Window Focus") {
-                Toggle(l.transcriptEnrichment, isOn: Binding(
-                    get: { store.settings.transcriptEnrichment },
-                    set: { v in store.updateSetting { $0.transcriptEnrichment = v } }
+                Toggle(l.notifySoundLabel, isOn: Binding(
+                    get: { store.settings.notifySound || store.settings.notifyFailureSound },
+                    set: { on in
+                        store.updateSetting {
+                            $0.notifySound = on
+                            $0.notifyFailureSound = on
+                        }
+                    }
                 ))
-                Text(l.transcriptEnrichmentHint)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            }
 
-                HStack {
-                    let trusted = TerminalFocus.isAccessibilityTrusted()
-                    Label(
-                        trusted
-                            ? (l.isZh ? "辅助功能已授权（支持按目录精准切窗）" : "Accessibility granted (exact window matching)")
-                            : (l.isZh ? "未授权辅助功能（仅按应用激活 Ghostty/VS Code/Cursor）" : "Accessibility not granted (app-level focus for Ghostty/VS Code)"),
-                        systemImage: trusted ? "checkmark.shield.fill" : "exclamationmark.shield"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(trusted ? Color.green : Color.secondary)
-                    Spacer()
-                    if !trusted {
-                        Button(l.isZh ? "去授权" : "Open Settings") {
-                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                                NSWorkspace.shared.open(url)
-                            }
-                        }
-                        .controlSize(.small)
+            Section(l.openingSection) {
+                Picker(l.editorLabel, selection: setting(\.preferredEditorBundle)) {
+                    Text(l.automatic).tag("")
+                    ForEach(Self.editors.filter { $0.id == store.settings.preferredEditorBundle || Self.isInstalled($0.id) }) {
+                        Text($0.name).tag($0.id)
                     }
+                }
+                LabeledContent {
+                    if TerminalFocus.isAccessibilityTrusted() {
+                        Text(l.allowed).foregroundStyle(.secondary)
+                    } else {
+                        openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                    }
+                } label: {
+                    Text(l.accessibilityLabel)
+                    Text(l.accessibilityHint)
                 }
             }
 
-            Section(l.cliSectionTitle) {
-                HStack {
+            Section {
+                Toggle(isOn: setting(\.transcriptEnrichment)) {
+                    Text(l.transcriptEnrichment)
+                    Text(l.transcriptEnrichmentHint)
+                }
+                LabeledContent {
                     switch store.cliSymlinkState {
-                    case .installed:
-                        Label("~/.local/bin/pulse", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .font(.callout.monospaced())
-                        Spacer()
-                        Button(l.cliRemoveButton) {
-                            store.removeCLISymlink()
-                        }
-                    case .notInstalled:
-                        Text(l.isZh ? "未安装命令行软链" : "CLI symlink not installed")
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button(l.cliInstallButton) {
-                            store.installCLISymlink()
-                        }
-                    case .conflict(let reason):
-                        Text(reason)
-                            .font(.caption)
-                            .foregroundStyle(.orange)
+                    case .installed: Button(l.cliRemoveButton) { store.removeCLISymlink() }
+                    case .notInstalled: Button(l.cliInstallButton) { store.installCLISymlink() }
+                    case .conflict: EmptyView()
+                    }
+                } label: {
+                    Text(l.cliSectionTitle)
+                    if case .conflict = store.cliSymlinkState {
+                        Text(l.cliConflict).foregroundStyle(.orange)
+                    } else {
+                        Text(store.cliSymlinkState == .installed ? l.cliInstalledHint : l.cliHint)
                     }
                 }
-                if case .installed = store.cliSymlinkState, !isLocalBinInPath {
-                    Text(l.isZh
-                        ? "提示：`~/.local/bin` 尚未加入 `$PATH`，可在 `~/.zshrc` 中添加 `export PATH=\"$HOME/.local/bin:$PATH\"`。"
-                        : "Note: `~/.local/bin` is not in `$PATH`. Add `export PATH=\"$HOME/.local/bin:$PATH\"` to `~/.zshrc`.")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-                Text(l.cliHint)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
     }
 
-    private var isLocalBinInPath: Bool {
-        let localBin = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path
-        let pathEnv = ProcessInfo.processInfo.environment["PATH"] ?? ""
-        return pathEnv.split(separator: ":").contains { String($0) == localBin || String($0) == "~/.local/bin" }
+    private struct Editor: Identifiable {
+        let name: String
+        let id: String
     }
 
-    private var notificationStatusText: String {
-        let l = store.l10n
-        switch store.notificationAuth {
-        case .authorized: return l.isZh ? "通知已开启" : "Notifications authorized"
-        case .denied: return l.isZh ? "通知已在系统设置中被关闭" : "Notifications disabled in System Settings"
-        case .notDetermined: return l.isZh ? "尚未授权通知" : "Notifications not yet authorized"
-        case .unknown: return l.isZh ? "通知状态未知" : "Notification status unknown"
+    private static let editors = [
+        Editor(name: "Cursor", id: "com.todesktop.230313mzl4w4u92"), Editor(name: "VS Code", id: "com.microsoft.VSCode"),
+        Editor(name: "Windsurf", id: "com.exafunction.windsurf"), Editor(name: "Zed", id: "dev.zed.Zed"),
+        Editor(name: "Xcode", id: "com.apple.dt.Xcode"), Editor(name: "Sublime Text", id: "com.sublimetext.4"),
+    ]
+
+    private static func isInstalled(_ bundleID: String) -> Bool {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil
+    }
+
+    private func setting<Value: Sendable>(_ path: WritableKeyPath<PulseSettings, Value> & Sendable) -> Binding<Value> {
+        Binding(get: { store.settings[keyPath: path] }, set: { value in store.updateSetting { $0[keyPath: path] = value } })
+    }
+
+    private func warning(_ text: String) -> some View {
+        Text(text)
+            .font(.callout)
+            .foregroundStyle(.orange)
+    }
+
+    private func openSystemSettings(_ address: String) -> some View {
+        Button(store.l10n.openSystemSettings) {
+            if let url = URL(string: address) { NSWorkspace.shared.open(url) }
         }
     }
 
-    // MARK: - Agents Tab (Tier 1 + Tier 2 + Live Timestamps)
+    // MARK: - Agents
 
     private var agentsTab: some View {
         let l = store.l10n
-        let tier1 = store.connections.filter { $0.agent.tier == .tier1 }
-        let tier2 = store.connections.filter { $0.agent.tier == .tier2 }
-
-        return TimelineView(.periodic(from: .now, by: 10)) { context in
+        let isHere = { (agent: AgentConnection) in agent.presentOnMac || agent.state != .notInstalled }
+        return TimelineView(.periodic(from: .now, by: 30)) { context in
             let nowMs = Int64(context.date.timeIntervalSince1970 * 1000)
             Form {
                 Section {
+                    ForEach(store.connections.filter(isHere)) { agentRow($0, nowMs: nowMs) }
+                } header: {
                     HStack {
-                        Text(l.tier1Title).font(.headline)
+                        Text(l.agentsHere)
                         Spacer()
                         Button(l.connectAll) { store.connectAllPresent() }
+                            .controlSize(.small)
                             .disabled(store.isInstallingHooks)
                     }
-                    ForEach(tier1) { conn in
-                        agentRow(conn, nowMs: nowMs)
-                    }
+                } footer: {
+                    if let problem = store.connectionProblem { warning(problem) }
                 }
 
-                Section(l.tier2Title) {
-                    ForEach(tier2) { conn in
-                        agentRow(conn, nowMs: nowMs)
+                if !store.connections.allSatisfy(isHere) {
+                    Section(l.agentsElsewhere) {
+                        Text(store.connections.filter { !isHere($0) }.map(\.agent.displayName).joined(separator: " · "))
+                            .foregroundStyle(.secondary)
                     }
                 }
 
                 Section {
-                    DisclosureGroup(l.diagnosticsSection, isExpanded: $diagnosticsExpanded) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 8) {
-                                Button(l.testConnection) { store.runConnectionTest() }
-                                Button(copiedDiagnostics ? (l.isZh ? "已复制 ✓" : "Copied ✓") : l.copyReport) {
-                                    store.copyDiagnosticsReport()
-                                    copiedDiagnostics = true
-                                    Task {
-                                        try? await Task.sleep(for: .seconds(2))
-                                        copiedDiagnostics = false
-                                    }
-                                }
-                                Spacer()
-                                Button(l.disconnectAll, role: .destructive) { store.disconnectAll() }
-                                    .disabled(store.isInstallingHooks)
-                            }
-                            if let res = store.connectionTestResult {
-                                Text(res)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            ForEach(store.connections.filter { $0.presentOnMac || $0.state != .notInstalled }) { conn in
-                                HStack {
-                                    Text(conn.agent.displayName).font(.caption.weight(.medium))
-                                    if !conn.agent.reportsWaits {
-                                        Text("· \(l.noWaitsSupported)")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    if let ms = conn.diagnostic.lastHeardMs {
-                                        Text("\(conn.diagnostic.lastHeardEvent ?? "event") · \(l.relativeTime(sinceMs: ms, nowMs: nowMs))")
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                    } else {
-                                        Text(l.isZh ? "未收到事件" : "Nothing heard")
-                                            .font(.caption)
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                }
+                    LabeledContent {
+                        Button(l.testConnection) { store.runConnectionTest() }
+                    } label: {
+                        Text(l.testConnectionLabel)
+                        if let result = store.connectionTestResult { Text(result) }
+                    }
+                    LabeledContent(l.reportLabel) {
+                        Button(copiedDiagnostics ? l.copied : l.copyText) {
+                            store.copyDiagnosticsReport()
+                            copiedDiagnostics = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(2))
+                                copiedDiagnostics = false
                             }
                         }
-                        .padding(.top, 6)
+                    }
+                    LabeledContent {
+                        Button(l.disconnectAll, role: .destructive) { store.disconnectAll() }
+                            .disabled(store.isInstallingHooks)
+                    } label: {
+                        Text(l.disconnectLabel)
+                        Text(l.disconnectHint)
                     }
                 }
             }
@@ -357,67 +267,25 @@ private struct SettingsRootView: View {
         }
     }
 
-    private func agentRow(_ conn: AgentConnection, nowMs: Int64) -> some View {
-        let isOn = conn.state == .installed || conn.state.isNeedsUpdate
-        return HStack(spacing: 10) {
-            if let img = PulseResources.agentIcon(for: conn.agent) {
-                Image(nsImage: img)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 16, height: 16)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(conn.agent.displayName)
-                    if !conn.presentOnMac {
-                        Text(store.l10n.isZh ? "未检测到" : "Not found")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                Text(connectionSubtitle(conn, nowMs: nowMs))
-                    .font(.caption)
-                    .foregroundStyle(isWarningState(conn) ? Color.orange : Color.secondary)
-            }
-            Spacer()
-            if case .needsUpdate = conn.state {
-                Button(store.l10n.isZh ? "更新" : "Update") {
-                    store.toggleAgentConnection(conn.agent, install: true)
-                }
-                .controlSize(.small)
-                .disabled(store.isInstallingHooks)
-            }
-            Toggle("", isOn: Binding(
-                get: { isOn },
-                set: { store.toggleAgentConnection(conn.agent, install: $0) }
-            ))
-            .labelsHidden()
-            .disabled(store.isInstallingHooks || (!conn.presentOnMac && !isOn))
-        }
-    }
-
-    private func isWarningState(_ conn: AgentConnection) -> Bool {
-        switch conn.state {
-        case .failed, .needsUpdate: return true
-        default: return conn.caveat != nil && conn.caveat != "installed — nothing heard yet"
-        }
-    }
-
-    private func connectionSubtitle(_ conn: AgentConnection, nowMs: Int64) -> String {
+    private func agentRow(_ connection: AgentConnection, nowMs: Int64) -> some View {
         let l = store.l10n
-        switch conn.state {
-        case .installed:
-            if let caveat = conn.caveat { return l.localizedCaveat(caveat) }
-            if let ms = conn.diagnostic.lastHeardMs {
-                return l.isZh ? "已连接 · 最近活动 \(l.relativeTime(sinceMs: ms, nowMs: nowMs))" : "Connected · last heard \(l.relativeTime(sinceMs: ms, nowMs: nowMs))"
+        let isOn = connection.state == .installed || connection.state.isNeedsUpdate
+        return HStack(spacing: 10) {
+            if connection.state.isOutdated {
+                Button(l.update) { store.toggleAgentConnection(connection.agent, install: true) }
+                    .controlSize(.small)
+                    .disabled(store.isInstallingHooks)
             }
-            return l.isZh ? "已连接" : "Connected"
-        case .needsUpdate(let reason):
-            return l.isZh ? "需要更新——\(reason)" : "Needs update — \(reason)"
-        case .failed(let reason):
-            return l.isZh ? "失败——\(reason)" : "Failed — \(reason)"
-        case .notInstalled:
-            return l.isZh ? "未连接" : "Not connected"
+            Toggle(isOn: Binding(get: { isOn }, set: { store.toggleAgentConnection(connection.agent, install: $0) })) {
+                Label {
+                    Text(connection.agent.displayName)
+                    Text(l.connectionStatus(connection, nowMs: nowMs))
+                        .foregroundStyle(connection.needsAttention ? Color.orange : Color.secondary)
+                } icon: {
+                    agentIconView(connection.agent, size: 16)
+                }
+            }
+            .disabled(store.isInstallingHooks || (!connection.presentOnMac && !isOn))
         }
     }
 
@@ -435,58 +303,41 @@ private struct SettingsRootView: View {
             }
             Text("Pulse")
                 .font(.title2.weight(.semibold))
-            Text("\(PulseVersion.displayVersion) · \(PulseVersion.distributionChannel) · \(PulseVersion.gitCommit)")
-                .font(.caption.monospaced())
-                .foregroundStyle(PulseVersion.distributionChannel == "stable" ? Color.secondary : Color.orange)
-            Text(l.isZh ? "macOS 26 (Tahoe) · Apple Silicon 原生应用 · 只在本机运行，不联网" : "macOS 26 (Tahoe) · Native on Apple Silicon · Runs on this Mac only, no network")
-                .font(.caption)
+            Text("\(PulseVersion.displayVersion) (\(PulseVersion.gitCommit))")
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            Text(l.aboutLine)
                 .foregroundStyle(.secondary)
             Button(l.releasesLink) {
                 NSWorkspace.shared.open(PulseVersion.releasesURL)
             }
-            .buttonStyle(.glass)
             Spacer()
         }
         .frame(maxWidth: .infinity)
     }
 }
 
-// MARK: - Live Custom Keyboard Shortcut Recorder
+// MARK: - Shortcut
 
 private struct ShortcutRecorderRow: View {
-    let customShortcut: CustomShortcut?
+    let label: String
+    let isDefault: Bool
     let l10n: L10n
     let onRecord: (CustomShortcut) -> Void
-    let onClear: () -> Void
+    let onReset: () -> Void
 
     @State private var isRecording = false
     @State private var monitor: Any?
 
     var body: some View {
-        HStack {
-            Text(l10n.isZh ? "自定义快捷键" : "Custom Shortcut")
-            Spacer()
+        LabeledContent(l10n.shortcutLabel) {
             if isRecording {
-                Text(l10n.isZh ? "请按下组合键… (Esc 取消)" : "Press shortcut… (Esc to cancel)")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
-                Button(l10n.isZh ? "取消" : "Cancel") { stopRecording() }
-                    .controlSize(.small)
+                Text(l10n.pressShortcut).foregroundStyle(.secondary)
+                Button(l10n.cancel) { stopRecording() }
             } else {
-                if let custom = customShortcut {
-                    Text(custom.displayLabel)
-                        .font(.callout.monospaced())
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
-                    Button(l10n.isZh ? "清除" : "Clear") { onClear() }
-                        .controlSize(.small)
-                }
-                Button(l10n.isZh ? "录制快捷键" : "Record Shortcut") { startRecording() }
-                    .controlSize(.small)
+                Text(label)
+                if !isDefault { Button(l10n.useDefault) { onReset() } }
+                Button(l10n.change) { startRecording() }
             }
         }
         .onDisappear { stopRecording() }
@@ -501,7 +352,8 @@ private struct ShortcutRecorderRow: View {
                 return nil
             }
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            guard !flags.isEmpty else { return nil } // Require at least one modifier
+            // ⇧ alone would take a capital letter from every other app.
+            guard !flags.subtracting(.shift).isEmpty else { return nil }
             let mods = GlobalShortcut.carbonModifiers(from: flags)
             let code = UInt32(event.keyCode)
             let label = GlobalShortcut.displayLabel(keyCode: code, carbonModifiers: mods)

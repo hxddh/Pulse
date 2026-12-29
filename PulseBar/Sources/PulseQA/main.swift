@@ -48,5 +48,9 @@ if let outDir = argValue("--capture=") {
     Capture.start(to: URL(fileURLWithPath: outDir, isDirectory: true), dark: args.contains("--dark"))
 }
 
-fputs("usage: PulseQA [--install-hooks=<home> [--runner=<path>]] | [--write-adapters=<dir>] | [--dump-state] | [--capture=<dir> [--dark]]\n", stderr)
+if args.contains("--interact") {
+    Interaction.start()
+}
+
+fputs("usage: PulseQA [--install-hooks=<home> [--runner=<path>]] | [--write-adapters=<dir>] | [--dump-state] | [--capture=<dir> [--dark]] | [--interact]\n", stderr)
 Darwin.exit(2)
