@@ -55,12 +55,16 @@ enum Capture {
             try await draw(NSHostingController(rootView: WorkbenchView(store: store)), NSSize(width: 1120, height: 720),
                            to: directory, "review-\(tab.rawValue)-\(suffix)")
         }
+        try await draw(NSHostingController(rootView: WorkbenchSidebar(store: store)), NSSize(width: 295, height: 720),
+                       to: directory, "sidebar-live-\(suffix)")
         store.markSeen(result)
         try await wait("the reviewed turn in history") { store.historyTurns.first?.outcome.diffSummary?.fileCount == 2 }
         store.selectReviewed(store.historyTurns[0])
         try await wait("its changes, from history") { if case .measured = store.changesState { true } else { false } }
         try await draw(NSHostingController(rootView: WorkbenchView(store: store)), NSSize(width: 1120, height: 720),
                        to: directory, "history-diff-\(suffix)")
+        try await draw(NSHostingController(rootView: WorkbenchSidebar(store: store)), NSSize(width: 295, height: 720),
+                       to: directory, "sidebar-history-\(suffix)")
 
         for tab in 0...2 {
             SettingsWindowController.shared.show(store: store, tab: tab)
@@ -201,8 +205,15 @@ enum Capture {
             for child in view.subviews { if let found = textView(child) { return found } }
             return nil
         }
-        guard let clip = textView(root)?.enclosingScrollView?.contentView else { throw Failed(description: "no code view in \(name)") }
-        let area = clip.convert(clip.bounds, to: root)
+        guard let text = textView(root), let scroll = text.enclosingScrollView, let gutter = scroll.verticalRulerView
+        else { throw Failed(description: "no code view in \(name)") }
+        let edge = gutter.convert(gutter.bounds, to: scroll).maxX
+        let column = text.convert(text.textContainerOrigin, to: scroll).x
+        guard column >= edge - 1 else { throw Failed(description: "the code starts at \(column), under the gutter (\(edge)), in \(name)") }
+        var visible = scroll.bounds
+        visible.origin.x = edge
+        visible.size.width -= edge
+        let area = scroll.convert(visible, to: root)
         let top = root.isFlipped ? area.minY : root.bounds.height - area.maxY
         var inked = 0
         for y in stride(from: Int(top * 2), to: Int((top + area.height) * 2), by: 2) {

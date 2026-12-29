@@ -555,7 +555,7 @@ package struct NativeDiffView: NSViewRepresentable {
     }
 
     package func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+        let scrollView = DiffScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
@@ -597,7 +597,8 @@ package struct NativeDiffView: NSViewRepresentable {
     }
 
     package func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        guard let textView = scrollView.documentView as? DiffTextView,
+        guard let scrollView = scrollView as? DiffScrollView,
+              let textView = scrollView.documentView as? DiffTextView,
               let ruler = scrollView.verticalRulerView as? DiffLineNumberRulerView
         else { return }
         ruler.onOpenLine = onOpenLine
@@ -614,7 +615,7 @@ package struct NativeDiffView: NSViewRepresentable {
             textView.lineMeta = parsed.lines
             ruler.lineMeta = parsed.lines
             textView.textStorage?.setAttributedString(parsed.attributed)
-            textView.scrollToBeginningOfDocument(nil)
+            scrollView.showStart()
             ruler.needsDisplay = true
             textView.needsDisplay = true
 
@@ -627,7 +628,7 @@ package struct NativeDiffView: NSViewRepresentable {
         if scrollToFileNonce != coord.lastFileScrollNonce {
             coord.lastFileScrollNonce = scrollToFileNonce
             if let targetFile = scrollToFilePath, let range = coord.fileHeaderRanges[targetFile] {
-                textView.scrollRangeToVisible(range)
+                scrollView.show(range, in: textView)
                 textView.showFindIndicator(for: range)
             }
         }
@@ -642,7 +643,7 @@ package struct NativeDiffView: NSViewRepresentable {
                     coord.currentHunkIndex = (coord.currentHunkIndex + hunkDelta + count) % count
                 }
                 let targetRange = coord.hunkRanges[coord.currentHunkIndex]
-                textView.scrollRangeToVisible(targetRange)
+                scrollView.show(targetRange, in: textView)
                 textView.showFindIndicator(for: targetRange)
                 let currentOneBased = coord.currentHunkIndex + 1
                 if let callback = onHunkStateChange {
@@ -862,6 +863,51 @@ package struct NativeDiffView: NSViewRepresentable {
     }
 }
 
+/// Keeps the first column in view: the part beside the gutter, once both have their size.
+@MainActor
+private final class DiffScrollView: NSScrollView {
+    /// New text was set and the view may not have been laid out since.
+    private var startPending = false
+
+    func showStart() {
+        startPending = true
+        scrollToEdge(top: true)
+        Task { @MainActor [weak self] in self?.settleStart() }
+    }
+
+    func show(_ range: NSRange, in textView: NSTextView) {
+        startPending = false
+        textView.scrollRangeToVisible(range)
+        scrollToEdge(top: false)
+    }
+
+    override func tile() {
+        super.tile()
+        if startPending { scrollToEdge(top: true) }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        startPending = false
+        super.scrollWheel(with: event)
+    }
+
+    private func settleStart() {
+        guard startPending else { return }
+        scrollToEdge(top: true)
+        // Without a size yet, the first layout does it.
+        if contentView.bounds.width > 0 { startPending = false }
+    }
+
+    private func scrollToEdge(top: Bool) {
+        let clip = contentView
+        // The gutter may lie over the clip view, so the first column can start left of zero.
+        let far = CGFloat(-100_000)
+        let asked = NSRect(origin: NSPoint(x: far, y: top ? far : clip.bounds.minY), size: clip.bounds.size)
+        clip.scroll(to: clip.constrainBoundsRect(asked).origin)
+        reflectScrolledClipView(clip)
+    }
+}
+
 /// Custom `NSTextView` that paints full-width row highlight backgrounds cleanly (never ragged text-width boxes).
 @MainActor
 private final class DiffTextView: NSTextView {
@@ -939,6 +985,11 @@ private final class DiffLineNumberRulerView: NSRulerView {
     @available(*, unavailable)
     required init(coder: NSCoder) {
         fatalError("init(coder:) not supported")
+    }
+
+    /// Only what is drawn here: the ruler's own border is a dark line beside the code.
+    override func draw(_ dirtyRect: NSRect) {
+        drawHashMarksAndLabels(in: dirtyRect)
     }
 
     @objc func refreshGutter() {

@@ -7,20 +7,13 @@ import SwiftUI
 package struct WorkbenchView: View {
     @Bindable var store: AppStore
 
-    @State private var sidebarMode: SidebarMode = .live
-
-    private enum SidebarMode: String, CaseIterable {
-        case live
-        case history
-    }
-
     package init(store: AppStore) {
         self.store = store
     }
 
     package var body: some View {
         NavigationSplitView {
-            sidebar
+            WorkbenchSidebar(store: store)
                 .navigationSplitViewColumnWidth(min: 250, ideal: 295, max: 370)
         } detail: {
             detailCanvas
@@ -58,260 +51,6 @@ package struct WorkbenchView: View {
                 }
                 .help(store.l10n.settingsMenu)
             }
-        }
-    }
-
-    // MARK: - Sidebar (Live Sessions + 14-Day Searchable History)
-
-    private var sidebar: some View {
-        let l = store.l10n
-        return VStack(spacing: 0) {
-            // Mode Picker (Live vs 14-Day History)
-            Picker("", selection: $sidebarMode) {
-                Text(l.isZh ? "实时会话 (\(store.projection.items.count))" : "Live (\(store.projection.items.count))")
-                    .tag(SidebarMode.live)
-                Text(l.isZh ? "14天历史 (\(store.historyTurns.count))" : "History (\(store.historyTurns.count))")
-                    .tag(SidebarMode.history)
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 8)
-
-            // Search Field
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                if sidebarMode == .live {
-                    TextField(l.filterPlaceholder, text: $store.filterText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                    if !store.filterText.isEmpty {
-                        Button { store.clearFilter() } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        }.buttonStyle(.plain)
-                    }
-                } else {
-                    TextField(l.historySearchLabel, text: Binding(
-                        get: { store.historySearchQuery },
-                        set: { store.searchHistory($0) }
-                    ))
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    if !store.historySearchQuery.isEmpty {
-                        Button { store.searchHistory("") } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        }.buttonStyle(.plain)
-                    }
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
-
-            Divider().opacity(0.35)
-
-            if sidebarMode == .live {
-                liveSidebarList
-            } else {
-                historySidebarList
-            }
-
-            if let toast = store.toastMessage {
-                Divider().opacity(0.3)
-                HStack(spacing: 6) {
-                    Text(toast)
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(2)
-                    Spacer()
-                    if store.toastAllowsUndo && store.canUndo {
-                        Button(l.undoAction) { store.undoLastAction() }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color.accentColor.opacity(0.10))
-            }
-        }
-    }
-
-    private var liveSidebarList: some View {
-        let proj = store.projection
-        let isSearching = !store.filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let showQuietFold = !isSearching && !proj.activeItems.isEmpty && !proj.quietItems.isEmpty
-
-        return ScrollView(.vertical, showsIndicators: true) {
-            LazyVStack(alignment: .leading, spacing: 4) {
-                if store.visibleItems.isEmpty {
-                    VStack(spacing: 6) {
-                        Text(store.l10n.emptyTitle)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Text(store.l10n.emptySubtitle)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(24)
-                    .frame(maxWidth: .infinity)
-                } else if store.settings.groupByProject {
-                    ForEach(store.groupedVisibleItems) { group in
-                        Text(group.name)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.top, 8)
-                            .padding(.bottom, 2)
-                        ForEach(group.items) { item in
-                            workbenchSidebarRow(item)
-                        }
-                    }
-                } else {
-                    ForEach(store.visibleItems) { item in
-                        workbenchSidebarRow(item)
-                    }
-                }
-
-                if showQuietFold {
-                    Button {
-                        store.quietExpanded.toggle()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: store.quietExpanded ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 9, weight: .semibold))
-                            Text(store.l10n.quietFoldLabel(proj.quietItems.count))
-                                .font(.system(size: 11, weight: .medium))
-                            Spacer()
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(8)
-        }
-    }
-
-    private func workbenchSidebarRow(_ item: InboxItem) -> some View {
-        let rec = item.record
-        let isSelected = store.selectedReviewed == nil && store.selectedItem?.record.key == rec.key
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                StatusDotBadge(status: rec.status)
-                agentIconView(rec.agent, size: 13)
-                Text(rec.displayTitle)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Text(store.l10n.relativeTime(sinceMs: rec.lastEventMs, nowMs: nowMs))
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-            }
-
-            HStack(spacing: 6) {
-                if let project = rec.projectName {
-                    Text(rec.branch.map { "\(project) · \($0)" } ?? project)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                if case .ready(let o) = rec.status, let d = o.diffSummary, d.hasChanges {
-                    Text("+\(d.additions) −\(d.deletions)")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            store.select(rec.key)
-        }
-        .contextMenu {
-            if item.landingPlan.canJump {
-                Button(store.l10n.goToTerminal) { store.jumpToSession(item) }
-            }
-            if rec.status.isWaiting || rec.status.isReady {
-                Button(rec.status.isWaiting ? store.l10n.dismissWait : store.l10n.markSeen) {
-                    store.dismissOrMarkSeen(rec.key)
-                }
-            }
-            Divider()
-            Button(store.l10n.archiveSessionAction, role: .destructive) {
-                store.archiveSession(rec.key)
-            }
-        }
-    }
-
-    private var historySidebarList: some View {
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        return ScrollView(.vertical, showsIndicators: true) {
-            LazyVStack(alignment: .leading, spacing: 4) {
-                if store.historyTurns.isEmpty {
-                    Text(store.l10n.isZh ? "暂无已验收的历史记录" : "No reviewed history yet")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .padding(24)
-                        .frame(maxWidth: .infinity)
-                } else {
-                    ForEach(store.historyTurns) { turn in
-                        let isSelected = store.selectedReviewed?.id == turn.id
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                agentIconView(turn.agent, size: 12)
-                                Text(turn.title)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(store.l10n.relativeTime(sinceMs: turn.reviewedAtMs, nowMs: nowMs))
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            HStack(spacing: 6) {
-                                if let proj = turn.projectName {
-                                    Text(turn.branch.map { "\(proj) · \($0)" } ?? proj)
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                if turn.outcome.failed {
-                                    Text(store.l10n.isZh ? "出错" : "Failed")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(.orange)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
-                        )
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            store.selectReviewed(turn)
-                        }
-                    }
-                }
-            }
-            .padding(8)
         }
     }
 
@@ -758,7 +497,7 @@ package struct WorkbenchView: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 if let stat {
-                    let badge = stat.isDeleted ? "D" : (stat.isUntracked ? "?" : "M")
+                    let badge = stat.isDeleted ? "D" : (stat.isUntracked ? "A" : "M")
                     Text(badge)
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .foregroundStyle(fileStatusColor(badge))
@@ -942,7 +681,7 @@ package struct WorkbenchView: View {
 
     private func fileStatusColor(_ status: String) -> Color {
         switch status {
-        case "A", "?": return .green
+        case "A": return .green
         case "D": return .red
         default: return .orange
         }
@@ -966,5 +705,275 @@ package struct WorkbenchView: View {
             }
         }
         return result
+    }
+}
+
+/// The left column: live sessions, and 14 days of searchable history.
+package struct WorkbenchSidebar: View {
+    @Bindable var store: AppStore
+    @State private var sidebarMode: SidebarMode = .live
+
+    private enum SidebarMode {
+        case live
+        case history
+    }
+
+    package init(store: AppStore) {
+        self.store = store
+    }
+
+    package var body: some View {
+        let l = store.l10n
+        return VStack(spacing: 0) {
+            // Mode Picker (Live vs 14-Day History)
+            Picker("", selection: $sidebarMode) {
+                Text(l.isZh ? "实时会话 (\(store.projection.items.count))" : "Live (\(store.projection.items.count))")
+                    .tag(SidebarMode.live)
+                Text(l.isZh ? "14天历史 (\(store.historyTurns.count))" : "History (\(store.historyTurns.count))")
+                    .tag(SidebarMode.history)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, 8)
+
+            // Search Field
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                if sidebarMode == .live {
+                    TextField(l.filterPlaceholder, text: $store.filterText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                    if !store.filterText.isEmpty {
+                        Button { store.clearFilter() } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }.buttonStyle(.plain)
+                    }
+                } else {
+                    TextField(l.historySearchLabel, text: Binding(
+                        get: { store.historySearchQuery },
+                        set: { store.searchHistory($0) }
+                    ))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    if !store.historySearchQuery.isEmpty {
+                        Button { store.searchHistory("") } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+
+            Divider().opacity(0.35)
+
+            if sidebarMode == .live {
+                liveSidebarList
+            } else {
+                historySidebarList
+            }
+
+            if let toast = store.toastMessage {
+                Divider().opacity(0.3)
+                HStack(spacing: 6) {
+                    Text(toast)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(2)
+                    Spacer()
+                    if store.toastAllowsUndo && store.canUndo {
+                        Button(l.undoAction) { store.undoLastAction() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.10))
+            }
+        }
+        .onChange(of: store.selectedReviewed?.id, initial: true) { _, turn in
+            if turn != nil { sidebarMode = .history }
+        }
+    }
+
+    private var liveSidebarList: some View {
+        let proj = store.projection
+        let isSearching = !store.filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let showQuietFold = !isSearching && !proj.activeItems.isEmpty && !proj.quietItems.isEmpty
+
+        return ScrollView(.vertical, showsIndicators: true) {
+            LazyVStack(alignment: .leading, spacing: 4) {
+                if store.visibleItems.isEmpty {
+                    VStack(spacing: 6) {
+                        Text(store.l10n.emptyTitle)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(store.l10n.emptySubtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity)
+                } else if store.settings.groupByProject {
+                    ForEach(store.groupedVisibleItems) { group in
+                        Text(group.name)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.top, 8)
+                            .padding(.bottom, 2)
+                        ForEach(group.items) { item in
+                            workbenchSidebarRow(item)
+                        }
+                    }
+                } else {
+                    ForEach(store.visibleItems) { item in
+                        workbenchSidebarRow(item)
+                    }
+                }
+
+                if showQuietFold {
+                    Button {
+                        store.quietExpanded.toggle()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: store.quietExpanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text(store.l10n.quietFoldLabel(proj.quietItems.count))
+                                .font(.system(size: 11, weight: .medium))
+                            Spacer()
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(8)
+        }
+    }
+
+    private func workbenchSidebarRow(_ item: InboxItem) -> some View {
+        let rec = item.record
+        let isSelected = store.selectedReviewed == nil && store.selectedItem?.record.key == rec.key
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                StatusDotBadge(status: rec.status)
+                agentIconView(rec.agent, size: 13)
+                Text(rec.displayTitle)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(store.l10n.relativeTime(sinceMs: rec.lastEventMs, nowMs: nowMs))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+
+            HStack(spacing: 6) {
+                if let project = rec.projectName {
+                    Text(rec.branch.map { "\(project) · \($0)" } ?? project)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if case .ready(let o) = rec.status, let d = o.diffSummary, d.hasChanges {
+                    Text("+\(d.additions) −\(d.deletions)")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            store.select(rec.key)
+        }
+        .contextMenu {
+            if item.landingPlan.canJump {
+                Button(store.l10n.goToTerminal) { store.jumpToSession(item) }
+            }
+            if rec.status.isWaiting || rec.status.isReady {
+                Button(rec.status.isWaiting ? store.l10n.dismissWait : store.l10n.markSeen) {
+                    store.dismissOrMarkSeen(rec.key)
+                }
+            }
+            Divider()
+            Button(store.l10n.archiveSessionAction, role: .destructive) {
+                store.archiveSession(rec.key)
+            }
+        }
+    }
+
+    private var historySidebarList: some View {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        return ScrollView(.vertical, showsIndicators: true) {
+            LazyVStack(alignment: .leading, spacing: 4) {
+                if store.historyTurns.isEmpty {
+                    Text(store.l10n.isZh ? "暂无已验收的历史记录" : "No reviewed history yet")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .padding(24)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    ForEach(store.historyTurns) { turn in
+                        let isSelected = store.selectedReviewed?.id == turn.id
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                agentIconView(turn.agent, size: 12)
+                                Text(turn.title)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(store.l10n.relativeTime(sinceMs: turn.reviewedAtMs, nowMs: nowMs))
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            HStack(spacing: 6) {
+                                if let proj = turn.projectName {
+                                    Text(turn.branch.map { "\(proj) · \($0)" } ?? proj)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                if turn.outcome.failed {
+                                    Text(store.l10n.isZh ? "出错" : "Failed")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            store.selectReviewed(turn)
+                        }
+                    }
+                }
+            }
+            .padding(8)
+        }
     }
 }
