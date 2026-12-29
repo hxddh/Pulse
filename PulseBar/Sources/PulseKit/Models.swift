@@ -432,8 +432,6 @@ package struct TurnOutcome: Equatable, Hashable, Codable, Sendable {
     package var deniedCount: Int
     package var hasBackgroundWork: Bool
     package var steps: [TurnStep]
-    package var model: String?
-    package var contextPercent: Int?
 
     package init(
         failed: Bool,
@@ -445,9 +443,7 @@ package struct TurnOutcome: Equatable, Hashable, Codable, Sendable {
         diffSummary: DiffSummary? = nil,
         deniedCount: Int = 0,
         hasBackgroundWork: Bool = false,
-        steps: [TurnStep] = [],
-        model: String? = nil,
-        contextPercent: Int? = nil
+        steps: [TurnStep] = []
     ) {
         self.failed = failed
         self.endedAtMs = endedAtMs
@@ -459,12 +455,10 @@ package struct TurnOutcome: Equatable, Hashable, Codable, Sendable {
         self.deniedCount = deniedCount
         self.hasBackgroundWork = hasBackgroundWork
         self.steps = steps
-        self.model = model
-        self.contextPercent = contextPercent
     }
 
     private enum CodingKeys: String, CodingKey {
-        case failed, endedAtMs, durationMs, summary, prompt, verification, diffSummary, deniedCount, hasBackgroundWork, steps, model, contextPercent
+        case failed, endedAtMs, durationMs, summary, prompt, verification, diffSummary, deniedCount, hasBackgroundWork, steps
     }
 
     package init(from decoder: Decoder) throws {
@@ -479,8 +473,36 @@ package struct TurnOutcome: Equatable, Hashable, Codable, Sendable {
         deniedCount = try c.decodeIfPresent(Int.self, forKey: .deniedCount) ?? 0
         hasBackgroundWork = try c.decodeIfPresent(Bool.self, forKey: .hasBackgroundWork) ?? false
         steps = try c.decodeIfPresent([TurnStep].self, forKey: .steps) ?? []
-        model = try c.decodeIfPresent(String.self, forKey: .model)
-        contextPercent = try c.decodeIfPresent(Int.self, forKey: .contextPercent)
+    }
+}
+
+extension TurnOutcome {
+    /// When the turn began; nil when Pulse did not hear it start.
+    package var startedAtMs: Int64? { durationMs.map { endedAtMs - $0 } }
+}
+
+/// One session's stretch of work in one folder; a turn going on has no end.
+package struct WorkStretch: Equatable, Sendable {
+    package var key: SessionKey
+    package var agent: AgentID
+    package var cwd: String
+    package var startMs: Int64
+    package var endMs: Int64?
+    /// A result nobody has looked at.
+    package var unseen: Bool
+
+    package init(key: SessionKey, agent: AgentID, cwd: String, startMs: Int64, endMs: Int64? = nil, unseen: Bool = false) {
+        self.key = key
+        self.agent = agent
+        self.cwd = cwd
+        self.startMs = startMs
+        self.endMs = endMs
+        self.unseen = unseen
+    }
+
+    /// The two stretches share a moment.
+    package func meets(_ other: WorkStretch) -> Bool {
+        startMs <= other.endMs ?? .max && other.startMs <= endMs ?? .max
     }
 }
 
@@ -889,8 +911,6 @@ package struct EventMeta: Equatable, Hashable, Codable, Sendable {
     package var durationMs: Int64?
     package var errorDetail: String?
     package var exitCodeKnown: Bool?
-    package var model: String?
-    package var contextPercent: Int?
 
     package init(
         plan: PlanProgress? = nil,
@@ -903,9 +923,7 @@ package struct EventMeta: Equatable, Hashable, Codable, Sendable {
         callerSessionID: String? = nil,
         durationMs: Int64? = nil,
         errorDetail: String? = nil,
-        exitCodeKnown: Bool? = nil,
-        model: String? = nil,
-        contextPercent: Int? = nil
+        exitCodeKnown: Bool? = nil
     ) {
         self.plan = plan
         self.taskID = taskID
@@ -918,12 +936,10 @@ package struct EventMeta: Equatable, Hashable, Codable, Sendable {
         self.durationMs = durationMs
         self.errorDetail = errorDetail
         self.exitCodeKnown = exitCodeKnown
-        self.model = model
-        self.contextPercent = contextPercent
     }
 
     private enum CodingKeys: String, CodingKey {
-        case plan, taskID, taskStatus, hasBackgroundWork, autoDenied, endReason, sessionName, callerSessionID, durationMs, errorDetail, exitCodeKnown, model, contextPercent
+        case plan, taskID, taskStatus, hasBackgroundWork, autoDenied, endReason, sessionName, callerSessionID, durationMs, errorDetail, exitCodeKnown
     }
 
     package init(from decoder: Decoder) throws {
@@ -939,15 +955,12 @@ package struct EventMeta: Equatable, Hashable, Codable, Sendable {
         durationMs = try c.decodeIfPresent(Int64.self, forKey: .durationMs)
         errorDetail = try c.decodeIfPresent(String.self, forKey: .errorDetail)
         exitCodeKnown = try c.decodeIfPresent(Bool.self, forKey: .exitCodeKnown)
-        model = try c.decodeIfPresent(String.self, forKey: .model)
-        contextPercent = try c.decodeIfPresent(Int.self, forKey: .contextPercent)
     }
 
     package var isEmpty: Bool {
         plan == nil && taskID == nil && taskStatus == nil && !hasBackgroundWork
             && !autoDenied && endReason == nil && sessionName == nil && callerSessionID == nil
             && durationMs == nil && errorDetail == nil && exitCodeKnown == nil
-            && model == nil && contextPercent == nil
     }
 }
 
@@ -1004,84 +1017,6 @@ package struct PulseEvent: Equatable, Codable, Sendable {
     }
 }
 
-// MARK: - Synchronous Permission Decision Bridge & Queued Prompts
-
-package enum PermissionDecisionAction: String, Codable, Hashable, Sendable {
-    case allow
-    case deny
-    case passthrough
-}
-
-package struct DecisionRequest: Equatable, Hashable, Codable, Sendable, Identifiable {
-    package var id: String
-    package var tsMs: Int64
-    package var agent: AgentID
-    package var sessionID: String
-    package var cwd: String
-    package var tool: String
-    package var prompt: String
-    package var timeoutSec: Int
-
-    package init(
-        id: String = UUID().uuidString,
-        tsMs: Int64,
-        agent: AgentID,
-        sessionID: String,
-        cwd: String,
-        tool: String,
-        prompt: String,
-        timeoutSec: Int = 45
-    ) {
-        self.id = id
-        self.tsMs = tsMs
-        self.agent = agent
-        self.sessionID = sessionID
-        self.cwd = cwd
-        self.tool = tool
-        self.prompt = prompt
-        self.timeoutSec = timeoutSec
-    }
-
-    package var sessionKey: SessionKey {
-        SessionKey(agent: agent, sessionID: sessionID, cwd: cwd)
-    }
-
-    package var expiresAtMs: Int64 {
-        tsMs + Int64(timeoutSec) * 1000
-    }
-}
-
-package struct DecisionResponse: Equatable, Hashable, Codable, Sendable {
-    package var id: String
-    package var action: PermissionDecisionAction
-    package var reason: String?
-
-    package init(id: String, action: PermissionDecisionAction, reason: String? = nil) {
-        self.id = id
-        self.action = action
-        self.reason = reason
-    }
-}
-
-package struct QueuedPrompt: Equatable, Hashable, Codable, Sendable, Identifiable {
-    package var id: String
-    package var sessionKey: SessionKey
-    package var text: String
-    package var createdAtMs: Int64
-
-    package init(
-        id: String = UUID().uuidString,
-        sessionKey: SessionKey,
-        text: String,
-        createdAtMs: Int64
-    ) {
-        self.id = id
-        self.sessionKey = sessionKey
-        self.text = text
-        self.createdAtMs = createdAtMs
-    }
-}
-
 // MARK: - Settings
 
 package enum ShortcutPreset: String, CaseIterable, Codable, Sendable {
@@ -1124,10 +1059,6 @@ package struct PulseSettings: Equatable, Codable, Sendable {
     package var transcriptEnrichment: Bool
     package var panelPinned: Bool
     package var workbenchPinned: Bool
-    package var interactiveApproval: Bool
-    package var approvalTimeoutSec: Int
-    package var terminalControlEnabled: Bool
-    package var gitWriteActionsEnabled: Bool
     package var preferredEditorBundle: String
     package var groupByProject: Bool
 
@@ -1145,10 +1076,6 @@ package struct PulseSettings: Equatable, Codable, Sendable {
         transcriptEnrichment: Bool = true,
         panelPinned: Bool = false,
         workbenchPinned: Bool = false,
-        interactiveApproval: Bool = true,
-        approvalTimeoutSec: Int = 45,
-        terminalControlEnabled: Bool = true,
-        gitWriteActionsEnabled: Bool = true,
         preferredEditorBundle: String = "",
         groupByProject: Bool = false
     ) {
@@ -1165,10 +1092,6 @@ package struct PulseSettings: Equatable, Codable, Sendable {
         self.transcriptEnrichment = transcriptEnrichment
         self.panelPinned = panelPinned
         self.workbenchPinned = workbenchPinned
-        self.interactiveApproval = interactiveApproval
-        self.approvalTimeoutSec = approvalTimeoutSec
-        self.terminalControlEnabled = terminalControlEnabled
-        self.gitWriteActionsEnabled = gitWriteActionsEnabled
         self.preferredEditorBundle = preferredEditorBundle
         self.groupByProject = groupByProject
     }
@@ -1176,8 +1099,7 @@ package struct PulseSettings: Equatable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case launchAtLogin, shortcutEnabled, shortcut, customShortcut, notifyLongTurns, longTurnThresholdSec,
              notifySound, notifyFailureSound, quietUntilMs, dismissedSetup, transcriptEnrichment,
-             panelPinned, workbenchPinned, interactiveApproval, approvalTimeoutSec,
-             terminalControlEnabled, gitWriteActionsEnabled, preferredEditorBundle, groupByProject
+             panelPinned, workbenchPinned, preferredEditorBundle, groupByProject
     }
 
     package init(from decoder: Decoder) throws {
@@ -1201,10 +1123,6 @@ package struct PulseSettings: Equatable, Codable, Sendable {
         transcriptEnrichment = try c.decodeIfPresent(Bool.self, forKey: .transcriptEnrichment) ?? true
         panelPinned = try c.decodeIfPresent(Bool.self, forKey: .panelPinned) ?? false
         workbenchPinned = try c.decodeIfPresent(Bool.self, forKey: .workbenchPinned) ?? false
-        interactiveApproval = try c.decodeIfPresent(Bool.self, forKey: .interactiveApproval) ?? true
-        approvalTimeoutSec = try c.decodeIfPresent(Int.self, forKey: .approvalTimeoutSec) ?? 45
-        terminalControlEnabled = try c.decodeIfPresent(Bool.self, forKey: .terminalControlEnabled) ?? true
-        gitWriteActionsEnabled = try c.decodeIfPresent(Bool.self, forKey: .gitWriteActionsEnabled) ?? true
         preferredEditorBundle = try c.decodeIfPresent(String.self, forKey: .preferredEditorBundle) ?? ""
         groupByProject = try c.decodeIfPresent(Bool.self, forKey: .groupByProject) ?? false
     }

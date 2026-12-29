@@ -19,6 +19,8 @@ package struct HeldTurn: Equatable, Hashable, Codable, Sendable {
 package enum PreWaitSnapshot: Equatable, Hashable, Codable, Sendable {
     case ready(TurnOutcome)
     case idle(IdleReason)
+    /// The turn the wait interrupted: its steps go on after the answer.
+    case working(WorkingState)
 }
 
 /// Complete, minimal state for one conversation. Zero dead/write-only fields.
@@ -36,8 +38,6 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
     package var explicitName: String?
     package var firstPrompt: String?
     package var currentPrompt: String?
-    package var model: String?
-    package var contextPercent: Int?
     package var lastWords: String
     package var lastEventMs: Int64
     package var turnStartMs: Int64?
@@ -63,8 +63,6 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
         explicitName: String? = nil,
         firstPrompt: String? = nil,
         currentPrompt: String? = nil,
-        model: String? = nil,
-        contextPercent: Int? = nil,
         lastWords: String = "",
         lastEventMs: Int64 = 0,
         turnStartMs: Int64? = nil,
@@ -89,8 +87,6 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
         self.explicitName = explicitName
         self.firstPrompt = firstPrompt
         self.currentPrompt = currentPrompt
-        self.model = model
-        self.contextPercent = contextPercent
         self.lastWords = lastWords
         self.lastEventMs = lastEventMs
         self.turnStartMs = turnStartMs
@@ -106,7 +102,7 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
 
     private enum CodingKeys: String, CodingKey {
         case key, agent, sessionID, cwd, branch, pid, pidStartMs, landing, status,
-             explicitName, firstPrompt, currentPrompt, model, contextPercent, lastWords,
+             explicitName, firstPrompt, currentPrompt, lastWords,
              lastEventMs, turnStartMs, latestVerification, deniedCount, tasks,
              waitingQueue, dismissedWait, heldTurn, preWait, closed
     }
@@ -125,8 +121,6 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
         explicitName = try c.decodeIfPresent(String.self, forKey: .explicitName)
         firstPrompt = try c.decodeIfPresent(String.self, forKey: .firstPrompt)
         currentPrompt = try c.decodeIfPresent(String.self, forKey: .currentPrompt)
-        model = try c.decodeIfPresent(String.self, forKey: .model)
-        contextPercent = try c.decodeIfPresent(Int.self, forKey: .contextPercent)
         lastWords = try c.decodeIfPresent(String.self, forKey: .lastWords) ?? ""
         lastEventMs = try c.decodeIfPresent(Int64.self, forKey: .lastEventMs) ?? 0
         turnStartMs = try c.decodeIfPresent(Int64.self, forKey: .turnStartMs)
@@ -154,6 +148,12 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
             return project
         }
         return agent.displayName
+    }
+
+    /// The turn a wait interrupted, while it waits or after the wait was dismissed.
+    var interruptedWork: WorkingState? {
+        if case .working(let work) = preWait { return work }
+        return nil
     }
 
     package var projectName: String? {
@@ -219,8 +219,9 @@ package struct InboxProjection: Equatable, Sendable {
 
 package struct SessionBook: Equatable, Sendable {
     package static let echoGraceMs: Int64 = 20_000
-    package static let resultRetentionMs: Int64 = 24 * 60 * 60 * 1000
     package static let historyRetentionMs: Int64 = 14 * 24 * 60 * 60 * 1000
+    /// A result nobody has looked at stays as long as one that was reviewed.
+    package static let resultRetentionMs: Int64 = historyRetentionMs
     package static let multiSessionIdleMs: Int64 = 15 * 60 * 1000
     package static let pidlessWorkingTimeoutMs: Int64 = 30 * 60 * 1000
     package static let workingSilentIdleMs: Int64 = 2 * 60 * 60 * 1000
@@ -273,25 +274,30 @@ package struct SessionBook: Equatable, Sendable {
         Array(sessions.values)
     }
 
-    /// Restores pre-action session snapshots (for `⌘Z` undo or re-opening a reviewed turn).
-    package mutating func restoreSessions(_ snapshots: [SessionRecord], removingReviewedKeys keys: Set<SessionKey> = []) {
-        for snap in snapshots {
+    /// Restores pre-action session snapshots (`⌘Z`), taking back only the history entries that action made.
+    package mutating func restoreSessions(_ snapshots: [SessionRecord], removingReviewedIDs ids: Set<String> = []) {
+        for var snap in snapshots {
+            // What Git said after the snapshot was taken went to the history entry.
+            if case .ready(var outcome) = snap.status, outcome.diffSummary == nil {
+                outcome.diffSummary = reviewedHistory
+                    .first { $0.key == snap.key && $0.outcome.endedAtMs == outcome.endedAtMs }?.outcome.diffSummary
+                snap.status = .ready(outcome)
+            }
             sessions[snap.key] = snap
         }
-        if !keys.isEmpty {
-            reviewedHistory.removeAll { keys.contains($0.key) }
-        }
+        reviewedHistory.removeAll { ids.contains($0.id) }
     }
 
-    /// Restores a reviewed turn back into `.ready` status so the user can review it again.
-    package mutating func restoreReviewedTurn(_ turn: ReviewedTurn) {
-        reviewedHistory.removeAll { $0.id == turn.id }
+    /// Puts a reviewed turn back among the results to review. Refused (false, nothing changed) while its
+    /// session is working, waiting, or holds a newer result nobody has looked at: an old turn never hides those.
+    package mutating func restoreReviewedTurn(_ turn: ReviewedTurn) -> Bool {
         if var existing = sessions[turn.key] {
+            guard existing.status.isIdle else { return false }
             existing.status = .ready(turn.outcome)
             existing.lastWords = turn.outcome.summary
             sessions[turn.key] = existing
         } else {
-            let restored = SessionRecord(
+            sessions[turn.key] = SessionRecord(
                 key: turn.key,
                 agent: turn.agent,
                 sessionID: turn.key.scope == .session ? turn.key.identifier : "",
@@ -300,15 +306,14 @@ package struct SessionBook: Equatable, Sendable {
                 status: .ready(turn.outcome),
                 explicitName: turn.title,
                 currentPrompt: turn.outcome.prompt,
-                model: turn.outcome.model,
-                contextPercent: turn.outcome.contextPercent,
                 lastWords: turn.outcome.summary,
                 lastEventMs: turn.outcome.endedAtMs,
                 latestVerification: turn.outcome.verification,
                 closed: true
             )
-            sessions[turn.key] = restored
         }
+        reviewedHistory.removeAll { $0.id == turn.id }
+        return true
     }
 
     // MARK: - Event Application
@@ -399,12 +404,6 @@ package struct SessionBook: Equatable, Sendable {
             }
             if !event.cwd.isEmpty && (session.cwd.isEmpty || event.kind == .start || event.kind == .working) {
                 session.cwd = SessionKey.normalizePath(event.cwd)
-            }
-            if let model = event.meta.model, !model.isEmpty {
-                session.model = model
-            }
-            if let ctx = event.meta.contextPercent {
-                session.contextPercent = ctx
             }
         }
         session.lastEventMs = max(session.lastEventMs, event.tsMs)
@@ -629,7 +628,7 @@ package struct SessionBook: Equatable, Sendable {
             }
 
         case .stopped:
-            if !isSubagent {
+            if !isSubagent && !session.status.isReady {
                 session.waitingQueue.removeAll()
                 session.heldTurn = nil
                 session.preWait = nil
@@ -648,6 +647,8 @@ package struct SessionBook: Equatable, Sendable {
                 session.pid = 0
                 session.landing = session.landing.afterExit()
             } else {
+                // The person closed it at its own prompt: they saw the result there, and history keeps it.
+                if session.status.isReady { _ = markReadySeen(on: &session, at: event.tsMs) }
                 sessions.removeValue(forKey: key)
                 return
             }
@@ -661,16 +662,56 @@ package struct SessionBook: Equatable, Sendable {
 
     // MARK: - Maintenance & Enrichment
 
-    package mutating func attachDiffSummary(_ summary: DiffSummary, branch: String?, forKey key: SessionKey) {
-        guard var session = sessions[key] else { return }
-        if let branch, !branch.isEmpty {
-            session.branch = branch
-        }
-        if case .ready(var outcome) = session.status {
+    package mutating func setBranch(_ branch: String, forKey key: SessionKey) {
+        guard !branch.isEmpty, sessions[key] != nil else { return }
+        sessions[key]?.branch = branch
+    }
+
+    /// Gives one turn — told by its session and when it ended — what it changed. A turn reviewed before Git
+    /// answered gets it in history (returned, to be saved again); a session that has moved on is left alone.
+    @discardableResult
+    package mutating func attachDiffSummary(
+        _ summary: DiffSummary,
+        branch: String?,
+        forKey key: SessionKey,
+        endedAtMs: Int64
+    ) -> ReviewedTurn? {
+        if var session = sessions[key], case .ready(var outcome) = session.status, outcome.endedAtMs == endedAtMs {
+            if let branch, !branch.isEmpty { session.branch = branch }
             outcome.diffSummary = summary
             session.status = .ready(outcome)
+            sessions[key] = session
+            return nil
         }
-        sessions[key] = session
+        guard let index = reviewedHistory.firstIndex(where: { $0.key == key && $0.outcome.endedAtMs == endedAtMs })
+        else { return nil }
+        reviewedHistory[index].outcome.diffSummary = summary
+        return reviewedHistory[index]
+    }
+
+    /// When and where each session worked: turns going on, results, and reviewed turns.
+    package var workStretches: [WorkStretch] {
+        var out: [WorkStretch] = []
+        func add(_ key: SessionKey, _ agent: AgentID, _ cwd: String, _ start: Int64?, _ end: Int64?, unseen: Bool) {
+            guard let start, start > 0, !cwd.isEmpty else { return }
+            out.append(WorkStretch(key: key, agent: agent, cwd: cwd, startMs: start, endMs: end, unseen: unseen))
+        }
+        for session in sessions.values {
+            switch session.status {
+            case .working(let work):
+                add(session.key, session.agent, session.cwd, session.turnStartMs ?? work.startedAtMs, nil, unseen: false)
+            case .waiting:
+                add(session.key, session.agent, session.cwd, session.turnStartMs, nil, unseen: false)
+            case .ready(let outcome):
+                add(session.key, session.agent, session.cwd, outcome.startedAtMs, outcome.endedAtMs, unseen: true)
+            case .idle:
+                break
+            }
+        }
+        for turn in reviewedHistory {
+            add(turn.key, turn.agent, turn.cwd, turn.outcome.startedAtMs, turn.outcome.endedAtMs, unseen: false)
+        }
+        return out
     }
 
     package mutating func applyEnrichment(
@@ -678,20 +719,12 @@ package struct SessionBook: Equatable, Sendable {
         lastWords: String?,
         failedError: String?,
         completedSummary: String? = nil,
-        model: String? = nil,
-        contextPercent: Int? = nil,
         forKey key: SessionKey,
         nowMs: Int64
     ) {
         guard var session = sessions[key] else { return }
         if session.firstPrompt == nil, let title, TitleHeuristics.isUsefulTitle(title) {
             session.firstPrompt = ContentSanitizer.flatten(title, maxChars: 80)
-        }
-        if let model, !model.isEmpty {
-            session.model = model
-        }
-        if let contextPercent {
-            session.contextPercent = contextPercent
         }
         if let failedError, !failedError.isEmpty, session.status.isWorking {
             finishTurn(
@@ -718,8 +751,6 @@ package struct SessionBook: Equatable, Sendable {
                     outcome.summary = preserved
                     session.lastWords = preserved
                 }
-                if let model, !model.isEmpty { outcome.model = model }
-                if let contextPercent { outcome.contextPercent = contextPercent }
                 session.status = .ready(outcome)
             }
         }
@@ -729,6 +760,13 @@ package struct SessionBook: Equatable, Sendable {
     package mutating func markProcessExited(pid: Int32) {
         guard pid > 0 else { return }
         for (key, var session) in sessions where session.pid == pid && !session.closed {
+            // It ended its turn and quit at once: that result still counts.
+            if let held = session.heldTurn {
+                finishTurn(
+                    on: &session, failed: held.failed, endedAtMs: held.endedAtMs, summary: held.summary,
+                    hasBackgroundWork: held.hasBackgroundWork
+                )
+            }
             if session.status.isReady {
                 session.closed = true
                 session.pid = 0
@@ -945,6 +983,13 @@ package struct SessionBook: Equatable, Sendable {
         for key in keys where key != currentKey {
             guard let existing = sessions[key], existing.agent == agent, existing.pid == pid else { continue }
             if existing.status.isWaiting { continue }
+            if existing.status.isReady {
+                // A new conversation in the same process does not mean the last result was read.
+                sessions[key]?.closed = true
+                sessions[key]?.pid = 0
+                sessions[key]?.landing = existing.landing.afterExit()
+                continue
+            }
             sessions.removeValue(forKey: key)
         }
     }
@@ -965,7 +1010,8 @@ package struct SessionBook: Equatable, Sendable {
     /// otherwise starts a clean new turn.
     private func resumeOrStartTurn(on session: inout SessionRecord, at tsMs: Int64) {
         if case .idle(.dismissed) = session.status, let existingStart = session.turnStartMs {
-            session.status = .working(WorkingState(startedAtMs: existingStart))
+            session.status = .working(session.interruptedWork ?? WorkingState(startedAtMs: existingStart))
+            session.preWait = nil
             return
         }
         startNewTurn(on: &session, at: tsMs)
@@ -983,7 +1029,7 @@ package struct SessionBook: Equatable, Sendable {
         if case .working(let w) = session.status {
             capturedSteps = w.recentSteps
         } else {
-            capturedSteps = []
+            capturedSteps = session.interruptedWork?.recentSteps ?? []
         }
         session.waitingQueue.removeAll()
         session.heldTurn = nil
@@ -999,9 +1045,7 @@ package struct SessionBook: Equatable, Sendable {
             diffSummary: nil,
             deniedCount: session.deniedCount,
             hasBackgroundWork: hasBackgroundWork,
-            steps: capturedSteps,
-            model: session.model,
-            contextPercent: session.contextPercent
+            steps: capturedSteps
         )
         session.status = .ready(outcome)
     }
@@ -1066,12 +1110,13 @@ package struct SessionBook: Equatable, Sendable {
             return
         }
 
-        if !session.status.isWaiting && !session.status.isWorking {
-            switch session.status {
-            case .ready(let outcome): session.preWait = .ready(outcome)
-            case .idle(let reason): session.preWait = .idle(reason)
-            default: break
-            }
+        switch session.status {
+        case .ready(let outcome): session.preWait = .ready(outcome)
+        // A second prompt after a dismissed one still belongs to the interrupted turn.
+        case .idle(.dismissed) where session.interruptedWork != nil: break
+        case .idle(let reason): session.preWait = .idle(reason)
+        case .working(let work): session.preWait = .working(work)
+        case .waiting: break
         }
 
         let newWait = WaitingPrompt(
@@ -1134,13 +1179,21 @@ package struct SessionBook: Equatable, Sendable {
             )
             return
         }
-        if let preWait = session.preWait {
+        switch session.preWait {
+        case .ready(let outcome):
             session.preWait = nil
-            switch preWait {
-            case .ready(let outcome): session.status = .ready(outcome)
-            case .idle(let reason): session.status = .idle(reason)
-            }
+            session.status = .ready(outcome)
             return
+        case .idle(let reason):
+            session.preWait = nil
+            session.status = .idle(reason)
+            return
+        case .working(let work) where !viaDismiss:
+            session.preWait = nil
+            session.status = .working(work)
+            return
+        case .working, nil:
+            break
         }
         if viaDismiss {
             session.status = .idle(.dismissed)

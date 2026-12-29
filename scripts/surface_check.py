@@ -12,7 +12,7 @@ SHIPPING_DIRS = [
     ROOT / "PulseBar/Sources/PulseHook",
     ROOT / "PulseBar/Sources/PulseBar",
 ]
-FORBIDDEN = ["--install-hooks=", "--write-adapters=", "--dump-state", "import PulseQA"]
+FORBIDDEN = ["--install-hooks=", "--write-adapters=", "--dump-state", "--capture=", "import PulseQA"]
 
 
 def main() -> int:

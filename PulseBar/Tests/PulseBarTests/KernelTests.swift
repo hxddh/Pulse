@@ -2,83 +2,12 @@ import Foundation
 import PulseKit
 import Testing
 
-@Suite("v49 Cockpit Kernel & Control Bridge")
-struct CockpitV49Tests {
-    private func makeTempDir(_ prefix: String = "pulse-v49") throws -> URL {
+@Suite("Verification, landing, hooks and history")
+struct KernelTests {
+    private func makeTempDir(_ prefix: String = "pulse-kernel") throws -> URL {
         let dir = URL(fileURLWithPath: "/tmp/\(prefix)-\(UUID().uuidString.prefix(8))", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
-    }
-
-    // MARK: - Synchronous Permission Decision Bridge (AF_UNIX SOCK_STREAM)
-
-    @Test("DecisionBridgeServer and Client deliver allow, deny, and timeout passthrough cleanly")
-    func decisionBridgeAllowDenyTimeout() async throws {
-        let dir = try makeTempDir("pdb")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let server = DecisionBridgeServer(directory: dir)
-        defer { server.stop() }
-
-        let started = server.start(onRequest: { req in
-            if req.tool == "Bash" {
-                _ = server.respond(id: req.id, action: .allow)
-            } else if req.tool == "Write" {
-                _ = server.respond(id: req.id, action: .deny, reason: "Blocked by test")
-            }
-            // Any other tool intentionally left unanswered to verify timeout passthrough.
-        })
-        #expect(started)
-
-        let expectedKey = SessionKey(agent: .claude, sessionID: "s-sync", cwd: "/tmp/p")
-        let allowReq = DecisionRequest(
-            id: "req-1",
-            tsMs: 1_700_000_000_000,
-            agent: .claude,
-            sessionID: "s-sync",
-            cwd: "/tmp/p",
-            tool: "Bash",
-            prompt: "swift test",
-            timeoutSec: 45
-        )
-        #expect(allowReq.sessionKey == expectedKey)
-        #expect(allowReq.expiresAtMs == 1_700_000_045_000)
-
-        let allowResp = await Task.detached {
-            DecisionBridgeClient.request(allowReq, directory: dir, timeoutSeconds: 2.0)
-        }.value
-        #expect(allowResp?.action == .allow)
-
-        let denyReq = DecisionRequest(
-            id: "req-2",
-            tsMs: 1_700_000_000_000,
-            agent: .claude,
-            sessionID: "s-sync",
-            cwd: "/tmp/p",
-            tool: "Write",
-            prompt: ".env",
-            timeoutSec: 45
-        )
-        let denyResp = await Task.detached {
-            DecisionBridgeClient.request(denyReq, directory: dir, timeoutSeconds: 2.0)
-        }.value
-        #expect(denyResp?.action == .deny)
-        #expect(denyResp?.reason == "Blocked by test")
-
-        let timeoutReq = DecisionRequest(
-            id: "req-3",
-            tsMs: 1_700_000_000_000,
-            agent: .claude,
-            sessionID: "s-sync",
-            cwd: "/tmp/p",
-            tool: "Read",
-            prompt: "README.md",
-            timeoutSec: 45
-        )
-        let timeoutResp = await Task.detached {
-            DecisionBridgeClient.request(timeoutReq, directory: dir, timeoutSeconds: 0.25)
-        }.value
-        #expect(timeoutResp == nil)
     }
 
     // MARK: - Strict Command-Position & Tri-State VerificationDetector
@@ -122,9 +51,9 @@ struct CockpitV49Tests {
         #expect(zPlan.precision == .exact)
     }
 
-    // MARK: - Agent Hooks v49 Enhancements
+    // MARK: - Agent Hooks
 
-    @Test("Hooks interpret Claude PreToolUse, Codex apply_patch, Cursor beforeSubmitPrompt, and sync approval install drift")
+    @Test("Hooks interpret Claude PreToolUse, Codex apply_patch, Cursor beforeSubmitPrompt, and approval flags left by 49.x are offered as an update")
     func agentHooksV49() throws {
         let preTool = HookReceiver.buildEvent(
             agent: .claude,
@@ -165,24 +94,30 @@ struct CockpitV49Tests {
         try FileManager.default.createDirectory(at: root.appendingPathComponent(".claude"), withIntermediateDirectories: true)
         let pulseDir = root.appendingPathComponent("Pulse")
 
-        let installerOff = HookInstaller(homeDirectory: root, pulseDirectory: pulseDir, runnerBinaryURL: URL(fileURLWithPath: "/bin/echo"), interactiveApproval: false)
-        _ = installerOff.install(.claude)
-        #expect(installerOff.inspectAll(diagnostics: StoreDiagnostics()).first(where: { $0.agent == .claude })?.state == .installed)
+        let installer = HookInstaller(homeDirectory: root, pulseDirectory: pulseDir, runnerBinaryURL: URL(fileURLWithPath: "/bin/echo"))
+        func state() -> InstallState? {
+            installer.inspectAll(diagnostics: StoreDiagnostics()).first(where: { $0.agent == .claude })?.state
+        }
+        _ = installer.install(.claude)
+        #expect(state() == .installed)
 
-        let installerOn = HookInstaller(homeDirectory: root, pulseDirectory: pulseDir, runnerBinaryURL: URL(fileURLWithPath: "/bin/echo"), interactiveApproval: true, approvalTimeoutSec: 45)
-        let driftedState = installerOn.inspectAll(diagnostics: StoreDiagnostics()).first(where: { $0.agent == .claude })?.state
-        #expect(driftedState?.isNeedsUpdate == true)
+        // What 49.x wrote: a hook Claude waits for, asking Pulse to decide.
+        let settings = root.appendingPathComponent(".claude/settings.json")
+        let old = try String(contentsOf: settings, encoding: .utf8)
+            .replacingOccurrences(of: "claude PermissionRequest", with: "claude PermissionRequest --sync-decision --decision-timeout=45")
+        #expect(old.contains("--sync-decision"))
+        try old.write(to: settings, atomically: true, encoding: .utf8)
+        #expect(state()?.isNeedsUpdate == true)
 
-        _ = installerOn.install(.claude)
-        #expect(installerOn.inspectAll(diagnostics: StoreDiagnostics()).first(where: { $0.agent == .claude })?.state == .installed)
-        let written = try String(contentsOf: root.appendingPathComponent(".claude/settings.json"), encoding: .utf8)
-        #expect(written.contains("--sync-decision --decision-timeout=45"))
+        _ = installer.install(.claude)
+        #expect(state() == .installed)
+        #expect(try !String(contentsOf: settings, encoding: .utf8).contains("--sync-decision"))
     }
 
-    // MARK: - Durable 14-Day History, Queued Prompts, Subagent Callers & Restore/Archive
+    // MARK: - Durable 14-Day History, Subagent Callers & Archive
 
-    @Test("SQLiteStore persists 14-day searchable reviewed turns, queued prompts, and subagent callers")
-    func sqliteDurableHistoryAndQueue() throws {
+    @Test("SQLiteStore persists 14-day searchable reviewed turns and subagent callers")
+    func sqliteDurableHistory() throws {
         let dir = try makeTempDir("sql49")
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -193,9 +128,7 @@ struct CockpitV49Tests {
             endedAtMs: 2_000_000,
             summary: "Migrated Stripe webhook verification to HMAC-SHA256.",
             prompt: "Harden webhook signature checks",
-            steps: [TurnStep(seq: 1, tool: "Edit", target: "Webhook.swift", isError: false, tsMs: 1_999_000)],
-            model: "claude-opus-4-6",
-            contextPercent: 42
+            steps: [TurnStep(seq: 1, tool: "Edit", target: "Webhook.swift", isError: false, tsMs: 1_999_000)]
         )
         let turn = ReviewedTurn(
             key: key,
@@ -211,13 +144,7 @@ struct CockpitV49Tests {
 
         let found = try store.searchReviewedTurns(query: "HMAC-SHA256")
         #expect(found.count == 1)
-        #expect(found[0].outcome.model == "claude-opus-4-6")
         #expect(found[0].outcome.steps.count == 1)
-
-        let qp = QueuedPrompt(sessionKey: key, text: "Now add integration tests", createdAtMs: 2_002_000)
-        try store.saveQueuedPrompts([qp])
-        let loadedQ = try store.loadQueuedPrompts()
-        #expect(loadedQ == [qp])
 
         let subKey = SessionKey(agent: .claude, sessionID: "sub-99", cwd: "/tmp/payments")
         try store.saveSnapshot(sessions: [], lastSeq: 10, subagentCallers: [subKey.description: key])
@@ -259,42 +186,5 @@ struct CockpitV49Tests {
 
         book.apply(PulseEvent(tsMs: t0 + 40_000, agent: .claude, kind: .archive, eventName: "pulse.archive", sessionID: "s1", cwd: "/tmp/p"))
         #expect(book.project(nowMs: t0 + 41_000).items.isEmpty)
-    }
-
-    // MARK: - Safe Git Actions
-
-    @Test("GitDiffEngine safely stages, reverts with backup ref, and spawns linked worktree")
-    func gitSafeWriteActionsAndWorktree() async throws {
-        guard let git = GitDiffEngine.resolveGitBinary() else { return }
-        let root = try makeTempDir("git49")
-        let repo = root.appendingPathComponent("repo", isDirectory: true)
-        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        _ = await AsyncProcess.run(executableURL: git, arguments: ["-C", repo.path, "init", "-b", "main"], timeoutSeconds: 5)
-        _ = await AsyncProcess.run(executableURL: git, arguments: ["-C", repo.path, "config", "user.email", "test@pulse.local"], timeoutSeconds: 5)
-        _ = await AsyncProcess.run(executableURL: git, arguments: ["-C", repo.path, "config", "user.name", "Pulse Test"], timeoutSeconds: 5)
-
-        let fileURL = repo.appendingPathComponent("hello.txt")
-        try "v1\n".write(to: fileURL, atomically: true, encoding: .utf8)
-        _ = await AsyncProcess.run(executableURL: git, arguments: ["-C", repo.path, "add", "hello.txt"], timeoutSeconds: 5)
-        _ = await AsyncProcess.run(executableURL: git, arguments: ["-C", repo.path, "commit", "-m", "initial"], timeoutSeconds: 5)
-
-        try "v2 modified\n".write(to: fileURL, atomically: true, encoding: .utf8)
-        let staged = await GitDiffEngine.stageFile(repoRoot: repo.path, relativePath: "hello.txt")
-        #expect(staged.succeeded)
-
-        let reverted = await GitDiffEngine.revertFileWithSafetyStash(repoRoot: repo.path, relativePath: "hello.txt", isUntracked: false)
-        #expect(reverted.succeeded)
-        #expect(reverted.backupRef != nil)
-        #expect(try String(contentsOf: fileURL, encoding: .utf8) == "v1\n")
-
-        let wtDest = root.appendingPathComponent("repo-feat-wt", isDirectory: true).path
-        let wtRes = await GitDiffEngine.createWorktree(repoRoot: repo.path, branchName: "feat/wt-test", targetDirectory: wtDest)
-        guard case .success(let createdPath) = wtRes else {
-            Issue.record("createWorktree failed: \(wtRes)")
-            return
-        }
-        #expect(FileManager.default.fileExists(atPath: createdPath + "/hello.txt"))
     }
 }

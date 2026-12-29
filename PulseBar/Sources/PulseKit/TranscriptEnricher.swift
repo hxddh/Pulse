@@ -5,21 +5,15 @@ package struct TranscriptEnrichment: Equatable, Sendable {
     package var title: String?
     package var lastWords: String?
     package var failedError: String?
-    package var model: String?
-    package var contextPercent: Int?
 
     package init(
         title: String? = nil,
         lastWords: String? = nil,
-        failedError: String? = nil,
-        model: String? = nil,
-        contextPercent: Int? = nil
+        failedError: String? = nil
     ) {
         self.title = title
         self.lastWords = lastWords
         self.failedError = failedError
-        self.model = model
-        self.contextPercent = contextPercent
     }
 }
 
@@ -28,23 +22,17 @@ package struct ActiveRunProbe: Equatable, Sendable {
     package var title: String?
     package var failedError: String?
     package var completedSummary: String?
-    package var model: String?
-    package var contextPercent: Int?
 
     package init(
         fileURL: URL,
         title: String? = nil,
         failedError: String? = nil,
-        completedSummary: String? = nil,
-        model: String? = nil,
-        contextPercent: Int? = nil
+        completedSummary: String? = nil
     ) {
         self.fileURL = fileURL
         self.title = title
         self.failedError = failedError
         self.completedSummary = completedSummary
-        self.model = model
-        self.contextPercent = contextPercent
     }
 }
 
@@ -73,7 +61,7 @@ package enum TranscriptEnricher {
     }
 
     /// Probes an active `.working` Claude or Codex session's JSONL transcript tail (read-only)
-    /// to detect silent errors (`stream_error`, `turn_aborted`), missed `task_complete` stops, and live model/context%.
+    /// to detect silent errors (`stream_error`, `turn_aborted`), and missed `task_complete` stops.
     package static func probeActiveRun(
         agent: AgentID,
         sessionID: String,
@@ -94,20 +82,11 @@ package enum TranscriptEnricher {
             var firstPrompt: String?
             var terminalError: String?
             var terminalComplete: String?
-            var model: String?
-            var contextPercent: Int?
 
             for obj in lines {
                 let type = (obj["type"] as? String) ?? ""
                 let payload = (obj["payload"] as? [String: Any]) ?? obj
                 let innerType = (payload["type"] as? String) ?? type
-
-                if let m = (payload["model"] as? String) ?? (obj["model"] as? String), !m.isEmpty {
-                    model = m
-                }
-                if let pct = extractCodexContextPercent(payload: payload, fallbackModel: model) {
-                    contextPercent = pct
-                }
 
                 if innerType == "user_message" || (payload["role"] as? String) == "user" {
                     terminalError = nil
@@ -135,9 +114,7 @@ package enum TranscriptEnricher {
                 fileURL: matchURL,
                 title: firstPrompt,
                 failedError: terminalError,
-                completedSummary: terminalComplete,
-                model: model,
-                contextPercent: contextPercent
+                completedSummary: terminalComplete
             )
 
         case .claude:
@@ -150,8 +127,6 @@ package enum TranscriptEnricher {
             }
             var firstPrompt: String?
             var terminalError: String?
-            var model: String?
-            var contextPercent: Int?
 
             for obj in lines {
                 let type = obj["type"] as? String
@@ -164,12 +139,6 @@ package enum TranscriptEnricher {
                         firstPrompt = ContentSanitizer.redact(clean)
                     }
                 } else if type == "assistant" {
-                    if let msgDict = obj["message"] as? [String: Any] {
-                        if let m = msgDict["model"] as? String, !m.isEmpty { model = m }
-                        if let pct = extractClaudeContextPercent(message: msgDict, model: model) {
-                            contextPercent = pct
-                        }
-                    }
                     if (obj["isApiErrorMessage"] as? Bool) == true,
                        let text = extractClaudeMessageText(obj["message"]), !text.isEmpty
                     {
@@ -183,9 +152,7 @@ package enum TranscriptEnricher {
                 fileURL: path,
                 title: firstPrompt,
                 failedError: terminalError,
-                completedSummary: nil,
-                model: model,
-                contextPercent: contextPercent
+                completedSummary: nil
             )
 
         default:
@@ -204,8 +171,6 @@ package enum TranscriptEnricher {
 
         var firstPrompt: String?
         var lastAssistant: String?
-        var model: String?
-        var contextPercent: Int?
 
         for obj in lines {
             let type = obj["type"] as? String
@@ -217,24 +182,16 @@ package enum TranscriptEnricher {
                 }
             }
             if type == "assistant" {
-                if let msgDict = obj["message"] as? [String: Any] {
-                    if let m = msgDict["model"] as? String, !m.isEmpty { model = m }
-                    if let pct = extractClaudeContextPercent(message: msgDict, model: model) {
-                        contextPercent = pct
-                    }
-                }
                 if let text = extractClaudeMessageText(obj["message"]), !text.isEmpty {
                     lastAssistant = ContentSanitizer.redact(text)
                 }
             }
         }
-        guard firstPrompt != nil || lastAssistant != nil || model != nil || contextPercent != nil else { return nil }
+        guard firstPrompt != nil || lastAssistant != nil else { return nil }
         return TranscriptEnrichment(
             title: firstPrompt,
             lastWords: lastAssistant,
-            failedError: nil,
-            model: model,
-            contextPercent: contextPercent
+            failedError: nil
         )
     }
 
@@ -252,20 +209,11 @@ package enum TranscriptEnricher {
         var firstPrompt: String?
         var lastAssistant: String?
         var failedError: String?
-        var model: String?
-        var contextPercent: Int?
 
         for obj in lines {
             let type = (obj["type"] as? String) ?? ""
             let payload = (obj["payload"] as? [String: Any]) ?? obj
             let innerType = (payload["type"] as? String) ?? type
-
-            if let m = (payload["model"] as? String) ?? (obj["model"] as? String), !m.isEmpty {
-                model = m
-            }
-            if let pct = extractCodexContextPercent(payload: payload, fallbackModel: model) {
-                contextPercent = pct
-            }
 
             if firstPrompt == nil && (innerType == "user_message" || (payload["role"] as? String) == "user") {
                 if let msg = extractCodexMessageText(payload),
@@ -288,15 +236,13 @@ package enum TranscriptEnricher {
                 }
             }
         }
-        guard firstPrompt != nil || lastAssistant != nil || failedError != nil || model != nil || contextPercent != nil else {
+        guard firstPrompt != nil || lastAssistant != nil || failedError != nil else {
             return nil
         }
         return TranscriptEnrichment(
             title: firstPrompt,
             lastWords: lastAssistant,
-            failedError: failedError,
-            model: model,
-            contextPercent: contextPercent
+            failedError: failedError
         )
     }
 
@@ -374,34 +320,6 @@ package enum TranscriptEnricher {
             if !joined.isEmpty { return joined }
         }
         return nil
-    }
-
-    private static func extractClaudeContextPercent(message: [String: Any], model: String?) -> Int? {
-        guard let usage = message["usage"] as? [String: Any] else { return nil }
-        let input = (usage["input_tokens"] as? NSNumber)?.intValue ?? 0
-        let cacheRead = (usage["cache_read_input_tokens"] as? NSNumber)?.intValue ?? 0
-        let cacheCreate = (usage["cache_creation_input_tokens"] as? NSNumber)?.intValue ?? 0
-        let total = input + cacheRead + cacheCreate
-        guard total > 0 else { return nil }
-        let lowerModel = (model ?? "").lowercased()
-        let window = lowerModel.contains("1m") ? 1_000_000 : 200_000
-        return min(100, max(1, Int((Double(total) / Double(window) * 100.0).rounded())))
-    }
-
-    private static func extractCodexContextPercent(payload: [String: Any], fallbackModel: String?) -> Int? {
-        let info = (payload["info"] as? [String: Any]) ?? payload
-        let lastUsage = (info["last_token_usage"] as? [String: Any])
-            ?? (info["total_token_usage"] as? [String: Any])
-            ?? (info["usage"] as? [String: Any])
-        guard let lastUsage else { return nil }
-        let total = (lastUsage["total_tokens"] as? NSNumber)?.intValue
-            ?? (((lastUsage["input_tokens"] as? NSNumber)?.intValue ?? 0)
-                + ((lastUsage["cached_input_tokens"] as? NSNumber)?.intValue ?? 0))
-        guard total > 0 else { return nil }
-        let window = (info["model_context_window"] as? NSNumber)?.intValue
-            ?? ((fallbackModel?.lowercased().contains("gpt-5") ?? false) ? 272_000 : 200_000)
-        guard window > 0 else { return nil }
-        return min(100, max(1, Int((Double(total) / Double(window) * 100.0).rounded())))
     }
 
     private static func isSafeFilename(_ id: String) -> Bool {

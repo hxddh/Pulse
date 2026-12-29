@@ -606,7 +606,7 @@ package struct NativeDiffView: NSViewRepresentable {
         if coord.lastPatch != patch || coord.lastFile != selectedFile {
             coord.lastPatch = patch
             coord.lastFile = selectedFile
-            let filtered = filterPatch(patch, file: selectedFile)
+            let filtered = selectedFile.map { TurnDiff.section(of: patch, path: $0) } ?? patch
             let parsed = Self.buildRenderedDiff(diff: filtered)
             coord.hunkRanges = parsed.hunkRanges
             coord.fileHeaderRanges = parsed.fileHeaderRanges
@@ -650,19 +650,6 @@ package struct NativeDiffView: NSViewRepresentable {
                 }
             }
         }
-    }
-
-    private func filterPatch(_ full: String, file: String?) -> String {
-        guard let file, !file.isEmpty else { return full }
-        let sections = full.components(separatedBy: "\ndiff --git ")
-        var matched: [String] = []
-        for (idx, sec) in sections.enumerated() {
-            let chunk = idx == 0 ? sec : "diff --git " + sec
-            if chunk.contains(" b/\(file)\n") || chunk.contains(" a/\(file) ") || chunk.contains("+++ b/\(file)") {
-                matched.append(chunk)
-            }
-        }
-        return matched.isEmpty ? full : matched.joined(separator: "\n")
     }
 
     // MARK: - Line Metadata & Intra-Line Word-Diff Colorizer

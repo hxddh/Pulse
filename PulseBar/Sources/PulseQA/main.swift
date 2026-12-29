@@ -44,5 +44,9 @@ if args.contains("--dump-state") {
     Darwin.exit(0)
 }
 
-fputs("usage: PulseQA [--install-hooks=<home> [--runner=<path>]] | [--write-adapters=<dir>] | [--dump-state]\n", stderr)
+if let outDir = argValue("--capture=") {
+    Capture.start(to: URL(fileURLWithPath: outDir, isDirectory: true), dark: args.contains("--dark"))
+}
+
+fputs("usage: PulseQA [--install-hooks=<home> [--runner=<path>]] | [--write-adapters=<dir>] | [--dump-state] | [--capture=<dir> [--dark]]\n", stderr)
 Darwin.exit(2)

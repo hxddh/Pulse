@@ -3,7 +3,7 @@ import Observation
 import PulseKit
 import SwiftUI
 
-/// Independent, resizable, movable native macOS 26 Review & Command Workbench window.
+/// Independent, resizable, movable native macOS 26 review window.
 /// Remembers its frame (`PulseWorkbenchWindow`), supports optional `.floating` pin without blocking Spotlight,
 /// and scopes keyboard shortcuts cleanly to itself.
 @MainActor
@@ -53,7 +53,7 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = "Pulse Workbench"
+        win.title = "Pulse"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.isMovableByWindowBackground = true

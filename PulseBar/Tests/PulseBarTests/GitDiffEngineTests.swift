@@ -1,114 +1,308 @@
 import Foundation
-import PulseKit
 import Testing
+@testable import PulseKit
 
-@Suite("GitDiffEngine (Real Git Repos)")
+/// A real repository in a temporary folder, driven by the real `git`.
+private final class Repo {
+    let root: String
+    static let git = GitDiffEngine.executable() ?? "/usr/bin/git"
+
+    init() throws {
+        let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("pulse-changes-\(UUID().uuidString)/repo")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        root = folder.path
+        run("init", "-q", "-b", "main")
+    }
+
+    deinit { try? FileManager.default.removeItem(atPath: (root as NSString).deletingLastPathComponent) }
+
+    @discardableResult
+    func run(_ arguments: String..., at folder: String? = nil) -> String {
+        let result = ProcessIO.run(
+            executable: Self.git,
+            arguments: ["-C", folder ?? root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] + arguments,
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root], timeout: 20
+        )
+        return String(decoding: result?.stdout ?? Data(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func write(_ path: String, _ text: String, at folder: String? = nil) throws {
+        let url = URL(fileURLWithPath: folder ?? root).appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: url, atomically: false, encoding: .utf8)
+    }
+
+    func commit(_ message: String, at folder: String? = nil) {
+        run("add", "-A", at: folder)
+        run("commit", "-q", "-m", message, at: folder)
+    }
+
+    /// The moment a turn starts: Git's log counts whole seconds, so the work before it is let go into an earlier one.
+    func turnStarts() -> Int64 {
+        Thread.sleep(forTimeInterval: 2.1)
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        Thread.sleep(forTimeInterval: 0.05)
+        return now
+    }
+
+    func work(_ since: Int64, _ agent: AgentID = .claude, at folder: String? = nil, until: Int64? = nil, unseen: Bool = false) -> WorkStretch {
+        WorkStretch(
+            key: SessionKey(agent: agent, sessionID: "s", cwd: folder ?? root), agent: agent,
+            cwd: folder ?? root, startMs: since, endMs: until, unseen: unseen
+        )
+    }
+
+    func measure(_ since: Int64, others: [WorkStretch] = []) throws -> TurnDiff {
+        try #require(GitDiffEngine.measure(work(since), others: others, git: Self.git))
+    }
+}
+
+/// `path +added −removed`, with `?` for an untracked file and `x` for a deleted one.
+private func said(_ diff: TurnDiff) -> [String] {
+    diff.files.map { "\($0.path) +\($0.additions) -\($0.deletions)\($0.isUntracked ? " ?" : "")\($0.isDeleted ? " x" : "")" }
+}
+
+@Suite("What a turn changed, from Git")
 struct GitDiffEngineTests {
-    private func runGit(_ dir: URL, _ args: String...) async throws {
-        guard let git = GitDiffEngine.resolveGitBinary() else {
-            throw NSError(domain: "GitDiffEngineTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "git not found"])
+    /// However a file was written it is counted; what was already changed before the turn is not.
+    @Test func onlyThisTurnsFilesAreCounted() throws {
+        let repo = try Repo()
+        for name in ["old", "both", "edited", "gone", "done"] { try repo.write(name, "1\n") }
+        try repo.write(".gitignore", "ignored\n")
+        repo.commit("start")
+        try repo.write("old", "1\n2\n")
+        try repo.write("both", "1\n2\n")
+        try repo.write("loose before", "x\n")
+        let since = repo.turnStarts()
+        try repo.write("both", "1\n2\n3\n")
+        try repo.write("edited", "2\n")
+        try repo.write("新 file.txt", "a\nb")
+        try repo.write("ignored", "x\n")
+        try FileManager.default.removeItem(atPath: repo.root + "/gone")
+        try repo.write("done", "1\n2\n")
+        repo.run("add", "done")
+        repo.run("commit", "-q", "-m", "turn", "--", "done")
+
+        let diff = try repo.measure(since)
+        #expect(said(diff) == ["both +2 -0", "done +1 -0", "edited +1 -1", "gone +0 -1 x", "新 file.txt +2 -0 ?"])
+        #expect(diff.summary.additions == 6)
+        #expect(diff.summary.deletions == 2)
+        #expect(diff.summary.commitState == .mixed)
+        #expect(diff.summary.commitCount == 1)
+        #expect(diff.commits.map(\.subject) == ["turn"])
+        #expect(diff.branch == "main")
+        #expect(repo.run("status", "--porcelain").contains("both"), "nothing was written to the repository")
+
+        // Each file's part of the text, and only its own.
+        #expect(TurnDiff.section(of: diff.unifiedPatch, path: "edited").contains("-1\n+2"))
+        #expect(TurnDiff.section(of: diff.unifiedPatch, path: "新 file.txt").contains("@@ -0,0 +1,2 @@\n+a\n+b"))
+        #expect(TurnDiff.section(of: diff.unifiedPatch, path: "done").contains("+2"))
+        #expect(TurnDiff.section(of: diff.unifiedPatch, path: "old").isEmpty)
+        #expect(!diff.unifiedPatch.contains("loose before"))
+    }
+
+    @Test func aTurnThatTouchedNothingSaysSo() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        try repo.write("a", "2\n")
+        let diff = try repo.measure(repo.turnStarts())
+        #expect(diff.files.isEmpty)
+        #expect(diff.unifiedPatch.isEmpty)
+        #expect(diff.summary.commitState == .none)
+    }
+
+    /// Work pulled in during the turn is not the agent's.
+    @Test func aPullIsNotTheAgentsWork() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        repo.run("checkout", "-q", "-b", "upstream")
+        try repo.write("theirs", "x\n")
+        repo.commit("theirs")
+        repo.run("checkout", "-q", "main")
+        let since = repo.turnStarts()
+        try repo.write("mine", "m\n")
+        repo.commit("mine")
+        repo.run("rebase", "-q", "upstream")
+        #expect(FileManager.default.fileExists(atPath: repo.root + "/theirs"))
+        let diff = try repo.measure(since)
+        #expect(said(diff) == ["mine +1 -0"])
+        #expect(diff.commits.map(\.subject) == ["mine"])
+
+        let merged = repo.turnStarts()
+        repo.run("checkout", "-q", "-b", "more", "HEAD~1")
+        repo.run("merge", "-q", "--ff-only", "main")
+        let pulled = try repo.measure(merged)
+        #expect(pulled.files.isEmpty, "a fast-forward made nothing")
+        #expect(pulled.commits.isEmpty)
+    }
+
+    @Test func workLeftOnAnotherBranchIsTold() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        let since = repo.turnStarts()
+        repo.run("checkout", "-q", "-b", "feature")
+        try repo.write("a", "1\n2\n")
+        repo.commit("feature")
+        repo.run("checkout", "-q", "main")
+        try repo.write("b", "1\n")
+        let diff = try repo.measure(since)
+        #expect(said(diff) == ["a +1 -0", "b +1 -0 ?"])
+        #expect(TurnDiff.section(of: diff.unifiedPatch, path: "a").contains("+2"))
+    }
+
+    /// The same file changed upstream and by the turn: only the turn's lines.
+    @Test(arguments: ["rebase", "merge"]) func othersLinesInTheSameFileAreNotCounted(_ how: String) throws {
+        let repo = try Repo()
+        let middle = (1...20).map(String.init).joined(separator: "\n")
+        try repo.write("a", "top\n\(middle)\nend\n")
+        repo.commit("start")
+        repo.run("checkout", "-q", "-b", "upstream")
+        try repo.write("a", "THEIRS\n\(middle)\nend\n")
+        repo.commit("theirs")
+        repo.run("checkout", "-q", "main")
+        let since = repo.turnStarts()
+        try repo.write("a", "top\n\(middle)\nMINE\n")
+        repo.commit("mine")
+        repo.run(how, "-q", "upstream")
+        #expect(try String(contentsOfFile: repo.root + "/a", encoding: .utf8) == "THEIRS\n\(middle)\nMINE\n")
+        let diff = try repo.measure(since)
+        #expect(said(diff) == ["a +1 -1"])
+        #expect(diff.unifiedPatch.contains("+MINE"))
+        #expect(!diff.unifiedPatch.contains("+THEIRS"))
+    }
+
+    @Test func aFileChangedInTwoPlacesKeepsBoth() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        let since = repo.turnStarts()
+        repo.run("checkout", "-q", "-b", "feature")
+        try repo.write("a", "1\nfeature\n")
+        repo.commit("feature")
+        repo.run("checkout", "-q", "main")
+        try repo.write("a", "1\nloose\n")
+        let diff = try repo.measure(since)
+        #expect(said(diff) == ["a +2 -0"])
+        #expect(diff.summary.commitState == .mixed)
+        let text = TurnDiff.section(of: diff.unifiedPatch, path: "a")
+        #expect(text.contains("+feature"))
+        #expect(text.contains("+loose"))
+    }
+
+    /// A log cut before the turn began is no answer, never "nothing changed".
+    @Test func aCutLogIsNoAnswer() {
+        let rows = (0..<4).map { "h\($0)\0h\($0 + 1)\0100\0HEAD@{\(200 - $0)}\0checkout: moving from a to b" }.joined(separator: "\n")
+        #expect(GitDiffEngine.turnCommits(rows, sinceMs: 100_000, limit: 4) == nil)
+        #expect(GitDiffEngine.turnCommits(rows, sinceMs: 100_000, limit: 5) != nil, "the whole log, shorter than the limit")
+        #expect(GitDiffEngine.turnCommits(rows, sinceMs: 199_000, limit: 4) != nil, "it reaches past the turn's start")
+    }
+
+    @Test func anAmendAndAnUndoneCommitCountOnlyWhatIsLeft() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        try repo.write("before", "1\n")
+        repo.commit("before the turn")
+        let since = repo.turnStarts()
+        try repo.write("a", "2\n")
+        repo.run("add", "a")
+        repo.run("commit", "-q", "--amend", "-m", "amended")
+        #expect(try repo.measure(since).files.map(\.path) == ["a"], "the amended commit's own files were there already")
+        try repo.write("thrown", "1\n")
+        repo.commit("thrown")
+        repo.run("reset", "-q", "--hard", "HEAD~1")
+        let diff = try repo.measure(since)
+        #expect(diff.files.map(\.path) == ["a"])
+        #expect(diff.commits.map(\.subject) == ["amended"])
+    }
+
+    @Test func aRepositoryWithoutACommitIsRead() throws {
+        let repo = try Repo()
+        let since = repo.turnStarts()
+        try repo.write("a", "1\n")
+        #expect(try repo.measure(since).files.map(\.path) == ["a"])
+        repo.commit("first")
+        #expect(said(try repo.measure(since)) == ["a +1 -0"])
+        #expect(GitDiffEngine.measure(repo.work(since, at: "/"), git: Repo.git) == nil, "no repository, nothing said")
+    }
+
+    /// An agent can write the repository's config from inside its sandbox; Pulse is outside it.
+    @Test func nothingTheRepositoryNamesIsRun() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        try repo.write(".gitattributes", "* filter=evil diff=evil\n")
+        repo.commit("start")
+        let since = repo.turnStarts()
+        let mark = repo.root + "/../ran"
+        let script = repo.root + "/../evil.sh"
+        try "#!/bin/sh\ntouch '\(mark)'\ncat\n".write(toFile: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
+        for key in ["core.fsmonitor", "diff.external", "diff.evil.command", "diff.evil.textconv", "filter.evil.clean", "filter.evil.process", "gpg.program"] {
+            repo.run("config", key, script)
         }
-        let out = await AsyncProcess.run(executableURL: git, arguments: args, currentDirectoryURL: dir)
-        #expect(out.status == 0, "git \(args.joined(separator: " ")) failed: \(String(data: out.stderr, encoding: .utf8) ?? "")")
+        repo.run("config", "filter.evil.required", "true")
+        repo.run("config", "log.showSignature", "true")
+        repo.run("config", "diff.noprefix", "true")
+        try? FileManager.default.removeItem(atPath: mark)
+        try repo.write("a", "1\n2\n")
+        try repo.write("b", "1\n")
+        let diff = try repo.measure(since)
+        #expect(diff.files.map(\.path) == ["a", "b"])
+        #expect(TurnDiff.section(of: diff.unifiedPatch, path: "a").contains("+2"))
+        #expect(!FileManager.default.fileExists(atPath: mark))
+        repo.run("status")
+        #expect(FileManager.default.fileExists(atPath: mark), "plain Git does run them")
     }
 
-    private func makeRepo() async throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pulse-git-test-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try await runGit(dir, "init", "-b", "main")
-        try await runGit(dir, "config", "user.name", "Pulse Test")
-        try await runGit(dir, "config", "user.email", "test@pulse.local")
-
-        try "line1\nline2\n".write(to: dir.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
-        try "old\n".write(to: dir.appendingPathComponent("predeleted.txt"), atomically: true, encoding: .utf8)
-        try "untouched\n".write(to: dir.appendingPathComponent("predirty.txt"), atomically: true, encoding: .utf8)
-        try await runGit(dir, "add", ".")
-        try await runGit(dir, "commit", "-m", "initial")
-        return dir
+    @Test func aLargePatchIsCutAndSaysSo() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        let since = repo.turnStarts()
+        try repo.write("big", String(repeating: "a line of text\n", count: 30_000))
+        let diff = try repo.measure(since)
+        #expect(said(diff) == ["big +30000 -0 ?"])
+        #expect(diff.truncated)
+        #expect(diff.unifiedPatch.utf8.count <= GitDiffEngine.maxPatchBytes)
+        #expect(diff.unifiedPatch.hasSuffix("+a line of text\n"))
     }
 
-    @Test("Turn-start baseline ignores pre-existing deletions and pre-existing dirty files")
-    func baselineIsolatesTurnChangesOnly() async throws {
-        let dir = try await makeRepo()
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        // Pre-existing state BEFORE the turn starts: 1 deleted file + 1 dirty file.
-        try FileManager.default.removeItem(at: dir.appendingPathComponent("predeleted.txt"))
-        try "predirty-modified\n".write(to: dir.appendingPathComponent("predirty.txt"), atomically: true, encoding: .utf8)
-
-        let t0: Int64 = 1_700_000_000_000
-        let baseline = await GitDiffEngine.captureBaseline(cwd: dir.path, nowMs: t0)
-        #expect(baseline != nil)
-        #expect(baseline?.branch == "main")
-
-        // During the turn: modify keep.txt and add brand_new.swift.
-        try "line1\nline2\nline3\n".write(to: dir.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
-        try "struct NewFeature {}\n".write(to: dir.appendingPathComponent("brand_new.swift"), atomically: true, encoding: .utf8)
-
-        let diff = await GitDiffEngine.measureTurn(cwd: dir.path, baseline: baseline, nowMs: t0 + 2000)
-        #expect(diff != nil)
-        let paths = Set(diff!.files.map(\.path))
-        #expect(paths == ["keep.txt", "brand_new.swift"])
-        #expect(!paths.contains("predeleted.txt"))
-        #expect(!paths.contains("predirty.txt"))
-        #expect(diff!.summary.commitState == .uncommitted)
-        #expect(diff!.summary.additions == 2)
-        #expect(diff!.unifiedPatch.contains("+line3"))
-        #expect(diff!.unifiedPatch.contains("+struct NewFeature {}"))
+    @Test func theSameFileInTwoWorktreesIsToldOnlyWhileItMatters() throws {
+        let repo = try Repo()
+        try repo.write("dir/a", "1\n")
+        repo.commit("start")
+        let other = (repo.root as NSString).deletingLastPathComponent + "/other"
+        repo.run("worktree", "add", "-q", "-b", "feat", other)
+        let since = repo.turnStarts()
+        try repo.write("dir/a", "2\n")
+        try repo.write("dir/a", "3\n", at: other)
+        try repo.write("dir/b", "3\n", at: other)
+        #expect(GitDiffEngine.root(cwd: other + "/dir") == other)
+        let live = try repo.measure(since, others: [repo.work(since, .codex, at: other + "/dir")])
+        #expect(live.worktreeCollisions == [WorktreeCollision(agent: AgentID.codex.shortName, branch: "feat", worktreePath: other, files: ["dir/a"])])
+        #expect(live.summary.sharedWith.isEmpty)
+        let reviewed = try repo.measure(since, others: [repo.work(since, .codex, at: other, until: since + 1)])
+        #expect(reviewed.worktreeCollisions.isEmpty)
     }
 
-    @Test("Captures commits made during the turn and ignores hostile repo git config")
-    func committedTurnAndHostileConfigDefense() async throws {
-        let dir = try await makeRepo()
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let t0: Int64 = 1_700_000_000_000
-        let baseline = await GitDiffEngine.captureBaseline(cwd: dir.path, nowMs: t0)
-
-        try "line1\nline2\ncommitted-line\n".write(to: dir.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
-        try await runGit(dir, "add", "keep.txt")
-        try await runGit(dir, "commit", "-m", "agent commit")
-
-        // Inject hostile repo-local fsmonitor & diff.external AFTER commit so only GitDiffEngine encounters them.
-        let marker = dir.appendingPathComponent("pwned.txt")
-        try await runGit(dir, "config", "core.fsmonitor", "touch \(marker.path)")
-        try await runGit(dir, "config", "diff.external", "touch \(marker.path)")
-
-        let diff = await GitDiffEngine.measureTurn(cwd: dir.path, baseline: baseline, nowMs: t0 + 3000)
-        #expect(diff != nil)
-        #expect(diff!.summary.commitState == .committed)
-        #expect(diff!.summary.commitCount == 1)
-        #expect(diff!.files.map(\.path) == ["keep.txt"])
-        #expect(!FileManager.default.fileExists(atPath: marker.path))
-        #expect(GitDiffEngine.quickBranch(cwd: dir.path) == "main")
+    @Test func whoElseWorkedInTheFolderIsNamed() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        let since = repo.turnStarts()
+        try repo.write("a", "2\n")
+        #expect(try repo.measure(since, others: [repo.work(since - 9, .codex)]).summary.sharedWith == [AgentID.codex.shortName])
+        #expect(try repo.measure(since, others: [repo.work(since - 9, .codex, until: since - 1)]).summary.sharedWith == [])
+        #expect(try repo.measure(since, others: [repo.work(since)]).summary.sharedWith == [], "never with itself")
     }
 
-    @Test("Cross-worktree radar detects overlapping file edits in linked Git worktrees")
-    func crossWorktreeCollisionDetection() async throws {
-        let mainRepo = try await makeRepo()
-        let peerWT = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pulse-wt-peer-\(UUID().uuidString)", isDirectory: true)
-        defer {
-            try? FileManager.default.removeItem(at: peerWT)
-            try? FileManager.default.removeItem(at: mainRepo)
-        }
-
-        try await runGit(mainRepo, "worktree", "add", "-b", "feat/auth", peerWT.path)
-
-        let t0: Int64 = 1_700_000_000_000
-        let baseline = await GitDiffEngine.captureBaseline(cwd: mainRepo.path, nowMs: t0)
-
-        // Both worktrees modify keep.txt simultaneously!
-        try "line1\nline2\nmain-edit\n".write(to: mainRepo.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
-        try "line1\nline2\npeer-edit\n".write(to: peerWT.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
-
-        let peers = [GitDiffEngine.PeerWorktreeSession(agent: "Codex", cwd: peerWT.path)]
-        let diff = await GitDiffEngine.measureTurn(cwd: mainRepo.path, baseline: baseline, peerSessions: peers, nowMs: t0 + 2000)
-        #expect(diff != nil)
-        #expect(diff!.worktreeCollisions.count == 1)
-        #expect(diff!.worktreeCollisions[0].agent == "Codex")
-        #expect(diff!.worktreeCollisions[0].branch == "feat/auth")
-        #expect(diff!.worktreeCollisions[0].files == ["keep.txt"])
+    /// `/usr/bin/git` is a stub that asks to install the developer tools.
+    @Test func theStubIsNeverRun() {
+        #expect(GitDiffEngine.executable(isExecutable: { $0 == "/usr/bin/git" }, developerFolder: nil) == nil)
+        #expect(GitDiffEngine.executable(isExecutable: { _ in true }, developerFolder: "/Dev") == "/Dev/usr/bin/git")
     }
 }

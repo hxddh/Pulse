@@ -70,6 +70,17 @@ jobs:
       - name: End to end (installed hooks -> pulse-hook -> SQLite -> state)
         timeout-minutes: 10
         run: ./scripts/e2e.sh
+      - name: Pictures of every window (real store, real repository)
+        id: captures
+        timeout-minutes: 5
+        run: ./scripts/qa_captures.sh
+      - name: Upload pictures
+        if: ${{ always() && steps.captures.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pulse-pictures
+          path: zig-out/qa-captures/
+          retention-days: 14
       - name: Upload preview DMG
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

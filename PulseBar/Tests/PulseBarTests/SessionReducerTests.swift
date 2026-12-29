@@ -125,6 +125,7 @@ struct SessionReducerTests {
         let afterClear = book.project(nowMs: t0 + 10_000)
         #expect(afterClear.items.count == 1)
         #expect(afterClear.items[0].record.sessionID == "s1")
+        #expect(book.reviewedHistory.map(\.outcome.summary) == ["Done"], "the result is still found in history")
     }
 
     @Test("Dismissed wait ignores 20s echo; NotificationPlanner suppresses baseline and catches up after quiet")
@@ -211,7 +212,7 @@ struct SessionReducerTests {
         #expect(afterSeen.reviewedHistory[0].title == "Add Liquid Glass")
 
         // Cmd+Z undo restores pre-action snapshot and clears reviewed entry.
-        book.restoreSessions([preSnapshot], removingReviewedKeys: [key])
+        book.restoreSessions([preSnapshot], removingReviewedIDs: Set(afterSeen.reviewedHistory.map(\.id)))
         let afterUndo = book.project(nowMs: t0 + 8_000)
         #expect(afterUndo.readyCount == 1)
         #expect(afterUndo.reviewedHistory.isEmpty)
@@ -219,9 +220,129 @@ struct SessionReducerTests {
         // Mark seen again, then restore directly from reviewedHistory.
         book.apply(PulseEvent(tsMs: t0 + 9_000, agent: .claude, kind: .seen, eventName: "pulse.seen", sessionID: "rev-1", cwd: "/tmp/p"))
         let revTurn = book.reviewedHistory[0]
-        book.restoreReviewedTurn(revTurn)
+        #expect(restored(revTurn, in: &book))
         let afterRestore = book.project(nowMs: t0 + 10_000)
         #expect(afterRestore.readyCount == 1)
         #expect(afterRestore.reviewedHistory.isEmpty)
+    }
+
+    // MARK: - Results are never lost or hidden
+
+    private let t0: Int64 = 1_700_000_000_000
+
+    private func restored(_ turn: ReviewedTurn, in book: inout SessionBook) -> Bool {
+        book.restoreReviewedTurn(turn)
+    }
+
+    private func event(
+        _ kind: EventKind, _ session: String, at offset: Int64, pid: Int32 = 0, tool: String = "", _ message: String = ""
+    ) -> PulseEvent {
+        PulseEvent(
+            tsMs: t0 + offset, agent: .claude, kind: kind, eventName: "x", sessionID: session, cwd: "/tmp/p",
+            pid: pid, tool: tool, message: message
+        )
+    }
+
+    @Test("A new conversation in the same process keeps the last one's unseen result")
+    func newConversationKeepsTheResult() {
+        var book = SessionBook()
+        book.apply(event(.working, "a", at: 0, pid: 7, "First"))
+        book.apply(event(.turn, "a", at: 5_000, pid: 7, "First done"))
+        book.apply(event(.start, "b", at: 6_000, pid: 7))
+        book.apply(event(.working, "b", at: 7_000, pid: 7, "Second"))
+        let proj = book.project(nowMs: t0 + 8_000)
+        #expect(proj.readyCount == 1)
+        #expect(proj.workingCount == 1)
+        // The process going away later does not touch it either.
+        book.markProcessExited(pid: 7)
+        #expect(book.project(nowMs: t0 + 9_000).readyCount == 1)
+    }
+
+    @Test("An unseen result stays past a day")
+    func unseenResultStaysTwoWeeks() {
+        var book = SessionBook()
+        book.apply(event(.working, "a", at: 0, "First"))
+        book.apply(event(.turn, "a", at: 5_000, "Done"))
+        let day: Int64 = 24 * 60 * 60 * 1000
+        book.tick(nowMs: t0 + 3 * day)
+        #expect(book.project(nowMs: t0 + 3 * day).readyCount == 1)
+        book.tick(nowMs: t0 + 15 * day)
+        #expect(book.project(nowMs: t0 + 15 * day).readyCount == 0)
+    }
+
+    @Test("Putting an old turn back never hides a wait, running work or a newer result")
+    func restoringNeverHidesWhatIsNow() throws {
+        var book = SessionBook()
+        book.apply(event(.working, "a", at: 0, "First"))
+        book.apply(event(.turn, "a", at: 5_000, "First done"))
+        book.apply(event(.seen, "a", at: 6_000))
+        let old = try #require(book.reviewedHistory.first)
+
+        book.apply(event(.working, "a", at: 7_000, "Second"))
+        #expect(!restored(old, in: &book))
+        book.apply(event(.permission, "a", at: 8_000, tool: "Bash", "Bash: ls"))
+        #expect(!restored(old, in: &book))
+        #expect(book.project(nowMs: t0 + 8_500).waitingCount == 1)
+        book.apply(event(.tool, "a", at: 9_000, tool: "Bash", "ls"))
+        book.apply(event(.turn, "a", at: 10_000, "Second done"))
+        #expect(!restored(old, in: &book))
+        #expect(book.reviewedHistory.count == 1)
+        book.apply(event(.seen, "a", at: 11_000))
+        #expect(restored(old, in: &book))
+        #expect(book.reviewedHistory.map(\.outcome.summary) == ["Second done"])
+    }
+
+    @Test("Undo takes back one review, not the session's whole history")
+    func undoTakesBackOneReview() throws {
+        var book = SessionBook()
+        for (i, text) in ["One", "Two"].enumerated() {
+            let at = Int64(i) * 10_000
+            book.apply(event(.working, "a", at: at, text))
+            book.apply(event(.turn, "a", at: at + 5_000, text))
+            if i == 1 { break }
+            book.apply(event(.seen, "a", at: at + 6_000))
+        }
+        let key = SessionKey(agent: .claude, sessionID: "a", cwd: "/tmp/p")
+        let before = try #require(book.sessions[key])
+        let earlier = Set(book.reviewedHistory.map(\.id))
+        book.apply(event(.seen, "a", at: 16_000))
+        #expect(book.reviewedHistory.count == 2)
+        book.restoreSessions([before], removingReviewedIDs: Set(book.reviewedHistory.map(\.id)).subtracting(earlier))
+        #expect(book.reviewedHistory.map(\.outcome.summary) == ["One"])
+        #expect(book.project(nowMs: t0 + 17_000).readyCount == 1)
+    }
+
+    @Test("What a turn changed goes to that turn, even after it was reviewed or a new one began")
+    func changesGoToTheirOwnTurn() throws {
+        var book = SessionBook()
+        let key = SessionKey(agent: .claude, sessionID: "a", cwd: "/tmp/p")
+        let summary = DiffSummary(fileCount: 1, additions: 2, deletions: 0, commitState: .uncommitted)
+        book.apply(event(.working, "a", at: 0, "One"))
+        book.apply(event(.turn, "a", at: 5_000, "One"))
+        book.apply(event(.seen, "a", at: 6_000))
+        book.apply(event(.working, "a", at: 7_000, "Two"))
+        book.apply(event(.turn, "a", at: 9_000, "Two"))
+        let filed = book.attachDiffSummary(summary, branch: nil, forKey: key, endedAtMs: t0 + 5_000)
+        #expect(filed?.outcome.diffSummary == summary)
+        guard case .ready(let now)? = book.sessions[key]?.status else { Issue.record("expected ready"); return }
+        #expect(now.diffSummary == nil)
+        let unknown = book.attachDiffSummary(summary, branch: nil, forKey: key, endedAtMs: t0 + 1)
+        #expect(unknown == nil)
+    }
+
+    @Test("Steps before a permission prompt are still in the finished turn")
+    func stepsSurviveAWait() {
+        var book = SessionBook()
+        book.apply(event(.working, "a", at: 0, "Go"))
+        book.apply(event(.tool, "a", at: 1_000, tool: "Edit", "a.swift"))
+        book.apply(event(.permission, "a", at: 2_000, tool: "Bash", "Bash: ls"))
+        book.apply(event(.tool, "a", at: 3_000, tool: "Bash", "ls"))
+        book.apply(event(.turn, "a", at: 4_000, "Done"))
+        guard case .ready(let outcome)? = book.project(nowMs: t0 + 5_000).items.first?.record.status else {
+            Issue.record("expected ready")
+            return
+        }
+        #expect(outcome.steps.map(\.tool) == ["Edit", "Bash"])
+        #expect(outcome.startedAtMs == t0)
     }
 }

@@ -2,19 +2,12 @@ import AppKit
 import PulseKit
 import SwiftUI
 
-/// Native macOS 26 Review & Command Workbench (`NavigationSplitView`).
-/// Left sidebar stays translucent; right review canvas is crisp, high-contrast opaque `textBackgroundColor`
-/// with Brief & Timeline, Code Diff (non-copyable gutter + Stage / Safe Revert), Live Terminal, and Command Composer.
+/// Native macOS 26 review window (`NavigationSplitView`): sessions and 14-day history on the left, and on an
+/// opaque canvas what one turn said and what it changed. It only reads.
 package struct WorkbenchView: View {
     @Bindable var store: AppStore
 
     @State private var sidebarMode: SidebarMode = .live
-    @State private var composerText: String = ""
-    @State private var showingWorktreeSheet: Bool = false
-    @State private var worktreeRepoPath: String = ""
-    @State private var worktreeBranch: String = ""
-    @State private var worktreeAgent: AgentID = .claude
-    @State private var pendingRevertFile: DiffFile?
 
     private enum SidebarMode: String, CaseIterable {
         case live
@@ -52,13 +45,6 @@ package struct WorkbenchView: View {
                     }
                 }
                 Button {
-                    prepareWorktreeSheet()
-                } label: {
-                    Label(store.l10n.spawnWorktreeAction, systemImage: "arrow.triangle.branch")
-                }
-                .help(store.l10n.spawnWorktreeAction)
-
-                Button {
                     store.toggleWorkbenchPinned()
                 } label: {
                     Image(systemName: store.workbenchPinned ? "pin.fill" : "pin")
@@ -72,29 +58,6 @@ package struct WorkbenchView: View {
                 }
                 .help(store.l10n.settingsMenu)
             }
-        }
-        .sheet(isPresented: $showingWorktreeSheet) {
-            worktreeSheet
-        }
-        .confirmationDialog(
-            store.l10n.isZh ? "确认安全回滚该文件？" : "Safely revert this file?",
-            isPresented: Binding(
-                get: { pendingRevertFile != nil },
-                set: { if !$0 { pendingRevertFile = nil } }
-            ),
-            presenting: pendingRevertFile
-        ) { file in
-            Button(store.l10n.revertFileAction, role: .destructive) {
-                store.revertDiffFile(file)
-                pendingRevertFile = nil
-            }
-            Button(store.l10n.isZh ? "取消" : "Cancel", role: .cancel) {
-                pendingRevertFile = nil
-            }
-        } message: { file in
-            Text(store.l10n.isZh
-                ? "Pulse 会先通过 `git stash create`（或临时目录备份）保存当前修改，再恢复 \(file.path) 到 HEAD。"
-                : "Pulse creates a safety backup ref via `git stash create` (or temp backup for untracked files) before restoring \(file.path) to HEAD.")
         }
     }
 
@@ -240,8 +203,6 @@ package struct WorkbenchView: View {
     private func workbenchSidebarRow(_ item: InboxItem) -> some View {
         let rec = item.record
         let isSelected = store.selectedReviewed == nil && store.selectedItem?.record.key == rec.key
-        let hasDecision = store.pendingDecisions[rec.key] != nil
-        let hasQueued = store.queuedPrompts[rec.key] != nil
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
 
         return VStack(alignment: .leading, spacing: 4) {
@@ -265,21 +226,7 @@ package struct WorkbenchView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                if hasDecision {
-                    Text(store.l10n.isZh ? "待批准" : "Approve?")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Color.red.opacity(0.18), in: Capsule())
-                        .foregroundStyle(.red)
-                } else if hasQueued {
-                    Text(store.l10n.isZh ? "已排队" : "Queued")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Color.purple.opacity(0.16), in: Capsule())
-                        .foregroundStyle(.purple)
-                } else if case .ready(let o) = rec.status, let d = o.diffSummary, d.hasChanges {
+                if case .ready(let o) = rec.status, let d = o.diffSummary, d.hasChanges {
                     Text("+\(d.additions) −\(d.deletions)")
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(.secondary)
@@ -290,7 +237,7 @@ package struct WorkbenchView: View {
         .padding(.vertical, 7)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.15) : (hasDecision ? Color.red.opacity(0.07) : Color.clear))
+                .fill(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
         )
         .contentShape(Rectangle())
         .onTapGesture {
@@ -303,14 +250,6 @@ package struct WorkbenchView: View {
             if rec.status.isWaiting || rec.status.isReady {
                 Button(rec.status.isWaiting ? store.l10n.dismissWait : store.l10n.markSeen) {
                     store.dismissOrMarkSeen(rec.key)
-                }
-            }
-            if !rec.cwd.isEmpty {
-                Button(store.l10n.spawnWorktreeAction) {
-                    worktreeRepoPath = rec.cwd
-                    worktreeBranch = ""
-                    worktreeAgent = rec.agent
-                    showingWorktreeSheet = true
                 }
             }
             Divider()
@@ -402,8 +341,6 @@ package struct WorkbenchView: View {
     private func liveSessionDetailView(_ item: InboxItem) -> some View {
         let rec = item.record
         let l = store.l10n
-        let decision = store.pendingDecisions[rec.key]
-        let bridgeCap = store.bridgeCapability(for: item)
 
         return VStack(spacing: 0) {
             // Top Detail Header
@@ -419,8 +356,6 @@ package struct WorkbenchView: View {
                             agent: rec.agent,
                             project: rec.projectName,
                             branch: rec.branch,
-                            model: rec.model,
-                            contextPercent: rec.contextPercent,
                             durationMs: durationFor(rec),
                             verification: verificationFor(rec)
                         )
@@ -447,24 +382,9 @@ package struct WorkbenchView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     }
-
-                    if rec.status.isWorking && store.settings.terminalControlEnabled && (bridgeCap.isSupported || rec.pid > 1) {
-                        Button(role: .destructive) {
-                            store.interruptSession(rec.key)
-                        } label: {
-                            Label(l.interruptAction, systemImage: "stop.circle")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
                 }
 
-                // Synchronous Interactive Permission Approval Banner
-                if let decision {
-                    permissionApprovalBanner(decision, forKey: rec.key)
-                }
-
-                // 3-Tab Switcher
+                // Brief / Changes
                 HStack(spacing: 10) {
                     Picker("", selection: Binding(
                         get: { store.activeTab },
@@ -472,11 +392,9 @@ package struct WorkbenchView: View {
                     )) {
                         Text(l.summaryTab).tag(DetailTab.summary)
                         Text(diffTabTitle).tag(DetailTab.diff)
-                        Text(bridgeCap.isSupported ? "\(l.terminalTab) (\(bridgeCap.label))" : l.terminalTab)
-                            .tag(DetailTab.terminal)
                     }
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 420)
+                    .frame(maxWidth: 280)
 
                     Spacer()
 
@@ -501,15 +419,7 @@ package struct WorkbenchView: View {
             case .summary:
                 briefAndTimelineTab(item: item)
             case .diff:
-                codeDiffTab(cwd: rec.cwd)
-            case .terminal:
-                liveTerminalTab(item: item, capability: bridgeCap)
-            }
-
-            // Bottom Follow-Up / Queue Next Prompt Composer
-            if !rec.closed && store.settings.terminalControlEnabled && bridgeCap.isSupported {
-                Divider().opacity(0.4)
-                commandComposer(for: item)
+                codeDiffTab
             }
         }
     }
@@ -528,8 +438,6 @@ package struct WorkbenchView: View {
                             agent: turn.agent,
                             project: turn.projectName,
                             branch: turn.branch,
-                            model: turn.outcome.model,
-                            contextPercent: turn.outcome.contextPercent,
                             durationMs: turn.outcome.durationMs,
                             verification: turn.outcome.verification
                         )
@@ -543,7 +451,7 @@ package struct WorkbenchView: View {
                 }
 
                 Picker("", selection: Binding(
-                    get: { store.activeTab == .terminal ? .summary : store.activeTab },
+                    get: { store.activeTab },
                     set: { store.setActiveTab($0) }
                 )) {
                     Text(l.summaryTab).tag(DetailTab.summary)
@@ -559,10 +467,11 @@ package struct WorkbenchView: View {
             Divider().opacity(0.4)
 
             if store.activeTab == .diff {
-                codeDiffTab(cwd: turn.cwd)
+                codeDiffTab
             } else {
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 14) {
+                        changeNotices
                         if let prompt = turn.outcome.prompt, !prompt.isEmpty {
                             promptBox(prompt)
                         }
@@ -570,6 +479,7 @@ package struct WorkbenchView: View {
                             text: turn.outcome.summary.isEmpty ? turn.title : turn.outcome.summary,
                             isError: turn.outcome.failed
                         )
+                        commitsSection
                         if !turn.outcome.steps.isEmpty {
                             timelineSection(steps: turn.outcome.steps)
                         }
@@ -588,17 +498,8 @@ package struct WorkbenchView: View {
 
         return ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 14) {
-                // Cross-worktree collision & shared-folder alerts
-                if let collisions = store.selectedDiff?.worktreeCollisions, !collisions.isEmpty {
-                    ForEach(collisions, id: \.self) { col in
-                        alertStrip(
-                            icon: "exclamationmark.triangle.fill",
-                            color: .orange,
-                            text: l.worktreeCollisionNotice(col)
-                        )
-                    }
-                }
-                if !item.sharedFolderAgents.isEmpty {
+                changeNotices
+                if store.selectedDiff == nil && !item.sharedFolderAgents.isEmpty {
                     alertStrip(
                         icon: "folder.badge.person.crop",
                         color: .yellow,
@@ -655,28 +556,7 @@ package struct WorkbenchView: View {
                     }
                 }
 
-                // Commits made during this turn
-                if let commits = store.selectedDiff?.commits, !commits.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(l.commitsTitle)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        ForEach(commits) { commit in
-                            HStack(spacing: 8) {
-                                Text(String(commit.sha.prefix(7)))
-                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(Color.accentColor)
-                                Text(commit.subject)
-                                    .font(.system(size: 12))
-                                    .lineLimit(1)
-                                Spacer()
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        }
-                    }
-                }
+                commitsSection
 
                 // Execution Timeline (persisted across both .working AND .ready!)
                 let steps = stepsFor(rec)
@@ -688,26 +568,102 @@ package struct WorkbenchView: View {
         }
     }
 
-    // MARK: - Tab 2: Code Diff (Non-Copyable Gutter, Disambiguated Files, Stage & Safe Revert)
+    /// What to know before trusting the changes: whose they may be, and who else touched the same files.
+    @ViewBuilder
+    private var changeNotices: some View {
+        let l = store.l10n
+        if let diff = store.selectedDiff {
+            ForEach(diff.worktreeCollisions, id: \.self) { collision in
+                alertStrip(icon: "exclamationmark.triangle.fill", color: .orange, text: l.worktreeCollisionNotice(collision))
+            }
+            if diff.summary.hasChanges && !diff.summary.sharedWith.isEmpty {
+                alertStrip(icon: "person.2.fill", color: .yellow, text: l.sharedChangesNotice(diff.summary.sharedWith))
+            }
+            if store.selectedDiffIsLate {
+                alertStrip(icon: "clock", color: .yellow, text: l.lateChangesNotice)
+            }
+        }
+    }
 
-    private func codeDiffTab(cwd: String) -> some View {
+    @ViewBuilder
+    private var commitsSection: some View {
+        if let commits = store.selectedDiff?.commits, !commits.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(store.l10n.commitsTitle)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                ForEach(commits) { commit in
+                    HStack(spacing: 8) {
+                        Text(String(commit.sha.prefix(7)))
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Color.accentColor)
+                        Text(commit.subject)
+                            .font(.system(size: 12))
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 2: Code Diff (Non-Copyable Gutter, Disambiguated Files)
+
+    @ViewBuilder
+    private var codeDiffTab: some View {
+        let l = store.l10n
+        switch store.changesState {
+        case .measured(let diff) where diff.summary.hasChanges: changesCanvas(diff)
+        case .measured: changesMessage(l.noChanges)
+        case .reading: changesMessage(l.readingChanges, busy: true)
+        case .noFinishedTurn(let working): changesMessage(working ? l.turnStillRunning : l.nothingToReview)
+        case .notMeasured(let canReadNow): changesMessage(l.changesNotRecorded, canReadNow: canReadNow)
+        case .startUnknown: changesMessage(l.changesStartUnknown)
+        case .unreadable: changesMessage(l.changesUnreadable)
+        }
+    }
+
+    private func changesMessage(_ text: String, busy: Bool = false, canReadNow: Bool = false) -> some View {
+        VStack(spacing: 8) {
+            if busy { ProgressView().controlSize(.small) }
+            Text(text)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            if canReadNow {
+                Button(store.l10n.readChangesNow) { store.readChangesNow() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                Text(store.l10n.readChangesNowHint)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func changesCanvas(_ diff: TurnDiff) -> some View {
         let l = store.l10n
         return VStack(spacing: 0) {
             // Diff Toolbar
             HStack(spacing: 8) {
-                if let diff = store.selectedDiff {
-                    Text(l.diffSummaryText(diff.summary))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                } else if store.loadingDiff {
-                    ProgressView().controlSize(.mini)
-                    Text(l.isZh ? "正在计算代码改动…" : "Measuring changes…")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text(l.isZh ? "暂无代码改动快照" : "No diff snapshot yet")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                Text(l.diffSummaryText(diff.summary))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                if diff.truncated {
+                    Text(l.truncatedChangesNotice)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                }
+                if store.selectedDiffIsLate {
+                    Image(systemName: "clock")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                        .help(l.lateChangesNotice)
                 }
 
                 Spacer()
@@ -737,16 +693,6 @@ package struct WorkbenchView: View {
                 .controlSize(.small)
                 .help(l.nextHunkHelp)
                 .disabled(store.diffHunkTotal == 0)
-
-                Button {
-                    store.refreshSelectedDiff()
-                } label: {
-                    Label(l.refreshDiffAction, systemImage: "arrow.clockwise")
-                        .font(.system(size: 11))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(cwd.isEmpty || store.loadingDiff)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
@@ -754,9 +700,9 @@ package struct WorkbenchView: View {
 
             Divider().opacity(0.35)
 
-            if let diff = store.selectedDiff, diff.summary.hasChanges {
+            if !diff.files.isEmpty {
                 HSplitView {
-                    // Changed Files Pane (Disambiguated paths + Open / Stage / Safe Revert)
+                    // Changed Files Pane
                     ScrollView(.vertical, showsIndicators: true) {
                         VStack(alignment: .leading, spacing: 3) {
                             fileRow(
@@ -801,17 +747,8 @@ package struct WorkbenchView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
-                VStack(spacing: 8) {
-                    Text(l.isZh ? "本轮没有检测到工作区文件改动" : "No file changes detected for this turn")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    if !cwd.isEmpty {
-                        Button(l.refreshDiffAction) { store.refreshSelectedDiff() }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Commits only (empty or merge commits): the brief lists them.
+                changesMessage(l.noChanges)
             }
         }
     }
@@ -849,22 +786,6 @@ package struct WorkbenchView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
-
-                    if store.settings.gitWriteActionsEnabled {
-                        Button(l.stageFileAction) {
-                            store.stageDiffFile(stat.path, unstage: false)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .disabled(store.busyGitAction)
-
-                        Button(l.revertFileAction, role: .destructive) {
-                            pendingRevertFile = stat
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .disabled(store.busyGitAction)
-                    }
                 }
                 .padding(.top, 2)
             }
@@ -879,274 +800,12 @@ package struct WorkbenchView: View {
         .onTapGesture(perform: onSelect)
     }
 
-    // MARK: - Tab 3: Live Terminal Peek
-
-    private func liveTerminalTab(item: InboxItem, capability: BridgeCapability) -> some View {
-        let l = store.l10n
-        return Group {
-            if !store.settings.terminalControlEnabled {
-                VStack(spacing: 10) {
-                    Image(systemName: "terminal")
-                        .font(.system(size: 28))
-                        .foregroundStyle(.secondary)
-                    Text(l.isZh ? "终端控制桥未启用" : "Terminal Control Bridge is off")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text(l.isZh
-                        ? "启用后，可在工作台实时查看 tmux / WezTerm / Kitty / iTerm2 终端输出，直接发送追问、排队下一条指令或发送 Ctrl-C。"
-                        : "Enable to view live output from tmux, WezTerm, Kitty, or iTerm2, send follow-ups, queue next prompts, and send Ctrl-C.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 420)
-                    Button(l.isZh ? "立即启用终端控制桥" : "Enable Terminal Control Bridge") {
-                        store.updateSetting { $0.terminalControlEnabled = true }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if !capability.isSupported {
-                VStack(spacing: 10) {
-                    Image(systemName: "rectangle.on.rectangle.slash")
-                        .font(.system(size: 26))
-                        .foregroundStyle(.secondary)
-                    Text(l.isZh ? "当前终端宿主不支持实时读取" : "Live peek unavailable for this terminal host")
-                        .font(.system(size: 13.5, weight: .semibold))
-                    Text(l.isZh
-                        ? "实时终端输出与追问发送支持 tmux、WezTerm、Kitty 与 iTerm2。你仍可直接跳转到该窗口。"
-                        : "Live output & follow-up dispatch support tmux, WezTerm, Kitty, and iTerm2. You can still jump directly to this window.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 420)
-                    if item.landingPlan.canJump {
-                        Button(l.goToTerminal) { store.jumpToSession(item) }
-                            .buttonStyle(.borderedProminent)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                VStack(spacing: 0) {
-                    HStack(spacing: 8) {
-                        Circle().fill(Color.green).frame(width: 7, height: 7)
-                        Text("\(capability.label) · \(l.isZh ? "每秒实时刷新" : "Live 1Hz")")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button {
-                            store.refreshTerminalOutputNow()
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(Color(nsColor: .windowBackgroundColor).opacity(0.45))
-
-                    Divider().opacity(0.3)
-
-                    ScrollView([.vertical, .horizontal], showsIndicators: true) {
-                        if let err = store.terminalError, store.terminalOutput.isEmpty {
-                            Text(err)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(.orange)
-                                .padding(14)
-                        } else {
-                            Text(store.terminalOutput.isEmpty ? (l.isZh ? "（等待输出…）" : "(Waiting for output…)") : store.terminalOutput)
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(.primary)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(14)
-                        }
-                    }
-                    .background(Color(nsColor: .textBackgroundColor))
-                }
-            }
-        }
-    }
-
-    // MARK: - Bottom Command Composer (Follow-Up Send + Auto-Dispatched Queued Prompt)
-
-    private func commandComposer(for item: InboxItem) -> some View {
-        let rec = item.record
-        let l = store.l10n
-        let isWorking = rec.status.isWorking
-        let queued = store.queuedPrompts[rec.key]
-
-        return VStack(alignment: .leading, spacing: 6) {
-            if let queued {
-                HStack(spacing: 8) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .foregroundStyle(.purple)
-                        .font(.system(size: 11))
-                    Text(l.isZh ? "排队中：\(queued.text)" : "Queued next: \(queued.text)")
-                        .font(.system(size: 11.5))
-                        .lineLimit(1)
-                    Spacer()
-                    Button(l.isZh ? "取消排队" : "Cancel") {
-                        store.clearQueuedPrompt(for: rec.key)
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Color.purple.opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-
-            HStack(spacing: 8) {
-                TextField(
-                    isWorking ? l.queueNextPlaceholder : l.sendFollowUpPlaceholder,
-                    text: $composerText
-                )
-                .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .onSubmit {
-                    submitComposer(for: item, queue: isWorking)
-                }
-
-                if isWorking {
-                    Button(l.queueAction) {
-                        submitComposer(for: item, queue: true)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.purple)
-                    .controlSize(.small)
-                    .disabled(composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                } else {
-                    Button(l.sendAction) {
-                        submitComposer(for: item, queue: false)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.55))
-    }
-
-    private func submitComposer(for item: InboxItem, queue: Bool) {
-        let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        composerText = ""
-        if queue {
-            store.queueNextPrompt(for: item.record.key, text: text)
-        } else {
-            store.sendFollowUp(to: item.record.key, text: text)
-        }
-    }
-
-    // MARK: - Interactive Permission Banner & Worktree Sheet
-
-    private func permissionApprovalBanner(_ decision: DecisionRequest, forKey key: SessionKey) -> some View {
-        let l = store.l10n
-        return HStack(spacing: 12) {
-            Image(systemName: "hand.raised.fill")
-                .font(.system(size: 16))
-                .foregroundStyle(.red)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(l.isZh ? "同步权限请求：\(decision.tool)" : "Permission Request: \(decision.tool)")
-                    .font(.system(size: 12.5, weight: .semibold))
-                if !decision.prompt.isEmpty {
-                    Text(decision.prompt)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-            }
-            Spacer()
-            Button(l.approveAction) {
-                store.approveDecision(for: key)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.green)
-            .controlSize(.small)
-
-            Button(l.denyAction, role: .destructive) {
-                store.denyDecision(for: key)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-        }
-        .padding(10)
-        .background(Color.red.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.red.opacity(0.28), lineWidth: 1))
-    }
-
-    private var worktreeSheet: some View {
-        let l = store.l10n
-        return VStack(alignment: .leading, spacing: 14) {
-            Text(l.isZh ? "派生隔离 Git Worktree 并启动 Agent" : "Spawn Isolated Git Worktree & Launch Agent")
-                .font(.system(size: 15, weight: .semibold))
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(l.isZh ? "仓库目录" : "Repository path")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                TextField("/path/to/repo", text: $worktreeRepoPath)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(l.isZh ? "新分支名" : "New branch name")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                TextField("feat/parallel-task", text: $worktreeBranch)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(l.isZh ? "启动 Agent" : "Agent to launch")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                Picker("", selection: $worktreeAgent) {
-                    ForEach(AgentID.allCases, id: \.self) { agent in
-                        Text(agent.displayName).tag(agent)
-                    }
-                }
-                .labelsHidden()
-            }
-
-            HStack {
-                Spacer()
-                Button(l.isZh ? "取消" : "Cancel") {
-                    showingWorktreeSheet = false
-                }
-                .keyboardShortcut(.cancelAction)
-
-                Button(l.isZh ? "创建并启动" : "Create & Launch") {
-                    let repo = worktreeRepoPath
-                    let branch = worktreeBranch
-                    let agent = worktreeAgent
-                    showingWorktreeSheet = false
-                    store.spawnWorktreeSession(repoPath: repo, branchName: branch, agent: agent)
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(worktreeRepoPath.isEmpty || worktreeBranch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(20)
-        .frame(width: 440)
-    }
-
     // MARK: - Subcomponents & Helpers
 
     private func metadataStrip(
         agent: AgentID,
         project: String?,
         branch: String?,
-        model: String?,
-        contextPercent: Int?,
         durationMs: Int64?,
         verification: VerificationSignal?
     ) -> some View {
@@ -1159,19 +818,6 @@ package struct WorkbenchView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-            }
-            if let model, !model.isEmpty {
-                Text(model)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color.primary.opacity(0.06), in: Capsule())
-                    .foregroundStyle(.secondary)
-            }
-            if let ctx = contextPercent {
-                Text("ctx \(ctx)%")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(ctx >= 80 ? Color.orange : Color.secondary)
             }
             if let dur = durationMs.flatMap({ store.l10n.durationText(ms: $0) }) {
                 Text(dur)
@@ -1266,13 +912,6 @@ package struct WorkbenchView: View {
             return "\(base) (\(s.fileCount))"
         }
         return base
-    }
-
-    private func prepareWorktreeSheet() {
-        worktreeRepoPath = store.selectedDiff?.repoRoot ?? store.selectedItem?.record.cwd ?? ""
-        worktreeBranch = ""
-        worktreeAgent = store.selectedItem?.record.agent ?? .claude
-        showingWorktreeSheet = true
     }
 
     private func durationFor(_ rec: SessionRecord) -> Int64? {
