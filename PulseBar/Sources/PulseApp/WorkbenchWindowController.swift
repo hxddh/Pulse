@@ -66,9 +66,8 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
         win.titlebarAppearsTransparent = true
         win.isMovableByWindowBackground = true
         win.contentViewController = hosting
-        // Taking in its content changes both.
+        // Taking in its content changes it.
         win.setContentSize(NSSize(width: 1120, height: 720))
-        win.minSize = NSSize(width: 880, height: 580)
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.setFrameAutosaveName("PulseWorkbenchWindow")
@@ -105,6 +104,11 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
             NSEvent.removeMonitor(localKeyMonitor)
             self.localKeyMonitor = nil
         }
+    }
+
+    /// SwiftUI clears a window's `minSize`, so the smallest size is kept here.
+    package func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        NSSize(width: max(880, frameSize.width), height: max(580, frameSize.height))
     }
 
     package func windowWillClose(_ notification: Notification) {

@@ -365,6 +365,9 @@ enum Capture {
         visible.origin.x = edge
         visible.size.width -= edge
         let area = scroll.convert(visible, to: root)
+        guard area.maxX <= root.bounds.maxX + 1 else {
+            throw Failed(description: "the page runs \(area.maxX - root.bounds.maxX) points past the window's edge in \(name)")
+        }
         let top = root.isFlipped ? area.minY : root.bounds.height - area.maxY
         var inked = 0
         for y in stride(from: Int(top * 2), to: Int((top + area.height) * 2), by: 2) {

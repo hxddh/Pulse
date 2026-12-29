@@ -574,6 +574,11 @@ package struct NativeDiffView: NSViewRepresentable {
         return scrollView
     }
 
+    /// Whatever room there is: the code scrolls, and asks for no width of its own.
+    package func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 320, height: 240))
+    }
+
     package func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let scrollView = scrollView as? DiffScrollView,
               let textView = scrollView.documentView as? DiffTextView,

@@ -23,8 +23,8 @@ package struct WorkbenchView: View {
                 .overlay(alignment: .bottom) { toast }
         }
         .toolbar {
-            ToolbarSpacer(.flexible, placement: .primaryAction)
-            ToolbarItemGroup(placement: .primaryAction) {
+            ToolbarSpacer(.flexible)
+            ToolbarItemGroup {
                 if store.projection.readyCount > 1 {
                     Button(l.markAllSeen, systemImage: "checkmark.circle") { store.markAllSeen() }
                         .help(l.markAllSeen)
@@ -612,11 +612,12 @@ private struct ChangesView: View {
         VStack(spacing: 0) {
             toolbar(diff)
             Divider()
-            HSplitView {
+            HStack(spacing: 0) {
                 // One file needs no list of files.
                 if diff.files.count > 1 {
                     files(diff)
-                        .frame(minWidth: 200, idealWidth: 220, maxWidth: 340)
+                        .frame(width: 240)
+                    Divider()
                 }
                 NativeDiffView(
                     patch: diff.unifiedPatch,
@@ -629,8 +630,6 @@ private struct ChangesView: View {
                     },
                     onOpenLine: { store.openDiffFileInEditor($0, line: $1) }
                 )
-                .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
-                .layoutPriority(1)
             }
         }
     }
