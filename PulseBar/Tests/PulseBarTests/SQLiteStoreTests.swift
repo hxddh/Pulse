@@ -89,9 +89,33 @@ struct SQLiteStoreTests {
             unifiedPatch: "+let x = 1\n",
             capturedAtMs: 5000
         )
-        try store.saveDiff(diff, forKey: key)
-        let loadedDiff = try store.loadDiff(forKey: key)
-        #expect(loadedDiff == diff)
+        try store.saveDiff(diff, forKey: key, endedAtMs: 5000)
+        #expect(try store.loadDiff(forKey: key, endedAtMs: 5000) == diff)
+
+        // The session's next turn has its own; the first keeps what it changed.
+        var next = diff
+        next.unifiedPatch = "+let y = 2\n"
+        try store.saveDiff(next, forKey: key, endedAtMs: 9000)
+        #expect(try store.loadDiff(forKey: key, endedAtMs: 5000) == diff)
+        #expect(try store.loadDiff(forKey: key, endedAtMs: 9000) == next)
+        #expect(try store.loadDiff(forKey: key, endedAtMs: 7000) == nil)
+    }
+
+    @Test("Hooks that open the store at the same moment lose no event")
+    func concurrentHooksLoseNothing() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let failures = LockedCount()
+        DispatchQueue.concurrentPerform(iterations: 40) { i in
+            do {
+                let store = try SQLiteStore(directory: dir)
+                _ = try store.appendEvent(PulseEvent(tsMs: Int64(i + 1), agent: .claude, kind: .tool, eventName: "PostToolUse", sessionID: "s\(i)"))
+            } catch {
+                failures.add()
+            }
+        }
+        #expect(failures.value == 0)
+        #expect(try SQLiteStore(directory: dir).readEvents(afterSeq: 0).count == 40)
     }
 
     @Test("Prunes events older than 24 hours")
@@ -140,6 +164,13 @@ struct SQLiteStoreTests {
         }
         #expect(received)
     }
+}
+
+private final class LockedCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func add() { lock.withLock { count += 1 } }
 }
 
 private final class LockedFlag: @unchecked Sendable {

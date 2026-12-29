@@ -1,5 +1,5 @@
 // swift-tools-version: 6.2
-// Pulse 48.0.0 — Native macOS 26 (Tahoe) + Apple Silicon Agent Inbox.
+// Pulse — native macOS 26 (Tahoe), Apple Silicon.
 // Swift 6 strict concurrency everywhere; CI enforces -warnings-as-errors.
 import PackageDescription
 
@@ -29,7 +29,7 @@ let package = Package(
             path: "Sources/PulseHook",
             swiftSettings: strict
         ),
-        // Native macOS menu-bar lamp + dual-mode Agent Inbox NSPanel app.
+        // Native macOS menu-bar lamp, popover and review window.
         .target(
             name: "PulseApp",
             dependencies: ["PulseKit"],

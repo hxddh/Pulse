@@ -3,8 +3,8 @@ import Observation
 import PulseKit
 import SwiftUI
 
-/// Resizable native macOS 26 Settings window (General · Cockpit · Agents · About) with live tab switching,
-/// Custom Shortcut Recorder, opt-in Cockpit controls, and live relative timestamps.
+/// Resizable native macOS 26 Settings window (General · Agents · About) with live tab switching,
+/// custom shortcut recorder, and live relative timestamps.
 @MainActor
 package final class SettingsWindowController: NSObject, NSWindowDelegate {
     package static let shared = SettingsWindowController()
@@ -73,11 +73,10 @@ private struct SettingsRootView: View {
                 .tabItem { Label(l.tabAbout, systemImage: "info.circle") }
                 .tag(2)
         }
-        .padding(16)
         .frame(minWidth: 540, minHeight: 500)
     }
 
-    // MARK: - General & Actionable Cockpit Tab
+    // MARK: - General Tab
 
     private var generalTab: some View {
         let l = store.l10n
@@ -178,43 +177,7 @@ private struct SettingsRootView: View {
                 ))
             }
 
-            Section(l.isZh ? "指挥台主动控制（按需开启）" : "Actionable Cockpit Controls (Opt-In)") {
-                Toggle(l.isZh ? "Claude Code 同步权限审批（支持弹窗/通知直接批准）" : "Interactive Approval for Claude Code (Approve/Deny in Pulse)", isOn: Binding(
-                    get: { store.settings.interactiveApproval },
-                    set: { v in store.updateSetting { $0.interactiveApproval = v } }
-                ))
-                if store.settings.interactiveApproval {
-                    Picker(l.isZh ? "审批超时回落终端" : "Approval fallback timeout", selection: Binding(
-                        get: { store.settings.approvalTimeoutSec },
-                        set: { sec in store.updateSetting { $0.approvalTimeoutSec = sec } }
-                    )) {
-                        Text("30s").tag(30)
-                        Text("45s").tag(45)
-                        Text("60s").tag(60)
-                        Text("90s").tag(90)
-                    }
-                    Text(l.isZh
-                        ? "开启后请前往「Agent」标签点击更新 Claude Code Hook。超时未操作时自动交还终端确认，永不误批或卡死。"
-                        : "Update Claude Code hooks in the Agents tab after toggling. Unanswered requests safely fall back to your terminal.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Toggle(l.isZh ? "终端控制桥（实时输出、追问、排队下一条与 Ctrl-C）" : "Terminal Control Bridge (Live Peek, Follow-Up, Queue & Ctrl-C)", isOn: Binding(
-                    get: { store.settings.terminalControlEnabled },
-                    set: { v in store.updateSetting { $0.terminalControlEnabled = v } }
-                ))
-
-                Toggle(l.isZh ? "Diff 面板允许暂存与安全回滚" : "Enable Stage & Safe Revert in Diff Viewer", isOn: Binding(
-                    get: { store.settings.gitWriteActionsEnabled },
-                    set: { v in store.updateSetting { $0.gitWriteActionsEnabled = v } }
-                ))
-                Text(l.isZh
-                    ? "安全回滚会先通过 `git stash create`（或临时目录备份）保存当前修改后再还原文件。"
-                    : "Safe Revert creates a dangling `git stash create` backup ref (or temp backup for untracked files) before restoring.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
+            Section(l.isZh ? "审阅" : "Review") {
                 Picker(l.isZh ? "首选打开文件的编辑器（仅限运行中）" : "Preferred running editor for diff files", selection: Binding(
                     get: { store.settings.preferredEditorBundle },
                     set: { val in store.updateSetting { $0.preferredEditorBundle = val } }
@@ -475,7 +438,7 @@ private struct SettingsRootView: View {
             Text("\(PulseVersion.displayVersion) · \(PulseVersion.distributionChannel) · \(PulseVersion.gitCommit)")
                 .font(.caption.monospaced())
                 .foregroundStyle(PulseVersion.distributionChannel == "stable" ? Color.secondary : Color.orange)
-            Text(l.isZh ? "macOS 26 (Tahoe) · Apple Silicon 原生 Agent 指挥台 · 本地运行，零网络请求" : "macOS 26 (Tahoe) · Apple Silicon native Agent Cockpit · 100% local, zero network")
+            Text(l.isZh ? "macOS 26 (Tahoe) · Apple Silicon 原生应用 · 只在本机运行，不联网" : "macOS 26 (Tahoe) · Native on Apple Silicon · Runs on this Mac only, no network")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Button(l.releasesLink) {

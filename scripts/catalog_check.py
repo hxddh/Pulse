@@ -4,9 +4,11 @@
 2. Zero network APIs (URLSession, NWConnection, CFStream) in any shipping target.
 3. Every AgentID has an AgentRegistry contract case and a bundled PNG icon.
 4. Zero `Bundle.module` usage in Sources (uses PulseResources safely).
+5. docs/vendor-formats.json names the agents and events AgentRegistry installs.
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -54,6 +56,19 @@ def check() -> int:
             errors.append(f"missing icon: {ICONS_DIR.relative_to(ROOT)}/{a}.png")
         if f"case .{a}:" not in registry_text:
             errors.append(f"AgentRegistry.swift: missing case .{a}:")
+
+    # 5. docs/vendor-formats.json (what the weekly drift check reads) names the installed events.
+    contracts = registry_text[: registry_text.index("// MARK: - Payload Extraction")]
+    installed = {
+        m.group(1): re.findall(r'InstalledEventSpec\("([^"]+)"', m.group(2))
+        for m in re.finditer(r"case \.(\w+):\n\s+return AgentContract\((.*?)\n {12}\)\n", contracts, re.S)
+    }
+    manifest = json.loads((ROOT / "docs/vendor-formats.json").read_text(encoding="utf-8"))["agents"]
+    if set(manifest) != set(agents):
+        errors.append(f"docs/vendor-formats.json: agents {sorted(set(manifest) ^ set(agents))} differ")
+    for a in set(manifest) & set(agents):
+        if set(manifest[a]["hooks"]["events"]) != set(installed.get(a, [])):
+            errors.append(f"docs/vendor-formats.json: {a} events differ from AgentRegistry.swift")
 
     if errors:
         for e in errors:

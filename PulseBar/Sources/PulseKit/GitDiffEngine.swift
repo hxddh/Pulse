@@ -1,220 +1,30 @@
 import Darwin
 import Foundation
-import os
 
-// MARK: - Async Non-Blocking Process Runner (Zero Thread.detachNewThread)
-
-package struct ProcessOutput: Sendable {
-    package var status: Int32
-    package var stdout: Data
-    package var stderr: Data
-    package var timedOut: Bool
-
-    package var stdoutString: String {
-        String(data: stdout, encoding: .utf8) ?? ""
-    }
-
-    package var stderrString: String {
-        String(data: stderr, encoding: .utf8) ?? ""
-    }
-}
-
-package enum AsyncProcess {
-    /// Runs an executable asynchronously using non-blocking Pipe readability handlers and a DispatchSourceTimer.
-    /// Zero raw OS threads spawned per process.
-    package static func run(
-        executableURL: URL,
-        arguments: [String],
-        currentDirectoryURL: URL? = nil,
-        environment: [String: String]? = nil,
-        timeoutSeconds: Double = 4.0,
-        maxOutputBytes: Int = 512 * 1024
-    ) async -> ProcessOutput {
-        await withCheckedContinuation { continuation in
-            let process = Process()
-            process.executableURL = executableURL
-            process.arguments = arguments
-            if let currentDirectoryURL {
-                process.currentDirectoryURL = currentDirectoryURL
-            }
-            if let environment {
-                process.environment = environment
-            }
-
-            let outPipe = Pipe()
-            let errPipe = Pipe()
-            process.standardOutput = outPipe
-            process.standardError = errPipe
-            process.standardInput = FileHandle.nullDevice
-
-            final class RunnerState: @unchecked Sendable {
-                let lock = OSAllocatedUnfairLock()
-                let process: Process
-                let outPipe: Pipe
-                let errPipe: Pipe
-                let maxOutputBytes: Int
-                let continuation: CheckedContinuation<ProcessOutput, Never>
-                var outData = Data()
-                var errData = Data()
-                var finished = false
-                var timedOut = false
-                var timer: DispatchSourceTimer?
-
-                init(
-                    process: Process,
-                    outPipe: Pipe,
-                    errPipe: Pipe,
-                    maxOutputBytes: Int,
-                    continuation: CheckedContinuation<ProcessOutput, Never>
-                ) {
-                    self.process = process
-                    self.outPipe = outPipe
-                    self.errPipe = errPipe
-                    self.maxOutputBytes = maxOutputBytes
-                    self.continuation = continuation
-                }
-
-                func complete(status: Int32) {
-                    let shouldFinish: Bool = lock.withLock {
-                        guard !finished else { return false }
-                        finished = true
-                        timer?.cancel()
-                        timer = nil
-                        outPipe.fileHandleForReading.readabilityHandler = nil
-                        errPipe.fileHandleForReading.readabilityHandler = nil
-                        return true
-                    }
-                    guard shouldFinish else { return }
-                    // Drain any buffered unread bytes OUTSIDE the unfair lock so a grandchild inheriting stdout never deadlocks!
-                    let fd = outPipe.fileHandleForReading.fileDescriptor
-                    let oldFlags = Darwin.fcntl(fd, F_GETFL)
-                    if oldFlags >= 0 { _ = Darwin.fcntl(fd, F_SETFL, oldFlags | O_NONBLOCK) }
-                    var extra = Data()
-                    var buf = [UInt8](repeating: 0, count: 8192)
-                    while extra.count < 64 * 1024 {
-                        let n = Darwin.read(fd, &buf, buf.count)
-                        if n > 0 { extra.append(contentsOf: buf[0..<n]) } else { break }
-                    }
-                    let drained = extra
-                    let result: ProcessOutput = lock.withLock {
-                        if !drained.isEmpty && outData.count < maxOutputBytes {
-                            outData.append(drained.prefix(maxOutputBytes - outData.count))
-                        }
-                        return ProcessOutput(
-                            status: status,
-                            stdout: outData,
-                            stderr: errData,
-                            timedOut: timedOut
-                        )
-                    }
-                    continuation.resume(returning: result)
-                }
-
-                func handleTimeout() {
-                    let shouldKill = lock.withLock { () -> Bool in
-                        guard !finished else { return false }
-                        timedOut = true
-                        return true
-                    }
-                    if shouldKill && process.isRunning {
-                        let pid = process.processIdentifier
-                        process.terminate()
-                        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) {
-                            if pid > 1 && Darwin.kill(pid, 0) == 0 {
-                                _ = Darwin.kill(pid, SIGKILL)
-                            }
-                        }
-                    }
-                }
-            }
-
-            let state = RunnerState(
-                process: process,
-                outPipe: outPipe,
-                errPipe: errPipe,
-                maxOutputBytes: maxOutputBytes,
-                continuation: continuation
-            )
-
-            outPipe.fileHandleForReading.readabilityHandler = { handle in
-                let chunk = handle.availableData
-                if chunk.isEmpty {
-                    handle.readabilityHandler = nil
-                    return
-                }
-                state.lock.withLock {
-                    if state.outData.count < state.maxOutputBytes {
-                        let room = state.maxOutputBytes - state.outData.count
-                        state.outData.append(chunk.prefix(room))
-                    }
-                }
-            }
-            errPipe.fileHandleForReading.readabilityHandler = { handle in
-                let chunk = handle.availableData
-                if chunk.isEmpty {
-                    handle.readabilityHandler = nil
-                    return
-                }
-                state.lock.withLock {
-                    if state.errData.count < 64 * 1024 {
-                        state.errData.append(chunk.prefix(64 * 1024 - state.errData.count))
-                    }
-                }
-            }
-
-            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-            timer.schedule(deadline: .now() + timeoutSeconds)
-            timer.setEventHandler {
-                state.handleTimeout()
-            }
-            state.lock.withLock { state.timer = timer }
-            timer.resume()
-
-            process.terminationHandler = { proc in
-                state.complete(status: proc.terminationStatus)
-            }
-
-            do {
-                try process.run()
-            } catch {
-                state.complete(status: -1)
-            }
-        }
-    }
-}
-
-// MARK: - Turn-Start Git Baseline & Safe Diff Engine
-
-package struct FileFingerprint: Equatable, Hashable, Sendable {
-    package var status: String
-    package var mtimeNs: Int64
-    package var size: Int64
-}
-
-package struct GitBaseline: Equatable, Sendable {
-    package var repoRoot: String
-    package var branch: String?
-    package var headSHA: String?
-    package var dirtyFiles: [String: FileFingerprint]
-    package var capturedAtMs: Int64
-}
-
-package struct GitActionOutcome: Equatable, Sendable {
-    package var succeeded: Bool
-    package var message: String
-    package var backupRef: String?
-
-    package init(succeeded: Bool, message: String, backupRef: String? = nil) {
-        self.succeeded = succeeded
-        self.message = message
-        self.backupRef = backupRef
-    }
-}
-
-/// Strictly sandbox-hardened Git diff & reversible review-action engine.
+/// Reads what a turn changed out of its Git repository, by running `git` itself — read-only, bounded, never
+/// through a shell.
+///
+/// It writes nothing (`GIT_OPTIONAL_LOCKS=0`), reaches no network (`GIT_ALLOW_PROTOCOL`, no lazy fetch) and
+/// runs nothing the repository names: no fsmonitor, hook, external diff or textconv, and no content filter set
+/// by the repository's own config. An agent can write that config from inside its sandbox; Pulse is outside it.
+///
+/// What belongs to a turn: the commits this folder's own HEAD log records since the turn began (a pull is not
+/// the agent's work), and uncommitted files whose file time is no older than the turn. A partial answer is no
+/// answer: whatever Git could not tell whole is nil.
 package enum GitDiffEngine {
+    package static let timeout: TimeInterval = 5
+    package static let outputLimit = 4 * 1024 * 1024
+    /// An untracked file larger than this is listed without a line count.
+    package static let fileLimit = 1024 * 1024
     package static let maxPatchBytes = 256 * 1024
-    private static let emptyTreeSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    package static let maxLog = 2_000
+    /// Commits counted one by one, at most.
+    package static let maxCommits = 100
+    /// Other worktrees compared with, at most.
+    package static let maxOthers = 4
+    static let emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    /// One repository is read at a time, off the main thread.
+    private static let queue = DispatchQueue(label: "io.github.hxddh.pulse.git", qos: .utility)
 
     /// Fast, zero-subprocess `.git/HEAD` branch reader for live running rows.
     package static func quickBranch(cwd: String) -> String? {
@@ -256,585 +66,503 @@ package enum GitDiffEngine {
         return nil
     }
 
-    /// Resolves a real git binary (never triggering macOS CLT install stub at /usr/bin/git).
-    package static func resolveGitBinary() -> URL? {
-        let candidates = [
-            "/opt/homebrew/bin/git",
-            "/usr/local/bin/git",
+    /// A real `git`, never `/usr/bin/git`: on a Mac without the developer tools that one is a stub that asks
+    /// to install them.
+    package static func executable(
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
+        developerFolder: String? = try? FileManager.default.destinationOfSymbolicLink(atPath: "/var/db/xcode_select_link")
+    ) -> String? {
+        var candidates = [String]()
+        if let developerFolder { candidates.append(developerFolder + "/usr/bin/git") }
+        candidates += [
             "/Library/Developer/CommandLineTools/usr/bin/git",
             "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
-            "/usr/bin/git",
+            "/opt/homebrew/bin/git",
+            "/usr/local/bin/git",
         ]
-        for path in candidates {
-            if path == "/usr/bin/git" {
-                let hasCLT = FileManager.default.isExecutableFile(atPath: "/Library/Developer/CommandLineTools/usr/bin/git")
-                    || FileManager.default.isExecutableFile(atPath: "/Applications/Xcode.app/Contents/Developer/usr/bin/git")
-                if !hasCLT { continue }
-            }
-            if FileManager.default.isExecutableFile(atPath: path) {
-                return URL(fileURLWithPath: path)
-            }
+        return candidates.first(where: isExecutable)
+    }
+
+    /// The repository (or linked worktree) folder `cwd` is in, links resolved; nil when it is in none.
+    package static func root(cwd: String) -> String? {
+        guard cwd.hasPrefix("/") else { return nil }
+        var folder = URL(fileURLWithPath: cwd, isDirectory: true).resolvingSymlinksInPath()
+        for _ in 0..<64 {
+            if FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path) { return folder.path }
+            guard folder.path != "/" else { return nil }
+            folder.deleteLastPathComponent()
         }
         return nil
     }
 
-    /// Captures a lightweight read-only baseline at turn start (2 fast calls, ~15ms).
-    package static func captureBaseline(cwd: String, nowMs: Int64) async -> GitBaseline? {
-        guard !cwd.isEmpty, let git = resolveGitBinary() else { return nil }
-        let rev = await runSafeGit(
-            git,
-            in: cwd,
-            args: ["rev-parse", "--show-toplevel", "HEAD"]
-        )
-        let root: String
-        var headSHA: String?
-        if rev.status == 0 {
-            let lines = rev.stdoutString.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-            guard let first = lines.first, !first.isEmpty else { return nil }
-            root = SessionKey.normalizePath(first)
-            if lines.count >= 2 && lines[1].count >= 7 {
-                headSHA = lines[1].trimmingCharacters(in: .whitespacesAndNewlines)
+    // MARK: - One Turn
+
+    /// What `turn` changed, who else worked in its folder meanwhile, and who changed the same files in another
+    /// worktree. Nil when `turn` is in no repository or Git could not answer whole.
+    package static func measureTurn(_ turn: WorkStretch, others: [WorkStretch] = []) async -> TurnDiff? {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: executable().flatMap { measure(turn, others: others, git: $0) })
             }
-        } else {
-            let rootOnly = await runSafeGit(git, in: cwd, args: ["rev-parse", "--show-toplevel"])
-            guard rootOnly.status == 0 else { return nil }
-            root = SessionKey.normalizePath(rootOnly.stdoutString)
-            guard !root.isEmpty else { return nil }
-        }
-        let branch = quickBranch(cwd: root)
-        let dirty = await readDirtyFingerprints(git: git, repoRoot: root)
-        return GitBaseline(
-            repoRoot: root,
-            branch: branch,
-            headSHA: headSHA,
-            dirtyFiles: dirty,
-            capturedAtMs: nowMs
-        )
-    }
-
-    package struct PeerWorktreeSession: Equatable, Sendable {
-        package var agent: String
-        package var cwd: String
-
-        package init(agent: String, cwd: String) {
-            self.agent = agent
-            self.cwd = cwd
         }
     }
 
-    /// Measures exact turn changes (commits + working tree edits) with zero live-tree drift,
-    /// commit subject extraction, UTF-8 safe truncation, and cross-worktree collision radar.
-    package static func measureTurn(
-        cwd: String,
-        baseline: GitBaseline?,
-        sharedWith: [String] = [],
-        peerSessions: [PeerWorktreeSession] = [],
-        nowMs: Int64
-    ) async -> TurnDiff? {
-        guard !cwd.isEmpty, let git = resolveGitBinary() else { return nil }
+    /// On the queue. The changes are read now: call as the turn ends.
+    static func measure(_ turn: WorkStretch, others: [WorkStretch] = [], git: String) -> TurnDiff? {
+        guard let root = root(cwd: turn.cwd), let runner = Runner(git: git, root: root),
+              let changes = changes(runner, sinceMs: turn.startMs)
+        else { return nil }
+        let placed = others.compactMap { other in Self.root(cwd: other.cwd).map { (work: other, root: $0) } }
+            .filter { $0.work.key != turn.key }
+        let shared = Set(placed.filter { $0.root == root && $0.work.meets(turn) }.map(\.work.agent))
 
-        let endBaseline = await captureBaseline(cwd: cwd, nowMs: nowMs)
-        guard let end = endBaseline else { return nil }
-        let root = end.repoRoot
-
-        // 1. Identify commits made during this turn (including initial commit on unborn repo!).
-        var commitCount = 0
-        var baseCommitForDiff: String? = baseline?.headSHA
-        var commits: [TurnCommit] = []
-
-        if let endSHA = end.headSHA {
-            if let startSHA = baseline?.headSHA {
-                if startSHA != endSHA {
-                    let revList = await runSafeGit(git, in: root, args: ["rev-list", "--count", "\(startSHA)..\(endSHA)"])
-                    if revList.status == 0, let count = Int(revList.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                        commitCount = count
-                    }
-                    if commitCount == 0 {
-                        let mb = await runSafeGit(git, in: root, args: ["merge-base", startSHA, endSHA])
-                        if mb.status == 0 {
-                            let mbSHA = mb.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !mbSHA.isEmpty && mbSHA != endSHA {
-                                baseCommitForDiff = mbSHA
-                                let recount = await runSafeGit(git, in: root, args: ["rev-list", "--count", "\(mbSHA)..\(endSHA)"])
-                                commitCount = Int(recount.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 1
-                            }
-                        }
-                    }
-                    if commitCount > 0, let from = baseCommitForDiff {
-                        let logOut = await runSafeGit(git, in: root, args: ["log", "-n", "10", "--format=%h%x09%s", "\(from)..\(endSHA)"])
-                        if logOut.status == 0 {
-                            commits = parseCommitLog(logOut.stdoutString)
-                        }
-                    }
-                }
-            } else if baseline != nil {
-                // Unborn repo received its initial commit(s) during this turn!
-                let revList = await runSafeGit(git, in: root, args: ["rev-list", "--count", endSHA])
-                commitCount = Int(revList.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 1
-                baseCommitForDiff = emptyTreeSHA
-                let logOut = await runSafeGit(git, in: root, args: ["log", "-n", "10", "--format=%h%x09%s", endSHA])
-                if logOut.status == 0 {
-                    commits = parseCommitLog(logOut.stdoutString)
-                }
-            }
-        }
-
-        // 2. Identify working-tree files modified during this turn by comparing against baseline fingerprints.
-        var changedDirtyPaths: Set<String> = []
-        if let baseline, baseline.repoRoot == root {
-            for (path, fp) in end.dirtyFiles {
-                if baseline.dirtyFiles[path] != fp {
-                    changedDirtyPaths.insert(path)
-                }
-            }
-        } else {
-            changedDirtyPaths = Set(end.dirtyFiles.keys)
-        }
-
-        // 3. Collect committed files + numstat (-z) + unified patch.
-        var committedPaths: Set<String> = []
-        var fileMap: [String: DiffFile] = [:]
-        var patchChunks: [String] = []
-        var patchBytes = 0
-        var truncated = false
-
-        if commitCount > 0, let fromSHA = baseCommitForDiff, let toSHA = end.headSHA {
-            let commitStat = await runSafeGit(git, in: root, args: ["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", fromSHA, toSHA])
-            if commitStat.status == 0 {
-                for df in parseNumstatZ(commitStat.stdout) {
-                    committedPaths.insert(df.path)
-                    fileMap[df.path] = df
-                }
-            }
-            let commitPatch = await runSafeGit(
-                git,
-                in: root,
-                args: ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=3", fromSHA, toSHA],
-                maxBytes: maxPatchBytes
-            )
-            if commitPatch.status == 0 && !commitPatch.stdoutString.isEmpty {
-                appendPatch(commitPatch.stdoutString, to: &patchChunks, bytes: &patchBytes, truncated: &truncated)
-            }
-        }
-
-        // 4. Collect working-tree diff for tracked changed paths + untracked new files (capped to avoid E2BIG).
-        let trackedDirty = Array(changedDirtyPaths.filter { end.dirtyFiles[$0]?.status != "?" }.sorted().prefix(200))
-        let untrackedDirty = Array(changedDirtyPaths.filter { end.dirtyFiles[$0]?.status == "?" }.sorted().prefix(80))
-
-        if !trackedDirty.isEmpty {
-            let headRef = end.headSHA ?? emptyTreeSHA
-            let statArgs = ["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", headRef, "--"] + trackedDirty
-            let workStat = await runSafeGit(git, in: root, args: statArgs)
-            if workStat.status == 0 {
-                for df in parseNumstatZ(workStat.stdout) {
-                    var merged = df
-                    merged.isDeleted = end.dirtyFiles[df.path]?.status.contains("D") ?? false
-                    if let existing = fileMap[df.path] {
-                        merged.additions += existing.additions
-                        merged.deletions += existing.deletions
-                        merged.isBinary = merged.isBinary || existing.isBinary
-                    }
-                    fileMap[df.path] = merged
-                }
-            }
-            let patchArgs = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=3", headRef, "--"] + trackedDirty
-            let workPatch = await runSafeGit(git, in: root, args: patchArgs, maxBytes: maxPatchBytes)
-            if workPatch.status == 0 && !workPatch.stdoutString.isEmpty {
-                appendPatch(workPatch.stdoutString, to: &patchChunks, bytes: &patchBytes, truncated: &truncated)
-            }
-        }
-
-        // Format untracked new files cleanly using UTF-8 scalar-safe slicing (never drops multi-byte files!).
-        for relPath in untrackedDirty {
-            let fullURL = URL(fileURLWithPath: root).appendingPathComponent(relPath)
-            guard let data = try? Data(contentsOf: fullURL, options: .mappedIfSafe) else { continue }
-            let isBinary = data.prefix(8192).contains(0)
-            if isBinary {
-                fileMap[relPath] = DiffFile(path: relPath, additions: 0, deletions: 0, isBinary: true, isUntracked: true)
-                appendPatch("diff --git a/\(relPath) b/\(relPath)\nnew file\nBinary file \(relPath)\n", to: &patchChunks, bytes: &patchBytes, truncated: &truncated)
-            } else {
-                var text = decodeUTF8Prefix(data, maxBytes: 64 * 1024)
-                if text.hasSuffix("\n") { text.removeLast() }
-                let lines = text.isEmpty ? [] : text.split(separator: "\n", omittingEmptySubsequences: false)
-                let lineCount = lines.count
-                fileMap[relPath] = DiffFile(path: relPath, additions: lineCount, deletions: 0, isBinary: false, isUntracked: true)
-                var synthetic = "diff --git a/\(relPath) b/\(relPath)\nnew file\n--- /dev/null\n+++ b/\(relPath)\n@@ -0,0 +1,\(lineCount) @@\n"
-                for line in lines.prefix(400) {
-                    synthetic += "+\(line)\n"
-                }
-                if lines.count > 400 {
-                    synthetic += "... (\(lines.count - 400) more lines omitted)\n"
-                }
-                appendPatch(synthetic, to: &patchChunks, bytes: &patchBytes, truncated: &truncated)
-            }
-        }
-
-        let sortedFiles = fileMap.values.sorted { $0.path < $1.path }
-        let totalAdd = sortedFiles.reduce(0) { $0 + $1.additions }
-        let totalDel = sortedFiles.reduce(0) { $0 + $1.deletions }
-
-        let hasCommitted = commitCount > 0 && !committedPaths.isEmpty
-        let hasUncommitted = !changedDirtyPaths.isEmpty
-        let commitState: CommitState
-        if hasCommitted && hasUncommitted {
-            commitState = .mixed
-        } else if hasCommitted {
-            commitState = .committed
-        } else if hasUncommitted {
-            commitState = .uncommitted
-        } else {
-            commitState = .none
-        }
-
-        let summary = DiffSummary(
-            fileCount: sortedFiles.count,
-            additions: totalAdd,
-            deletions: totalDel,
-            commitState: commitState,
-            commitCount: commitCount,
-            sharedWith: sharedWith
-        )
-
-        // 5. Cross-worktree collision radar.
-        var collisions: [WorktreeCollision] = []
-        if !sortedFiles.isEmpty && !peerSessions.isEmpty {
-            collisions = await detectWorktreeCollisions(
-                git: git,
-                repoRoot: root,
-                changedPaths: Set(sortedFiles.map(\.path)),
-                peerSessions: peerSessions
-            )
-        }
-
+        var patch = Patch()
+        patch.write(changes, runner: runner)
+        let open = changes.files.contains(where: \.uncommitted), kept = changes.files.contains(where: \.committed)
         return TurnDiff(
             repoRoot: root,
-            branch: end.branch,
-            summary: summary,
-            files: sortedFiles,
-            unifiedPatch: patchChunks.joined(separator: "\n"),
-            truncated: truncated,
-            capturedAtMs: nowMs,
-            worktreeCollisions: collisions,
-            commits: commits
+            branch: quickBranch(cwd: root),
+            summary: DiffSummary(
+                fileCount: changes.files.count,
+                additions: changes.files.reduce(0) { $0 + ($1.added ?? 0) },
+                deletions: changes.files.reduce(0) { $0 + ($1.removed ?? 0) },
+                commitState: open ? (kept ? .mixed : .uncommitted) : (kept || !changes.commits.isEmpty ? .committed : .none),
+                commitCount: changes.commits.count,
+                sharedWith: shared.sorted().map(\.shortName)
+            ),
+            files: changes.files.map {
+                DiffFile(
+                    path: $0.path, additions: $0.added ?? 0, deletions: $0.removed ?? 0,
+                    isBinary: $0.added == nil, isUntracked: $0.untracked, isDeleted: $0.deleted
+                )
+            },
+            unifiedPatch: patch.chunks.joined(),
+            truncated: patch.truncated,
+            capturedAtMs: turn.endMs ?? turn.startMs,
+            worktreeCollisions: changes.files.isEmpty ? [] : collisions(changes, runner: runner, others: placed.filter {
+                $0.root != root && ($0.work.endMs == nil || $0.work.unseen)
+            }),
+            commits: Array(changes.commits.prefix(20))
         )
     }
 
-    // MARK: - Opt-In Safe Git Review Actions & Worktree Spawning
-
-    /// Stages a single file inside `repoRoot` (guarding against path traversal).
-    package static func stageFile(repoRoot: String, relativePath: String) async -> GitActionOutcome {
-        guard let git = resolveGitBinary(), isPathInsideRepo(repoRoot: repoRoot, relativePath: relativePath) else {
-            return GitActionOutcome(succeeded: false, message: "Invalid repository path")
+    /// Files both changed, each in its own worktree of one repository — by work still going on, or a result
+    /// nobody has looked at.
+    private static func collisions(
+        _ mine: Changes, runner: Runner, others: [(work: WorkStretch, root: String)]
+    ) -> [WorktreeCollision] {
+        guard !others.isEmpty, let common = commonFolder(runner) else { return [] }
+        let paths = Set(mine.files.map(\.path))
+        return others.prefix(maxOthers).compactMap { other in
+            guard let theirs = Runner(git: runner.git, root: other.root), commonFolder(theirs) == common,
+                  let changes = changes(theirs, sinceMs: other.work.startMs)
+            else { return nil }
+            let both = changes.files.map(\.path).filter(paths.contains)
+            guard !both.isEmpty else { return nil }
+            return WorktreeCollision(
+                agent: other.work.agent.shortName, branch: quickBranch(cwd: other.root), worktreePath: other.root, files: both
+            )
         }
-        let out = await runSafeGit(git, in: repoRoot, args: ["add", "--", relativePath])
-        return out.status == 0
-            ? GitActionOutcome(succeeded: true, message: "Staged \(relativePath)")
-            : GitActionOutcome(succeeded: false, message: String(decoding: out.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    /// Unstages a single file inside `repoRoot`.
-    package static func unstageFile(repoRoot: String, relativePath: String) async -> GitActionOutcome {
-        guard let git = resolveGitBinary(), isPathInsideRepo(repoRoot: repoRoot, relativePath: relativePath) else {
-            return GitActionOutcome(succeeded: false, message: "Invalid repository path")
-        }
-        let out = await runSafeGit(git, in: repoRoot, args: ["reset", "HEAD", "--", relativePath])
-        return out.status == 0
-            ? GitActionOutcome(succeeded: true, message: "Unstaged \(relativePath)")
-            : GitActionOutcome(succeeded: false, message: String(decoding: out.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    /// The folder every worktree of one repository shares.
+    private static func commonFolder(_ runner: Runner) -> String? {
+        guard let out = runner.run(["rev-parse", "--git-common-dir"]) else { return nil }
+        let path = text(out).trimmingCharacters(in: .newlines)
+        guard !path.isEmpty else { return nil }
+        let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : URL(fileURLWithPath: runner.root).appendingPathComponent(path)
+        return url.resolvingSymlinksInPath().path
     }
 
-    /// Reverts a single file's uncommitted edits AFTER creating a non-destructive safety backup
-    /// (`git stash create` ref for tracked files, or temp backup copy for untracked files).
-    package static func revertFileWithSafetyStash(
-        repoRoot: String,
-        relativePath: String,
-        isUntracked: Bool
-    ) async -> GitActionOutcome {
-        guard let git = resolveGitBinary(), isPathInsideRepo(repoRoot: repoRoot, relativePath: relativePath) else {
-            return GitActionOutcome(succeeded: false, message: "Invalid repository path")
-        }
-        let fullURL = URL(fileURLWithPath: repoRoot, isDirectory: true).appendingPathComponent(relativePath).standardizedFileURL
+    // MARK: - Measuring
 
-        if isUntracked {
-            let backupDir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("pulse-revert-backup", isDirectory: true)
-            try? FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
-            let backupFile = backupDir.appendingPathComponent("\(Int(Date().timeIntervalSince1970))-\(fullURL.lastPathComponent)")
-            if FileManager.default.fileExists(atPath: fullURL.path) {
-                try? FileManager.default.copyItem(at: fullURL, to: backupFile)
-                do {
-                    try FileManager.default.removeItem(at: fullURL)
-                    return GitActionOutcome(succeeded: true, message: "Removed untracked file (backup saved)", backupRef: backupFile.path)
-                } catch {
-                    return GitActionOutcome(succeeded: false, message: error.localizedDescription)
-                }
-            }
-            return GitActionOutcome(succeeded: false, message: "File not found")
-        }
-
-        // Create a dangling safety stash commit (does not modify stash stack or working tree!).
-        let stashOut = await runSafeGit(git, in: repoRoot, args: ["stash", "create", "pulse-safety-backup"])
-        let stashSHA = stashOut.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-        let backupRef = stashSHA.isEmpty ? nil : String(stashSHA.prefix(10))
-
-        // Unstage + restore tracked file cleanly to HEAD.
-        _ = await runSafeGit(git, in: repoRoot, args: ["reset", "HEAD", "--", relativePath])
-        let checkoutOut = await runSafeGit(git, in: repoRoot, args: ["checkout", "HEAD", "--", relativePath])
-        if checkoutOut.status == 0 {
-            return GitActionOutcome(succeeded: true, message: "Reverted \(relativePath)", backupRef: backupRef)
-        }
-        return GitActionOutcome(
-            succeeded: false,
-            message: String(decoding: checkoutOut.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines),
-            backupRef: backupRef
-        )
+    /// Two commits to compare; no `to` is the folder as it is.
+    struct Range: Hashable {
+        var from: String
+        var to: String?
     }
 
-    /// Creates a new isolated linked Git worktree and branch alongside `repoRoot` so a new agent can work without colliding.
-    package static func createWorktree(
-        repoRoot: String,
-        branchName: String,
-        targetDirectory: String? = nil
-    ) async -> Result<String, StoreError> {
-        guard let git = resolveGitBinary() else {
-            return .failure(.sqlite("git binary not found"))
-        }
-        let cleanBranch = branchName
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: " ", with: "-")
-        guard !cleanBranch.isEmpty,
-              !cleanBranch.hasPrefix("-"),
-              !cleanBranch.contains(".."),
-              cleanBranch.allSatisfy({ $0.isASCII && !$0.isWhitespace && !$0.isNewline })
-        else {
-            return .failure(.sqlite("invalid branch name"))
+    struct Changes {
+        struct File: Equatable {
+            var path: String
+            /// Nil when the lines were not counted: a binary, or too large.
+            var added: Int?
+            var removed: Int?
+            var committed = false
+            var uncommitted = false
+            var untracked = false
+            var deleted = false
         }
 
-        let rootURL = URL(fileURLWithPath: repoRoot, isDirectory: true).standardizedFileURL
-        let slug = cleanBranch.replacingOccurrences(of: "/", with: "-")
-        let destPath: String = targetDirectory
-            ?? rootURL.deletingLastPathComponent()
-                .appendingPathComponent("\(rootURL.lastPathComponent)-\(slug)", isDirectory: true).path
-
-        let out = await runSafeGit(git, in: repoRoot, args: ["worktree", "add", "-b", cleanBranch, destPath])
-        if out.status == 0 {
-            return .success(SessionKey.normalizePath(destPath))
-        }
-        let err = String(decoding: out.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return .failure(.sqlite(err.isEmpty ? "git worktree add failed" : err))
-    }
-
-    private static func isPathInsideRepo(repoRoot: String, relativePath: String) -> Bool {
-        guard !relativePath.isEmpty, !relativePath.hasPrefix("-"), !relativePath.hasPrefix("/") else { return false }
-        let rootURL = URL(fileURLWithPath: repoRoot, isDirectory: true).standardizedFileURL
-        let fileURL = rootURL.appendingPathComponent(relativePath).standardizedFileURL
-        return fileURL.path.hasPrefix(rootURL.path + "/")
-    }
-
-    /// Detects file-level overlaps with peer sessions working inside linked Git worktrees of the same repo.
-    private static func detectWorktreeCollisions(
-        git: URL,
-        repoRoot: String,
-        changedPaths: Set<String>,
-        peerSessions: [PeerWorktreeSession]
-    ) async -> [WorktreeCollision] {
-        let wtOut = await runSafeGit(git, in: repoRoot, args: ["worktree", "list", "--porcelain"])
-        guard wtOut.status == 0 else { return [] }
-
-        var worktrees: [(path: String, branch: String?)] = []
-        var curPath: String?
-        var curBranch: String?
-        for rawLine in wtOut.stdoutString.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(rawLine)
-            if line.isEmpty {
-                if let p = curPath {
-                    worktrees.append((SessionKey.normalizePath(p), curBranch))
-                }
-                curPath = nil
-                curBranch = nil
-            } else if line.hasPrefix("worktree ") {
-                curPath = String(line.dropFirst("worktree ".count))
-            } else if line.hasPrefix("branch refs/heads/") {
-                curBranch = String(line.dropFirst("branch refs/heads/".count))
-            }
-        }
-        if let p = curPath {
-            worktrees.append((SessionKey.normalizePath(p), curBranch))
-        }
-
-        let canonical: (String) -> String = { raw in
-            URL(fileURLWithPath: raw).resolvingSymlinksInPath().standardizedFileURL.path
-        }
-        let normalizedRoot = canonical(repoRoot)
-        var collisions: [WorktreeCollision] = []
-        var inspected = 0
-
-        for wt in worktrees {
-            let wtCanonical = canonical(wt.path)
-            guard wtCanonical != normalizedRoot else { continue }
-            let matchingPeers = peerSessions.filter { peer in
-                let pcwd = canonical(peer.cwd)
-                return pcwd == wtCanonical || pcwd.hasPrefix(wtCanonical + "/")
-            }
-            guard !matchingPeers.isEmpty else { continue }
-            inspected += 1
-            if inspected > 8 { break }
-
-            let peerDirty = await readDirtyFingerprints(git: git, repoRoot: wtCanonical)
-            let overlap = changedPaths.intersection(peerDirty.keys).sorted()
-            guard !overlap.isEmpty else { continue }
-
-            let agents = Array(Set(matchingPeers.map(\.agent))).sorted().joined(separator: ", ")
-            collisions.append(WorktreeCollision(
-                agent: agents,
-                branch: wt.branch,
-                worktreePath: wtCanonical,
-                files: overlap
-            ))
-        }
-        return collisions
-    }
-
-    // MARK: - Sandbox-Hardened Git Invocation
-
-    private static func runSafeGit(
-        _ git: URL,
-        in cwd: String,
-        args: [String],
-        maxBytes: Int = 256 * 1024
-    ) async -> ProcessOutput {
-        // Defense against hostile repo-local .git/config written by sandboxed agents.
-        let safePrefix = [
-            "--no-optional-locks",
-            "-c", "core.fsmonitor=false",
-            "-c", "core.hooksPath=/dev/null",
-            "-c", "core.untrackedCache=false",
-            "-c", "diff.mnemonicPrefix=false",
-            "-c", "diff.noprefix=false",
-            "-c", "color.ui=never",
-            "-c", "protocol.allow=never",
-        ]
-        var env = ProcessInfo.processInfo.environment
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        env["GIT_OPTIONAL_LOCKS"] = "0"
-        env["GIT_CONFIG_NOSYSTEM"] = "1"
-        env["LC_ALL"] = "C"
-        env.removeValue(forKey: "GIT_EXTERNAL_DIFF")
-
-        return await AsyncProcess.run(
-            executableURL: git,
-            arguments: safePrefix + args,
-            currentDirectoryURL: URL(fileURLWithPath: cwd),
-            environment: env,
-            timeoutSeconds: 3.5,
-            maxOutputBytes: maxBytes
-        )
-    }
-
-    private static func readDirtyFingerprints(git: URL, repoRoot: String) async -> [String: FileFingerprint] {
-        let out = await runSafeGit(git, in: repoRoot, args: ["status", "--porcelain=v1", "-z", "-uall"])
-        guard out.status == 0 else { return [:] }
-        var map: [String: FileFingerprint] = [:]
-        let entries = out.stdout.split(separator: 0, omittingEmptySubsequences: true)
-        var idx = 0
-        while idx < entries.count {
-            guard let entry = String(data: Data(entries[idx]), encoding: .utf8), entry.count >= 4 else {
-                idx += 1
-                continue
-            }
-            let xy = String(entry.prefix(2))
-            let path = String(entry.dropFirst(3))
-            if xy.contains("R") || xy.contains("C") {
-                idx += 2
-            } else {
-                idx += 1
-            }
-            let statusCode = xy == "??" ? "?" : xy.trimmingCharacters(in: .whitespaces)
-            let fullPath = (repoRoot as NSString).appendingPathComponent(path)
-            var st = stat()
-            if Darwin.lstat(fullPath, &st) == 0 {
-                let ns = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
-                map[path] = FileFingerprint(status: statusCode, mtimeNs: ns, size: Int64(st.st_size))
-            } else {
-                map[path] = FileFingerprint(status: statusCode.isEmpty ? "D" : statusCode, mtimeNs: 0, size: -1)
-            }
-        }
-        return map
-    }
-
-    private static func parseCommitLog(_ text: String) -> [TurnCommit] {
+        var files: [File] = []
+        /// Which stretches each file's lines come from, oldest first; an untracked file has none.
+        var ranges: [(range: Range, paths: [String])] = []
+        /// Newest first.
         var commits: [TurnCommit] = []
-        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            let parts = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
-            guard parts.count == 2 else { continue }
-            commits.append(TurnCommit(sha: String(parts[0]), subject: String(parts[1])))
-        }
-        return commits
     }
 
-    /// Parses `git diff --numstat -z` cleanly (zero C-quoting issues on non-ASCII/space paths & renames).
-    private static func parseNumstatZ(_ data: Data) -> [DiffFile] {
-        var result: [DiffFile] = []
-        let tokens = data.split(separator: 0, omittingEmptySubsequences: false)
-        var i = 0
-        while i < tokens.count {
-            let raw = String(decoding: tokens[i], as: UTF8.self)
-            guard !raw.isEmpty else { i += 1; continue }
-            let parts = raw.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
-            guard parts.count == 3 else { i += 1; continue }
-            let isBin = (parts[0] == "-" || parts[1] == "-")
-            let add = Int(parts[0]) ?? 0
-            let del = Int(parts[1]) ?? 0
-            var path = String(parts[2])
-            if path.isEmpty && i + 2 < tokens.count {
-                // Rename in `numstat -z`: `<add>\t<del>\t\0<old>\0<new>\0`
-                path = String(decoding: tokens[i + 2], as: UTF8.self)
-                i += 3
-            } else {
-                i += 1
+    private static func changes(_ runner: Runner, sinceMs: Int64) -> Changes? {
+        guard sinceMs > 0 else { return nil }
+        let root = runner.root
+        guard let status = runner.run([
+            "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty",
+        ]) else { return nil }
+        // No commit yet: every file is compared with an empty folder.
+        let head = runner.run(["rev-parse", "--verify", "--quiet", "HEAD"]).map(text)?.trimmingCharacters(in: .newlines) ?? ""
+        let dirty = entries(status)
+        let recent = dirty.filter { changedSince(sinceMs, path: root + "/" + $0.path) }
+        let loose = Set(recent.filter { !$0.untracked }.map(\.path))
+        let open = Set(dirty.map(\.path))
+
+        var made = Made()
+        if !head.isEmpty {
+            guard let log = runner.run([
+                "log", "-g", "--no-show-signature", "-n", "\(maxLog)", "--date=unix", "--format=%H%x00%P%x00%at%x00%gd%x00%gs", "HEAD",
+            ]), let read = turnCommits(text(log), sinceMs: sinceMs) else { return nil }
+            made = read
+        }
+
+        // A commit no branch holds any more was taken back, or rewritten into another.
+        var live: [Commit] = []
+        if !made.commits.isEmpty {
+            guard let held = runner.run(
+                ["rev-list", "--max-age=\(sinceMs / 1000 - 1)", "HEAD", "--branches"] + (made.rebased ? [] : ["--remotes"])
+            ) else { return nil }
+            let kept = Set(text(held).split(separator: "\n").map(String.init))
+            live = made.commits.filter { kept.contains($0.new) }
+            guard live.count <= maxCommits else { return nil }
+        }
+
+        var ranges: [(range: Range, paths: [String])] = []
+        var counts: [String: (added: Int?, removed: Int?)] = [:]
+        /// The lines between two commits — or a commit and the folder — of
+        /// the files asked for.
+        func count(_ range: Range, only paths: Set<String>?) -> Bool {
+            guard let stat = runner.run(diff + ["--numstat", "-z", range.from] + (range.to.map { [$0] } ?? [])) else { return false }
+            let lines = numstat(stat).filter { paths?.contains($0.path) ?? true }
+            if !lines.isEmpty { ranges.append((range, lines.map(\.path))) }
+            for line in lines {
+                let before = counts[line.path] ?? (0, 0)
+                counts[line.path] = (
+                    before.added.flatMap { sum in line.added.map { sum + $0 } },
+                    before.removed.flatMap { sum in line.removed.map { sum + $0 } }
+                )
             }
-            guard !path.isEmpty else { continue }
-            result.append(DiffFile(path: path, additions: add, deletions: del, isBinary: isBin))
+            return true
         }
-        return result
-    }
 
-    /// Decodes up to `maxBytes` of UTF-8 data without ever returning empty on a mid-scalar cut.
-    private static func decodeUTF8Prefix(_ data: Data, maxBytes: Int) -> String {
-        guard data.count > maxBytes else {
-            return String(decoding: data, as: UTF8.self)
-        }
-        var cut = maxBytes
-        // Back off past trailing UTF-8 continuation bytes (10xxxxxx) and incomplete lead byte.
-        while cut > 0 && cut > maxBytes - 4 {
-            let slice = data.prefix(cut)
-            if let valid = String(data: slice, encoding: .utf8) {
-                return valid
+        var committed = Set<String>()
+        if made.commits.isEmpty || made.linear {
+            // One stretch: from where the turn began committing to the
+            // folder as it is, so what it wrote and took back is nothing.
+            let base = made.commits.first?.from ?? (head.isEmpty ? emptyTree : head)
+            if !made.commits.isEmpty {
+                for commit in made.commits {
+                    guard let names = runner.run(diff + ["--name-only", "-z", commit.from, commit.new]) else { return nil }
+                    committed.formUnion(fields(names))
+                }
+                guard let kept = runner.run(diff + ["--name-only", "-z", base, "HEAD"]) else { return nil }
+                let paths = committed.union(loose)
+                committed.formIntersection(fields(kept))
+                guard count(.init(from: base), only: paths) else { return nil }
+            } else if !loose.isEmpty {
+                guard count(.init(from: base), only: loose) else { return nil }
             }
-            cut -= 1
-        }
-        return String(decoding: data.prefix(maxBytes), as: UTF8.self)
-    }
-
-    private static func appendPatch(
-        _ chunk: String,
-        to chunks: inout [String],
-        bytes: inout Int,
-        truncated: inout Bool
-    ) {
-        guard !truncated else { return }
-        let size = chunk.utf8.count
-        if bytes + size <= maxPatchBytes {
-            chunks.append(chunk)
-            bytes += size
         } else {
-            let remaining = max(0, maxPatchBytes - bytes)
-            if remaining > 0 {
-                let prefix = decodeUTF8Prefix(Data(chunk.utf8), maxBytes: remaining)
-                chunks.append(prefix)
-                bytes += prefix.utf8.count
+            // Work from elsewhere came in between (a pull, a merge, a rebase),
+            // or the folder left the branch: each commit the turn made is
+            // counted by itself, then what lies uncommitted.
+            for commit in live { guard count(.init(from: commit.from, to: commit.new), only: nil) else { return nil } }
+            committed = Set(counts.keys)
+            if !loose.isEmpty { guard count(.init(from: head), only: loose) else { return nil } }
+        }
+
+        let untracked = Set(recent.filter(\.untracked).map(\.path))
+        for path in untracked {
+            let lines = textLines(root + "/" + path)?.count
+            let before = counts[path] ?? (0, 0)
+            counts[path] = (before.added.flatMap { sum in lines.map { sum + $0 } }, before.removed)
+        }
+        var changes = Changes()
+        changes.ranges = ranges
+        changes.files = counts.map { path, lines in
+            Changes.File(
+                path: path, added: lines.added, removed: lines.removed, committed: committed.contains(path),
+                uncommitted: made.linear || made.commits.isEmpty ? open.contains(path) : loose.contains(path) || untracked.contains(path),
+                untracked: untracked.contains(path), deleted: fileTime(root + "/" + path) == nil
+            )
+        }.sorted { $0.path < $1.path }
+        if !live.isEmpty {
+            guard let named = runner.run(["log", "--no-walk=unsorted", "--no-show-signature", "--format=%h%x00%s"] + live.reversed().map(\.new))
+            else { return nil }
+            changes.commits = text(named).split(separator: "\n").compactMap { line in
+                let parts = line.split(separator: "\0", maxSplits: 1, omittingEmptySubsequences: false)
+                return parts.count == 2 ? TurnCommit(sha: String(parts[0]), subject: String(parts[1])) : nil
+            }
+        }
+        return changes
+    }
+
+    private static let diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty"]
+
+    // MARK: - The Patch, As Text
+
+    private struct Patch {
+        var chunks: [String] = []
+        var truncated = false
+        private var bytes = 0
+
+        mutating func write(_ changes: Changes, runner: Runner) {
+            for (range, paths) in changes.ranges {
+                // A few at a time: a command line has a limit.
+                for start in stride(from: 0, to: paths.count, by: 200) where !truncated {
+                    guard let out = runner.run(
+                        diff + ["--no-color", "-U3", range.from] + (range.to.map { [$0] } ?? [])
+                            + ["--"] + paths[start..<min(start + 200, paths.count)]
+                    ) else {
+                        // Too much to read whole: the counts stand, the text says it is cut.
+                        truncated = true
+                        return
+                    }
+                    append(text(out))
+                }
+            }
+            for file in changes.files where file.untracked && !truncated {
+                let header = "diff --git a/\(file.path) b/\(file.path)\nnew file\n"
+                guard let lines = textLines(runner.root + "/" + file.path) else {
+                    append(header + "Binary or large file: not shown\n")
+                    continue
+                }
+                append(header + "--- /dev/null\n+++ b/\(file.path)\n@@ -0,0 +1,\(lines.count) @@\n" + lines.map { "+\($0)\n" }.joined())
+            }
+        }
+
+        private mutating func append(_ chunk: String) {
+            guard !chunk.isEmpty else { return }
+            let room = maxPatchBytes - bytes
+            guard chunk.utf8.count > room else {
+                chunks.append(chunk)
+                bytes += chunk.utf8.count
+                return
             }
             truncated = true
+            // Cut after a whole line.
+            let part = Data(chunk.utf8.prefix(room))
+            if let end = part.lastIndex(of: 0x0A) { chunks.append(String(decoding: part[...end], as: UTF8.self)) }
         }
+    }
+
+    // MARK: - Reading Git's answers (pure)
+
+    /// One commit the turn made, and what it is counted from: its parent, or
+    /// what it rewrote (an amend counts only what it added).
+    struct Commit: Equatable {
+        var from: String
+        var new: String
+    }
+
+    struct Made: Equatable {
+        /// Oldest first.
+        var commits: [Commit] = []
+        /// Nothing but these commits moved the folder since the first.
+        var linear = true
+        var rebased = false
+    }
+
+    /// The commits made in this folder since `sinceMs`, out of its HEAD log
+    /// (newest first). Only what was made here counts — a commit, an amend, a
+    /// cherry-pick, a revert, an applied patch, and this turn's own commits
+    /// where a rebase put them; a pull, a checkout, a merge or a reset brings
+    /// in work from elsewhere. Nil when the log was cut before the turn began.
+    static func turnCommits(_ log: String, sinceMs: Int64, limit: Int = maxLog) -> Made? {
+        let rows = log.split(separator: "\n").map { $0.split(separator: "\0", omittingEmptySubsequences: false).map(String.init) }
+        func seconds(_ row: [String]) -> Int64? {
+            // "HEAD@{1766000000}", in whole seconds.
+            row[3].firstIndex(of: "{").flatMap { Int64(row[3][row[3].index(after: $0)...].dropLast()) }
+        }
+        guard rows.allSatisfy({ $0.count == 5 && seconds($0) != nil }) else { return nil }
+        let end = rows.firstIndex { ((seconds($0) ?? 0) + 1) * 1000 <= sinceMs } ?? rows.count
+        if end == rows.count, rows.count >= limit { return nil }
+        var made = Made()
+        var origin: [String: String] = [:]
+        for index in stride(from: end - 1, through: 0, by: -1) {
+            let (new, parents, written, action) = (rows[index][0], rows[index][1], Int64(rows[index][2]) ?? 0, rows[index][4])
+            let own = ["commit:", "commit (amend):", "commit (initial):", "cherry-pick:", "revert:", "am:"].contains(where: action.hasPrefix)
+            let rebase = action.hasPrefix("rebase") || action.hasPrefix("pull")
+            let picked = rebase && ["pick", "reword", "edit", "continue", "squash", "fixup"].contains { action.contains("(\($0)):") }
+            if !own, !made.commits.isEmpty { made.linear = false }
+            if rebase { made.rebased = true }
+            // A rebase replays older commits as well: those kept their date.
+            guard own || (picked && (written + 1) * 1000 > sinceMs) else { continue }
+            let from: String
+            if index + 1 < rows.count {
+                let old = rows[index + 1][0]
+                from = parents.split(separator: " ").first.map(String.init) == old ? old : origin[old] ?? old
+            } else if parents.isEmpty {
+                from = emptyTree
+            } else {
+                continue
+            }
+            origin[new] = from
+            made.commits.append(Commit(from: from, new: new))
+        }
+        return made
+    }
+
+    struct Entry: Equatable {
+        var path: String
+        var untracked: Bool
+    }
+
+    /// `git status --porcelain=v1 -z --no-renames`.
+    static func entries(_ data: Data) -> [Entry] {
+        fields(data).compactMap { field in
+            guard field.count > 3 else { return nil }
+            return Entry(path: String(field.dropFirst(3)), untracked: field.hasPrefix("??"))
+        }
+        // A nested repository is listed as its folder: not a file.
+        .filter { !$0.path.hasSuffix("/") }
+    }
+
+    /// `git diff --numstat -z --no-renames`; "-" counts are a binary file.
+    static func numstat(_ data: Data) -> [(path: String, added: Int?, removed: Int?)] {
+        fields(data).compactMap { field in
+            let parts = field.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3 else { return nil }
+            return (String(parts[2]), Int(parts[0]), Int(parts[1]))
+        }
+    }
+
+    private static func fields(_ data: Data) -> [String] {
+        data.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    private static func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self) }
+
+    // MARK: - Files
+
+    /// Whether the file is no older than `ms`: written, or moved into place.
+    /// A deleted one left no time of its own — its folder was touched by it.
+    private static func changedSince(_ ms: Int64, path: String) -> Bool {
+        if let time = fileTime(path) { return time >= ms }
+        var folder = (path as NSString).deletingLastPathComponent
+        while folder.count > 1 {
+            if let time = fileTime(folder) { return time >= ms }
+            folder = (folder as NSString).deletingLastPathComponent
+        }
+        return false
+    }
+
+    private static func fileTime(_ path: String) -> Int64? {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        func ms(_ time: timespec) -> Int64 { Int64(time.tv_sec) * 1000 + Int64(time.tv_nsec) / 1_000_000 }
+        return max(ms(info.st_mtimespec), ms(info.st_ctimespec))
+    }
+
+    /// A regular file's bytes; nil when it is something else, larger than `fileLimit`, or unreadable.
+    private static func contents(_ path: String) -> Data? {
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size <= fileLimit else { return nil }
+        return try? handle.readToEnd() ?? Data()
+    }
+
+    /// Nil for a binary, oversized or unreadable file.
+    private static func textLines(_ path: String) -> [Substring]? {
+        guard let data = contents(path), !data.prefix(8_000).contains(0) else { return nil }
+        // By scalar: "\r\n" is one Character, and would leave a Windows file as one line.
+        var lines = String(decoding: data, as: UTF8.self).unicodeScalars
+            .split(separator: "\n", omittingEmptySubsequences: false).map(Substring.init)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        return lines
+    }
+
+    // MARK: - Running git
+
+    private struct Runner {
+        let git: String
+        let root: String
+        private var environment: [String: String]
+
+        /// Nil when the repository's config cannot be read: what it names is
+        /// then unknown, and nothing is run.
+        init?(git: String, root: String) {
+            self.git = git
+            self.root = root
+            environment = [
+                "HOME": NSHomeDirectory(),
+                "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+                "LC_ALL": "C",
+                "GIT_OPTIONAL_LOCKS": "0",
+                "GIT_NO_LAZY_FETCH": "1",
+                "GIT_ALLOW_PROTOCOL": "none",
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_LITERAL_PATHSPECS": "1",
+            ]
+            var set = [
+                ("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null"),
+                // The patch text is read back by path: plain names, plain prefixes.
+                ("core.quotePath", "false"), ("diff.noprefix", "false"), ("diff.mnemonicPrefix", "false"),
+            ]
+            // Set before anything but this read, which runs no program.
+            configure(set)
+            guard let listed = ProcessIO.run(
+                executable: git, arguments: ["-C", root, "config", "--show-scope", "--null", "--name-only", "--list"],
+                environment: environment, timeout: GitDiffEngine.timeout, outputLimit: GitDiffEngine.outputLimit
+            ), !listed.timedOut, listed.status == 0, listed.stdout.count < GitDiffEngine.outputLimit else { return nil }
+            let names = GitDiffEngine.fields(listed.stdout)
+            // A Git too old to take these settings would run what they turn off.
+            guard names.contains("command") else { return nil }
+            set += Self.unfiltered(names)
+            configure(set)
+        }
+
+        /// The repository's own content filters, turned off; the person's
+        /// (`git lfs install`) stay. Scope and name alternate.
+        static func unfiltered(_ listed: [String]) -> [(String, String)] {
+            var names = Set<String>()
+            for index in stride(from: 0, to: listed.count - 1, by: 2) where ["local", "worktree"].contains(listed[index]) {
+                let key = listed[index + 1]
+                guard key.lowercased().hasPrefix("filter."), let dot = key.lastIndex(of: ".") else { continue }
+                names.insert(String(key[..<dot]))
+            }
+            return names.sorted().flatMap { [($0 + ".clean", ""), ($0 + ".smudge", ""), ($0 + ".process", ""), ($0 + ".required", "false")] }
+        }
+
+        private mutating func configure(_ values: [(String, String)]) {
+            environment["GIT_CONFIG_COUNT"] = "\(values.count)"
+            for (index, value) in values.enumerated() {
+                environment["GIT_CONFIG_KEY_\(index)"] = value.0
+                environment["GIT_CONFIG_VALUE_\(index)"] = value.1
+            }
+        }
+
+        /// The whole output of a command that succeeded; nil when it failed, or was cut by time or size.
+        func run(_ arguments: [String]) -> Data? {
+            let result = ProcessIO.run(
+                executable: git, arguments: ["-C", root, "--no-pager"] + arguments,
+                environment: environment, timeout: GitDiffEngine.timeout, outputLimit: GitDiffEngine.outputLimit
+            )
+            guard let result, !result.timedOut, result.status == 0, result.stdout.count < GitDiffEngine.outputLimit
+            else { return nil }
+            return result.stdout
+        }
+    }
+}
+
+extension TurnDiff {
+    /// The part of the patch about `path`; empty when it holds none.
+    package static func section(of patch: String, path: String) -> String {
+        var kept: [Substring] = []
+        var inside = false
+        for line in patch.split(separator: "\n", omittingEmptySubsequences: false) {
+            // A line of a file's own text always starts with a mark, never with "diff".
+            if line.hasPrefix("diff --git ") { inside = line == "diff --git a/\(path) b/\(path)" }
+            if inside { kept.append(line) }
+        }
+        return kept.joined(separator: "\n")
     }
 }

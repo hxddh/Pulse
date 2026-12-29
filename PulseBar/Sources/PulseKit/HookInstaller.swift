@@ -13,6 +13,14 @@ package enum InstallState: Equatable, Sendable {
         if case .needsUpdate = self { return true }
         return false
     }
+
+    static let foreignReason = "points to another Pulse"
+
+    /// This Pulse's own hooks, from an earlier version — not another copy's.
+    package var isOutdated: Bool {
+        if case .needsUpdate(let reason) = self { return reason != Self.foreignReason }
+        return false
+    }
 }
 
 package struct AgentConnection: Equatable, Sendable, Identifiable {
@@ -56,28 +64,15 @@ package final class HookInstaller: @unchecked Sendable {
     package let homeDirectory: URL
     package let pulseDirectory: URL
     package let runnerBinaryURL: URL
-    private var interactiveApproval: Bool
-    private var approvalTimeoutSec: Int
 
     package init(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         pulseDirectory: URL = SQLiteStore.defaultDirectory(),
-        runnerBinaryURL: URL? = nil,
-        interactiveApproval: Bool = true,
-        approvalTimeoutSec: Int = 45
+        runnerBinaryURL: URL? = nil
     ) {
         self.homeDirectory = homeDirectory
         self.pulseDirectory = pulseDirectory
         self.runnerBinaryURL = runnerBinaryURL ?? Self.defaultRunnerBinaryURL()
-        self.interactiveApproval = interactiveApproval
-        self.approvalTimeoutSec = max(10, min(120, approvalTimeoutSec))
-    }
-
-    package func configureApproval(enabled: Bool, timeoutSec: Int) {
-        queue.sync {
-            self.interactiveApproval = enabled
-            self.approvalTimeoutSec = max(10, min(120, timeoutSec))
-        }
     }
 
     package var launcherURL: URL {
@@ -291,11 +286,7 @@ package final class HookInstaller: @unchecked Sendable {
     }
 
     private func inspectUnlocked(_ agent: AgentID, diagnostic: AgentDiagnostic) -> AgentConnection {
-        let contract = AgentRegistry.contract(
-            for: agent,
-            interactiveApproval: interactiveApproval,
-            approvalTimeoutSec: approvalTimeoutSec
-        )
+        let contract = AgentRegistry.contract(for: agent)
         let present = isVendorPresentUnlocked(agent)
         let configURL = homeDirectory.appendingPathComponent(contract.configPath)
         var caveat = checkCaveatUnlocked(agent: agent, contract: contract)
@@ -345,7 +336,7 @@ package final class HookInstaller: @unchecked Sendable {
                 } else if launchers.isEmpty {
                     state = .notInstalled
                 } else if launchers != [expectedLauncher] {
-                    state = .needsUpdate(reason: "points to another Pulse")
+                    state = .needsUpdate(reason: InstallState.foreignReason)
                 } else {
                     state = .needsUpdate(reason: "\(foundEvents.intersection(expectedEvents).count)/\(expectedEvents.count) events")
                 }
@@ -384,11 +375,9 @@ package final class HookInstaller: @unchecked Sendable {
                                     if asyncEntries && isSyncExpected && hasAsyncFlag {
                                         optionsDrifted = true
                                     }
-                                    if agent == .claude && eventName == "PermissionRequest" {
-                                        let hasSyncFlag = cmd.contains("--sync-decision")
-                                        if interactiveApproval != hasSyncFlag {
-                                            optionsDrifted = true
-                                        }
+                                    // The approval flags 49.x wrote: ignored by pulse-hook, offered as an update.
+                                    if cmd.contains("--sync-decision") {
+                                        optionsDrifted = true
                                     }
                                 }
                             }
@@ -399,7 +388,7 @@ package final class HookInstaller: @unchecked Sendable {
                 if installedEvents.isEmpty {
                     state = .notInstalled
                 } else if launchers != [expectedLauncher] {
-                    state = .needsUpdate(reason: "points to another Pulse")
+                    state = .needsUpdate(reason: InstallState.foreignReason)
                 } else if installedEvents != expectedEvents {
                     state = .needsUpdate(reason: "\(installedEvents.intersection(expectedEvents).count)/\(expectedEvents.count) events")
                 } else if optionsDrifted {
@@ -435,7 +424,7 @@ package final class HookInstaller: @unchecked Sendable {
                 if installedEvents.isEmpty {
                     state = .notInstalled
                 } else if launchers != [expectedLauncher] {
-                    state = .needsUpdate(reason: "points to another Pulse")
+                    state = .needsUpdate(reason: InstallState.foreignReason)
                 } else if installedEvents != expectedEvents {
                     state = .needsUpdate(reason: "\(installedEvents.intersection(expectedEvents).count)/\(expectedEvents.count) events")
                 } else {
@@ -460,11 +449,7 @@ package final class HookInstaller: @unchecked Sendable {
     }
 
     private func installUnlocked(_ agent: AgentID) throws {
-        let contract = AgentRegistry.contract(
-            for: agent,
-            interactiveApproval: interactiveApproval,
-            approvalTimeoutSec: approvalTimeoutSec
-        )
+        let contract = AgentRegistry.contract(for: agent)
         let configURL = homeDirectory.appendingPathComponent(contract.configPath)
         try FileManager.default.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
@@ -517,13 +502,9 @@ package final class HookInstaller: @unchecked Sendable {
             // Strip any previous Pulse entries cleanly (keeping user hooks in shared groups intact!).
             hooks = stripPulseNestedHooks(hooks)
 
-            let clampedTimeout = max(10, min(120, approvalTimeoutSec))
             for ev in contract.events {
                 var arr = (hooks[ev.name] as? [[String: Any]]) ?? []
-                var cmd = "\(JSONPatcher.shellQuote(launcherURL.path)) \(agent.rawValue) \(ev.name)"
-                if agent == .claude && interactiveApproval && ev.name == "PermissionRequest" {
-                    cmd += " --sync-decision --decision-timeout=\(clampedTimeout)"
-                }
+                let cmd = "\(JSONPatcher.shellQuote(launcherURL.path)) \(agent.rawValue) \(ev.name)"
                 var handler: [String: Any] = [
                     "type": "command",
                     "command": cmd,
@@ -559,11 +540,7 @@ package final class HookInstaller: @unchecked Sendable {
     }
 
     private func uninstallUnlocked(_ agent: AgentID) throws {
-        let contract = AgentRegistry.contract(
-            for: agent,
-            interactiveApproval: interactiveApproval,
-            approvalTimeoutSec: approvalTimeoutSec
-        )
+        let contract = AgentRegistry.contract(for: agent)
         let configURL = homeDirectory.appendingPathComponent(contract.configPath)
         var ledger = loadLedgerUnlocked()
         let entry = ledger.entries[agent.rawValue]

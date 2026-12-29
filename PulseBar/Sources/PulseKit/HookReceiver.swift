@@ -68,16 +68,7 @@ package enum HookReceiver {
         nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Int32 {
-        let syncDecision = arguments.contains("--sync-decision")
-        let timeoutOverride: Double = {
-            if let flag = arguments.first(where: { $0.hasPrefix("--decision-timeout=") }),
-               let val = Double(flag.dropFirst("--decision-timeout=".count)),
-               val >= 1.0 && val <= 120.0
-            {
-                return val
-            }
-            return 45.0
-        }()
+        // Hooks installed by 49.x still carry the approval flags until they are refreshed: accepted, ignored.
         let args = Array(arguments.dropFirst().filter {
             $0 != "--hook" && $0 != "--sync-decision" && !$0.hasPrefix("--decision-timeout=")
         })
@@ -124,88 +115,6 @@ package enum HookReceiver {
         )
         _ = try? store.appendEvent(event)
         _ = WakeSocketClient.ping(directory: directory)
-
-        // Opt-in synchronous Claude PermissionRequest decision bridge:
-        // If Pulse app is listening on decision.sock and user clicks Allow/Deny before timeout,
-        // emit Claude's official hookSpecificOutput JSON to stdout; otherwise exit silently so terminal prompts normally.
-        if syncDecision,
-           agent == .claude,
-           eventName == "PermissionRequest",
-           event.kind == .permission
-        {
-            let req = DecisionRequest(
-                tsMs: nowMs,
-                agent: agent,
-                sessionID: event.sessionID,
-                cwd: event.cwd,
-                tool: event.tool ?? "Tool",
-                prompt: event.message,
-                timeoutSec: Int(timeoutOverride)
-            )
-            if let resp = DecisionBridgeClient.request(req, directory: directory, timeoutSeconds: timeoutOverride) {
-                switch resp.action {
-                case .allow:
-                    let json: [String: Any] = [
-                        "hookSpecificOutput": [
-                            "hookEventName": "PermissionRequest",
-                            "decision": ["behavior": "allow"],
-                        ],
-                    ]
-                    if let data = try? JSONSerialization.data(withJSONObject: json) {
-                        try? FileHandle.standardOutput.write(contentsOf: data)
-                        try? FileHandle.standardOutput.write(contentsOf: Data("\n".utf8))
-                    }
-                    // Record immediate wait resolution so Pulse clears red lamp at 0ms.
-                    let doneEv = PulseEvent(
-                        tsMs: Int64(Date().timeIntervalSince1970 * 1000),
-                        agent: agent,
-                        kind: .done,
-                        eventName: "pulse.decision.allow",
-                        sessionID: event.sessionID,
-                        subagentID: event.subagentID,
-                        cwd: event.cwd,
-                        pid: event.pid,
-                        landing: event.landing,
-                        tool: event.tool
-                    )
-                    _ = try? store.appendEvent(doneEv)
-                    _ = WakeSocketClient.ping(directory: directory)
-
-                case .deny:
-                    var decisionObj: [String: Any] = ["behavior": "deny"]
-                    if let reason = resp.reason, !reason.isEmpty {
-                        decisionObj["message"] = reason
-                    }
-                    let json: [String: Any] = [
-                        "hookSpecificOutput": [
-                            "hookEventName": "PermissionRequest",
-                            "decision": decisionObj,
-                        ],
-                    ]
-                    if let data = try? JSONSerialization.data(withJSONObject: json) {
-                        try? FileHandle.standardOutput.write(contentsOf: data)
-                        try? FileHandle.standardOutput.write(contentsOf: Data("\n".utf8))
-                    }
-                    let doneEv = PulseEvent(
-                        tsMs: Int64(Date().timeIntervalSince1970 * 1000),
-                        agent: agent,
-                        kind: .done,
-                        eventName: "pulse.decision.deny",
-                        sessionID: event.sessionID,
-                        subagentID: event.subagentID,
-                        cwd: event.cwd,
-                        pid: event.pid,
-                        landing: event.landing,
-                        tool: event.tool
-                    )
-                    _ = try? store.appendEvent(doneEv)
-                    _ = WakeSocketClient.ping(directory: directory)
-
-                case .passthrough:
-                    break
-                }
-            }
-        }
         return 0
     }
 
@@ -543,26 +452,32 @@ package enum StatusCLI {
             for ev in all { book.apply(ev) }
         }
         book.tick(nowMs: nowMs)
-        let proj = book.project(nowMs: nowMs)
-
-        let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        let candidates = proj.items.filter { item in
-            guard !needle.isEmpty else { return true }
-            let hay = [
-                item.record.agent.rawValue,
-                item.record.displayTitle,
-                item.record.projectName ?? "",
-                item.record.branch ?? "",
-                item.record.key.description,
-            ].joined(separator: " ").lowercased()
-            return hay.contains(needle)
+        struct Turn {
+            var agent: AgentID, key: SessionKey, title: String, project: String?, branch: String?, endedAtMs: Int64
+        }
+        var turns = book.allSessions.compactMap { session -> Turn? in
+            guard case .ready(let outcome) = session.status else { return nil }
+            return Turn(
+                agent: session.agent, key: session.key, title: session.displayTitle,
+                project: session.projectName, branch: session.branch, endedAtMs: outcome.endedAtMs
+            )
+        }
+        turns += ((try? store.searchReviewedTurns(limit: 150)) ?? []).map {
+            Turn(
+                agent: $0.agent, key: $0.key, title: $0.title,
+                project: $0.projectName, branch: $0.branch, endedAtMs: $0.outcome.endedAtMs
+            )
         }
 
-        for item in candidates {
-            if let diff = try? store.loadDiff(forKey: item.record.key), !diff.unifiedPatch.isEmpty {
-                let header = "# \(item.record.agent.displayName) · \(item.record.displayTitle) (\(diff.summary.fileCount) files, +\(diff.summary.additions) -\(diff.summary.deletions))\n"
-                return header + diff.unifiedPatch
-            }
+        let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        for turn in turns.sorted(by: { $0.endedAtMs > $1.endedAtMs }) {
+            let hay = [turn.agent.rawValue, turn.title, turn.project ?? "", turn.branch ?? "", turn.key.description]
+                .joined(separator: " ").lowercased()
+            guard needle.isEmpty || hay.contains(needle),
+                  let diff = try? store.loadDiff(forKey: turn.key, endedAtMs: turn.endedAtMs), !diff.unifiedPatch.isEmpty
+            else { continue }
+            return "# \(turn.agent.displayName) · \(turn.title) (\(diff.summary.fileCount) files, +\(diff.summary.additions) -\(diff.summary.deletions))\n"
+                + diff.unifiedPatch
         }
         return needle.isEmpty ? "No cached turn diff available." : "No cached turn diff matching '\(needle)'."
     }

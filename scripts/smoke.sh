@@ -2,7 +2,7 @@
 # The owner's ~10-minute real-Mac check; CHANGELOG records whether it ran.
 # Interactive: it checks what it can read, asks you to do what only a person
 # can (a real Claude permission prompt, a real Pi prompt, the answer, a
-# click), watches events.tsv for the lines each step must write, and prints
+# click), watches pulse.sqlite for the events each step must write, and prints
 # a report in Chinese to paste into the release thread.
 #
 #   ./scripts/smoke.sh [/path/to/Pulse.app]
@@ -19,7 +19,7 @@ fi
 
 APP="${1:-/Applications/Pulse.app}"
 SUPPORT="$HOME/Library/Application Support/Pulse"
-LOG="$SUPPORT/events.tsv"
+DB="$SUPPORT/pulse.sqlite"
 REPORT="$(mktemp "${TMPDIR:-/tmp}/pulse-smoke.XXXXXX")"
 trap 'rm -f "$REPORT"' EXIT
 WAIT_SECONDS="${PULSE_SMOKE_WAIT:-90}"
@@ -57,24 +57,26 @@ pause() {
   [[ "$answer" != "s" && "$answer" != "S" ]]
 }
 
-# The log's last seq: lines past it are this step's.
+sql() { sqlite3 -readonly -cmd ".timeout 2000" "$DB" "$1" 2>/dev/null; }
+
+# The last event's number: those past it are this step's.
 last_seq() {
-  [[ -f "$LOG" ]] || { echo 0; return; }
-  awk -F'\t' 'NF == 17 && $1 ~ /^[0-9]+$/ { seq = $1 } END { print seq + 0 }' "$LOG"
+  local seq
+  seq="$(sql "SELECT COALESCE(MAX(seq), 0) FROM events;")"
+  echo "${seq:-0}"
 }
 
-# wait_line <since-seq> <agent> <kind-regex>: the first matching line past
-# <since-seq> within WAIT_SECONDS, printed as "kind event message".
+# wait_line <since-seq> <agent> <kinds, |-separated>: the first matching event past <since-seq> within
+# WAIT_SECONDS, printed as "kind · event · message".
 wait_line() {
-  local since="$1" agent="$2" kinds="$3" end=$((SECONDS + WAIT_SECONDS)) hit
+  local since="$1" agent="$2" kinds end=$((SECONDS + WAIT_SECONDS)) hit
+  kinds="'$(sed "s/|/','/g" <<<"$3")'"
   while (( SECONDS < end )); do
-    if [[ -f "$LOG" ]]; then
-      hit="$(awk -F'\t' -v since="$since" -v agent="$agent" -v kinds="$kinds" \
-        'NF == 17 && $1 + 0 > since && $3 == agent && $4 ~ ("^(" kinds ")$") { print $4 " · " $5 " · " substr($17, 1, 80); exit }' "$LOG")"
-      if [[ -n "$hit" ]]; then
-        echo "$hit"
-        return 0
-      fi
+    hit="$(sql "SELECT kind || ' · ' || event_name || ' · ' || substr(message, 1, 80) FROM events
+                WHERE seq > $since AND agent = '$agent' AND kind IN ($kinds) ORDER BY seq LIMIT 1;")"
+    if [[ -n "$hit" ]]; then
+      echo "$hit"
+      return 0
     fi
     sleep 1
   done
@@ -131,7 +133,7 @@ if [[ -x "$LAUNCHER" ]]; then
     result "启动器指向" fail "hook-runner.path 为空或不可执行"
   fi
 else
-  result "pulse-hook 启动器" fail "$LAUNCHER 不存在：在 设置 → 钩子 安装"
+  result "pulse-hook 启动器" fail "$LAUNCHER 不存在：在 设置 → Agent 里连接"
 fi
 if [[ -s "$SUPPORT/hook-installs.json" ]]; then
   result "安装记录 hook-installs.json" ok
@@ -140,7 +142,7 @@ else
 fi
 for pair in "Claude:.claude/settings.json" "Codex:.codex/hooks.json" "Cursor:.cursor/hooks.json" \
             "Pi:.pi/agent/extensions/pulse.js" "Copilot:.copilot/hooks/pulse.json" \
-            "OpenCode:.config/opencode/plugins/pulse.js" "Antigravity:.gemini/config/hooks.json" \
+            "OpenCode:.config/opencode/plugins/pulse.js" \
             "Qwen Code:.qwen/settings.json" "Droid:.factory/settings.json"; do
   name="${pair%%:*}" file="$HOME/${pair#*:}"
   if grep -q "pulse-hook" "$file" 2>/dev/null; then
@@ -154,7 +156,7 @@ done
 
 say ""
 say "== 3 · 真实提示 =="
-say "接下来每一步请在真实的代理里操作；脚本会读取 events.tsv 中新写入的行（最多等 ${WAIT_SECONDS} 秒）。"
+say "接下来每一步请在真实的代理里操作；脚本会读取 pulse.sqlite 里新写入的事件（最多等 ${WAIT_SECONDS} 秒）。"
 note ""
 note "### 真实提示"
 
@@ -208,7 +210,7 @@ else
 fi
 
 # Click to land.
-if pause "⑤ 再让 Claude 提一次权限请求，然后点击托盘里那一行（或横幅）"; then
+if pause "⑤ 再让 Claude 提一次权限请求，然后点击弹窗里那一行（或横幅）"; then
   ask "   是否跳到了提出请求的那个终端标签 / 窗口？"; result "点击落地" "$REPLY_KIND"
 else
   result "点击落地" skip
@@ -222,8 +224,8 @@ if pause "⑥ 让 Claude 做一件小事，并要求它用十几行总结、最�
   else
     result "Claude 结果写入事件" fail "${WAIT_SECONDS} 秒内没有 claude turn 行"
   fi
-  ask "   标签关掉之后，托盘里还有这个结果（蓝灯）吗？"; result "进程没了，结果还在" "$REPLY_KIND"
-  ask "   卡片上看得到最后那个问题，按空格能展开和收起全文吗？"; result "结束语留全" "$REPLY_KIND"
+  ask "   标签关掉之后，弹窗里还有这个结果（蓝灯）吗？"; result "进程没了，结果还在" "$REPLY_KIND"
+  ask "   按空格打开审阅窗口，看得到全文和最后那个问题吗？"; result "结束语留全" "$REPLY_KIND"
 else
   result "结果留住" skip
 fi
@@ -236,15 +238,15 @@ if pause "⑦ 运行 claude --bg \"数一下当前目录有几个文件\"，等�
   else
     result "后台会话写入事件" fail "${WAIT_SECONDS} 秒内没有 claude turn 行"
   fi
-  ask "   只多了一行、写着「后台」，没有多余的「已发现」行吗？"; result "后台会话只占一行" "$REPLY_KIND"
-  ask "   点「复制接入命令」，粘贴到终端能接上这个会话吗？"; result "接入命令" "$REPLY_KIND"
+  ask "   只多了一行，没有多余的「已发现」行吗？"; result "后台会话只占一行" "$REPLY_KIND"
+  ask "   在审阅窗口点「复制接入命令」，粘贴到终端能接上这个会话吗？"; result "接入命令" "$REPLY_KIND"
 else
   result "后台会话" skip
 fi
 
 # Codex's desktop app.
-if pause "⑧ 在 Codex 桌面版里跑完一个对话，切到另一个对话，再点托盘里前一个的那一行（没装就输入 s）"; then
-  ask "   Codex 打开的是托盘里那一行的对话吗？"; result "Codex 桌面版直达对话" "$REPLY_KIND"
+if pause "⑧ 在 Codex 桌面版里跑完一个对话，切到另一个对话，再点弹窗里前一个的那一行（没装就输入 s）"; then
+  ask "   Codex 打开的是弹窗里那一行的对话吗？"; result "Codex 桌面版直达对话" "$REPLY_KIND"
 else
   result "Codex 桌面版" skip
 fi
@@ -252,12 +254,12 @@ fi
 # What a turn changed, from Git.
 if pause "⑨ 在一个 Git 项目里（最好放在「文稿」下）让 Claude 用 shell 命令新建一个文件、再改一个已有文件，不要提交"; then
   ask "   结果写的是「改了 2 个文件 · +… −… · 未提交」吗？（macOS 第一次可能先问能不能读这个文件夹）"; result "Git 改动" "$REPLY_KIND"
-  ask "   点「看改动」（或按 ⌘Y），窗口里能看到这两个文件和每一行吗？"; result "看改动窗口" "$REPLY_KIND"
+  ask "   按 ⌘Y，窗口里能看到这两个文件和每一行吗？"; result "看改动窗口" "$REPLY_KIND"
   if pause "   再问它一个不用改文件的问题"; then
-    ask "   结果写的是「这个仓库里没有文件改动」吗？"; result "没有改动就直说" "$REPLY_KIND"
+    ask "   代码改动里写的是「这一轮没有改动文件」吗？"; result "没有改动就直说" "$REPLY_KIND"
   fi
   if pause "   在同一个文件夹里再开一个 Agent，让两个同时干活"; then
-    ask "   两行都写着「和 … 在同一个文件夹里」吗？"; result "同一个文件夹的提醒" "$REPLY_KIND"
+    ask "   两个都做完后，代码改动里写着「可能含 … 的改动」吗？"; result "同一个文件夹的提醒" "$REPLY_KIND"
   fi
 else
   result "Git 改动" skip

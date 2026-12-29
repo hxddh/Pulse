@@ -1,212 +1,272 @@
-// Pulse Pi extension (strictly observe-only).
-// Pipes JSON over stdin to pulse-hook so secrets never touch process argv.
-import { spawn, spawnSync } from "node:child_process";
+// Pulse — Pi extension (pulse-hook). Installed by Pulse; remove it from
+// Pulse Settings → Hooks. It observes lifecycle events and hands each to
+// pulse-hook, one at a time and in order. It never throws, never awaits
+// a child, and returns nothing to Pi.
+import { spawn, spawnSync } from "node:child_process"
 
-const PULSE_HOOK = __PULSE_HOOK_PATH__;
-const MAX_QUEUE = 64;
-const CHILD_TIMEOUT_MS = 3000;
+const PULSE_HOOK = __PULSE_HOOK_PATH__
+const EVENTS = [
+  "session_start",
+  "session_info_changed",
+  "agent_start",
+  "message_start",
+  "tool_execution_start",
+  "tool_execution_end",
+  "ui_prompt_start",
+  "ui_prompt_end",
+  "agent_settled",
+  "session_shutdown",
+]
 
-export default function pulseExtension(pi) {
-  if (!pi || typeof pi.on !== "function") return;
-  const queue = [];
-  const toolTargets = new Map();
-  const sessionState = new Map(); // sid -> { lastAssistantText, lastStopError, lastAborted }
-  let busy = false;
+// One child at a time: the next is spawned after the one before it
+// exited, or GUARD_MS passed.
+const GUARD_MS = 1500
+const QUEUE_MAX = 64
+// Dropped from a full queue last: a block, its answer, the turn's end.
+const KEEP = new Set(["ui_prompt_start", "ui_prompt_end", "agent_settled"])
+const QUEUE = []
+let busy = false
 
-  function stateFor(sid) {
-    let st = sessionState.get(sid);
-    if (!st) {
-      st = { lastAssistantText: "", lastStopError: "", lastAborted: false };
-      sessionState.set(sid, st);
-    }
-    return st;
+// The payload goes over stdin: an argv can be read by every process.
+function spawnHook(event, json, onDone) {
+  let finished = false
+  let timer = undefined
+  const finish = () => {
+    if (finished) return
+    finished = true
+    clearTimeout(timer)
+    onDone()
   }
-
-  function extractContent(content) {
-    if (typeof content === "string") return content;
-    if (Array.isArray(content)) {
-      return content
-        .filter((b) => b && (b.type === "text" || typeof b.text === "string"))
-        .map((b) => b.text || "")
-        .filter(Boolean)
-        .join("\n");
-    }
-    return "";
+  timer = setTimeout(finish, GUARD_MS)
+  if (typeof timer.unref === "function") timer.unref()
+  try {
+    const child = spawn(PULSE_HOOK, ["pi", event], { detached: true, stdio: ["pipe", "ignore", "ignore"] })
+    child.on("error", finish)
+    child.on("exit", finish)
+    child.stdin.on("error", () => {})
+    child.stdin.end(json)
+    child.unref()
+    if (typeof child.stdin.unref === "function") child.stdin.unref()
+  } catch {
+    queueMicrotask(finish)
   }
+}
 
-  function drain() {
-    if (busy || queue.length === 0) return;
-    const item = queue.shift();
-    busy = true;
-    let settled = false;
-    let timer = null;
+function pump() {
+  if (busy) return
+  const next = QUEUE.shift()
+  if (!next) return
+  busy = true
+  spawnHook(next[0], next[1], () => {
+    busy = false
+    pump()
+  })
+}
+
+function send(event, payload) {
+  try {
+    QUEUE.push([event, JSON.stringify(payload)])
+    while (QUEUE.length > QUEUE_MAX) {
+      let drop = QUEUE.findIndex((item) => !KEEP.has(item[0]))
+      if (drop < 0) drop = 0
+      QUEUE.splice(drop, 1)
+    }
+    pump()
+  } catch {}
+}
+
+// Pi is going away, and a pipe may not outlive it: the turn's end, if it is
+// still queued, and the shutdown are handed over before returning. Steps
+// still queued are dropped.
+function shutdown(event, payload) {
+  try {
+    const last = QUEUE.filter((item) => item[0] === "agent_settled").slice(-1)
+    QUEUE.length = 0
+    for (const [name, json] of [...last, [event, JSON.stringify(payload)]]) {
+      spawnSync(PULSE_HOOK, ["pi", name], { input: json, stdio: ["pipe", "ignore", "ignore"], timeout: 1000 })
+    }
+  } catch {}
+}
+
+// A subagent (`pi --mode json -p`), a one-shot print run, or a headless RPC
+// backend (`pi --mode rpc`) is nobody's interactive terminal session.
+function quiet(ctx) {
+  try {
+    return !!ctx && (ctx.mode === "json" || ctx.mode === "print" || ctx.mode === "rpc")
+  } catch {
+    return false
+  }
+}
+
+// The argument that says what a tool works on, by tool.
+const TARGET_KEYS = new Map([
+  ["bash", ["command"]],
+  ["powershell", ["command"]],
+  ["read", ["path", "file_path"]],
+  ["edit", ["path", "file_path"]],
+  ["write", ["path", "file_path"]],
+  ["ls", ["path"]],
+  ["grep", ["pattern"]],
+  ["find", ["pattern"]],
+])
+const FALLBACK_KEYS = ["command", "path", "file_path", "pattern", "url", "query"]
+// Tool call id → its one short argument (tool_execution_end has none).
+const ARGS = new Map()
+// The run's last assistant words or error, from agent_end.
+let lastRun = {}
+
+function oneArgument(toolName, args) {
+  if (!args || typeof args !== "object") return undefined
+  const keys = TARGET_KEYS.get(String(toolName || "").toLowerCase()) || FALLBACK_KEYS
+  for (const key of keys) {
+    if (typeof args[key] === "string" && args[key]) return { [key]: args[key].slice(0, 2000) }
+  }
+  return undefined
+}
+
+// What the agent said last, bounded: its start and its end,
+// far more of each than a line keeps, so the receiver's own cut never
+// lands on this one.
+function lastWords(value) {
+  const said = typeof value === "string" ? value.trim() : ""
+  return said.length > 8000 ? said.slice(0, 3000) + "\n\u2026\n" + said.slice(-5000) : said
+}
+
+function text(content) {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return ""
+  return content
+    .filter((part) => part && part.type === "text" && typeof part.text === "string")
+    .map((part) => part.text)
+    .join("\n")
+}
+
+// A skill invocation is said as the person typed it: /skill:name args.
+const SKILL = /^<skill name="([^"]+)" location="[^"]*">\n[\s\S]*?\n<\/skill>(?:\n\n([\s\S]+))?$/
+function promptText(raw) {
+  const m = SKILL.exec(raw)
+  if (!m) return raw
+  const args = m[2] ? m[2].trim() : ""
+  return args ? "/skill:" + m[1] + " " + args : "/skill:" + m[1]
+}
+
+function sessionName(ctx) {
+  try {
+    const name = ctx.sessionManager.getSessionName()
+    return typeof name === "string" ? name.slice(0, 2000) : ""
+  } catch {
+    return ""
+  }
+}
+
+function context(ctx) {
+  const out = { session_id: "", cwd: "", pid: process.pid }
+  try { out.session_id = ctx.sessionManager.getSessionId() || "" } catch {}
+  try { out.cwd = ctx.cwd || "" } catch {}
+  return out
+}
+
+export default function (pi) {
+  // Track the active session id on this Pi process so `/new`, `/resume`, or
+  // `/fork` cleanly ends the superseded session before starting the next one.
+  let activeSessionId = ""
+  let activeCwd = ""
+
+  pi.on("agent_end", (event, ctx) => {
     try {
-      const child = spawn(PULSE_HOOK, ["pi", item.event], {
-        stdio: ["pipe", "ignore", "ignore"],
-        detached: false,
-      });
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
+      if (quiet(ctx)) return
+      lastRun = {}
+      const messages = event && Array.isArray(event.messages) ? event.messages : []
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const m = messages[i]
+        if (!m || m.role !== "assistant") continue
+        if (m.stopReason === "error" && typeof m.errorMessage === "string" && m.errorMessage) {
+          lastRun.error = m.errorMessage.slice(0, 2000)
+        } else {
+          const words = text(m.content).trim()
+          if (words) lastRun.last_assistant_message = lastWords(words)
         }
-        busy = false;
-        drain();
-      };
-      timer = setTimeout(() => {
-        try { child.kill("SIGKILL"); } catch {}
-        finish();
-      }, CHILD_TIMEOUT_MS);
-      if (typeof timer.unref === "function") timer.unref();
-      child.once("error", finish);
-      child.once("close", finish);
-      child.stdin.on("error", () => {});
-      child.stdin.end(item.json);
-      if (typeof child.unref === "function") child.unref();
-    } catch {
-      if (timer) clearTimeout(timer);
-      busy = false;
-      drain();
-    }
-  }
-
-  function sessionIdFrom(ctx, payload) {
-    return (
-      (ctx && typeof ctx.getSessionId === "function" && ctx.getSessionId()) ||
-      (payload && payload.session_id) ||
-      ""
-    );
-  }
-
-  function emit(event, payload, ctx, sync = false) {
-    try {
-      if (ctx && (ctx.mode === "json" || ctx.mode === "print")) return;
-      const sid = sessionIdFrom(ctx, payload);
-      if (!sid) return;
-      const cwd = (ctx && ctx.cwd) || process.cwd();
-      const body = { ...payload, session_id: sid, cwd, pid: process.pid };
-      const json = JSON.stringify(body);
-      if (sync) {
-        // Flush any pending events synchronously on shutdown so final state is never lost.
-        while (queue.length > 0) {
-          const pending = queue.shift();
-          try {
-            spawnSync(PULSE_HOOK, ["pi", pending.event], {
-              input: pending.json,
-              stdio: ["pipe", "ignore", "ignore"],
-              timeout: 1000,
-            });
-          } catch {}
+        break
+      }
+    } catch {}
+  })
+  for (const name of EVENTS) {
+    pi.on(name, (event, ctx) => {
+      try {
+        if (quiet(ctx)) return
+        // A reload keeps the same session running.
+        if ((name === "session_start" || name === "session_shutdown") && event && event.reason === "reload") return
+        // Only the person's own message is a prompt.
+        if (name === "message_start" && !(event && event.message && event.message.role === "user")) return
+        // A call another tool made is folded into its caller.
+        if ((name === "tool_execution_start" || name === "tool_execution_end") && event && event.parentToolCallId) return
+        const payload = context(ctx)
+        // Skip ephemeral runs without a session id (e.g. `--no-session`).
+        if (!payload.session_id) return
+        if (name === "session_start") {
+          if (activeSessionId && activeSessionId !== payload.session_id) {
+            send("session_shutdown", {
+              session_id: activeSessionId,
+              cwd: activeCwd || payload.cwd,
+              pid: process.pid,
+              reason: "switch",
+            })
+          }
+          activeSessionId = payload.session_id
+          activeCwd = payload.cwd
+        } else if (name === "session_shutdown") {
+          if (activeSessionId === payload.session_id) {
+            activeSessionId = ""
+            activeCwd = ""
+          }
+        } else if (!activeSessionId) {
+          activeSessionId = payload.session_id
+          activeCwd = payload.cwd
         }
-        spawnSync(PULSE_HOOK, ["pi", event], {
-          input: json,
-          stdio: ["pipe", "ignore", "ignore"],
-          timeout: 1000,
-        });
-        return;
-      }
-      if (queue.length >= MAX_QUEUE) queue.shift();
-      queue.push({ event, json, cwd });
-      drain();
-    } catch {}
+        if (name === "ui_prompt_start" || name === "ui_prompt_end") {
+          if (event && typeof event.kind === "string") payload.kind = event.kind
+          if (event && typeof event.title === "string") payload.title = event.title
+        }
+        if (name === "session_start") payload.session_name = sessionName(ctx)
+        if (name === "session_info_changed") {
+          payload.session_name = event && typeof event.name === "string" ? event.name.slice(0, 2000) : ""
+        }
+        if (name === "message_start") {
+          const prompt = promptText(text(event.message.content).trim())
+          if (prompt) payload.prompt = prompt.slice(0, 2000)
+        }
+        if (name === "tool_execution_start" && event) {
+          if (typeof event.toolName === "string") payload.tool_name = event.toolName.slice(0, 64)
+          const input = oneArgument(event.toolName, event.args)
+          if (input) {
+            payload.tool_input = input
+            if (typeof event.toolCallId === "string") {
+              ARGS.set(event.toolCallId, input)
+              if (ARGS.size > 256) ARGS.delete(ARGS.keys().next().value)
+            }
+          }
+        }
+        if (name === "tool_execution_end" && event) {
+          if (typeof event.toolName === "string") payload.tool_name = event.toolName.slice(0, 64)
+          const input = ARGS.get(event.toolCallId)
+          if (input) payload.tool_input = input
+          ARGS.delete(event.toolCallId)
+          payload.is_error = event.isError === true
+          if (typeof event.durationMs === "number" && event.durationMs >= 0) payload.duration_ms = Math.round(event.durationMs)
+        }
+        if (name === "agent_start") lastRun = {}
+        if (name === "agent_settled") {
+          if (event && event.aborted === true) payload.aborted = true
+          else Object.assign(payload, lastRun)
+          lastRun = {}
+        }
+        // A reason is a shutdown's why, a start's source; on a prompt it is
+        // not the ask.
+        if (name === "session_shutdown" && event && typeof event.reason === "string") payload.reason = event.reason.slice(0, 40)
+        if (name === "session_start" && event && typeof event.reason === "string") payload.source = event.reason.slice(0, 40)
+        if (name === "session_shutdown") shutdown(name, payload)
+        else send(name, payload)
+      } catch {}
+    })
   }
-
-  function pickTarget(args) {
-    if (!args || typeof args !== "object") return "";
-    for (const key of ["command", "path", "file_path", "pattern", "url", "query"]) {
-      if (typeof args[key] === "string" && args[key].trim()) {
-        return args[key].slice(0, 2000);
-      }
-    }
-    return "";
-  }
-
-  pi.on("session_start", (ev, ctx) => {
-    if (ev && ev.reason === "reload") return;
-    const title = (ctx && typeof ctx.getSessionName === "function" && ctx.getSessionName()) || "";
-    emit("session_start", { title, source: (ev && ev.reason) || "" }, ctx);
-  });
-
-  pi.on("session_info_changed", (ev, ctx) => {
-    emit("session_info_changed", { title: (ev && ev.name) || "" }, ctx);
-  });
-
-  pi.on("agent_start", (_ev, ctx) => {
-    const sid = sessionIdFrom(ctx, null);
-    if (sid) {
-      const st = stateFor(sid);
-      st.lastAssistantText = "";
-      st.lastStopError = "";
-      st.lastAborted = false;
-    }
-    emit("agent_start", {}, ctx);
-  });
-
-  pi.on("message_start", (ev, ctx) => {
-    if (!ev || !ev.message || ev.message.role !== "user") return;
-    const text = extractContent(ev.message.content);
-    if (text.trim()) emit("message_start", { prompt: text.slice(0, 2000) }, ctx);
-  });
-
-  pi.on("tool_execution_start", (ev, ctx) => {
-    if (!ev || ev.parentToolCallId) return;
-    const target = pickTarget(ev.args);
-    if (ev.toolCallId && target) toolTargets.set(ev.toolCallId, target);
-    emit("tool_execution_start", { tool_name: ev.toolName || "", target }, ctx);
-  });
-
-  pi.on("tool_execution_end", (ev, ctx) => {
-    if (!ev || ev.parentToolCallId) return;
-    const target = (ev.toolCallId && toolTargets.get(ev.toolCallId)) || "";
-    if (ev.toolCallId) toolTargets.delete(ev.toolCallId);
-    emit("tool_execution_end", {
-      tool_name: ev.toolName || "",
-      target,
-      is_error: Boolean(ev.isError),
-      error: ev.error ? String(ev.error).slice(0, 600) : "",
-    }, ctx);
-  });
-
-  pi.on("ui_prompt_start", (ev, ctx) => {
-    if (!ev || ev.kind === "custom") return;
-    emit("ui_prompt_start", { kind: ev.kind || "confirm", title: ev.title || "" }, ctx);
-  });
-
-  pi.on("ui_prompt_end", (ev, ctx) => {
-    if (ev && ev.kind === "custom") return;
-    emit("ui_prompt_end", {}, ctx);
-  });
-
-  pi.on("agent_end", (ev, ctx) => {
-    try {
-      const sid = sessionIdFrom(ctx, ev);
-      if (!sid) return;
-      const st = stateFor(sid);
-      const msgs = (ev && Array.isArray(ev.messages)) ? ev.messages : [];
-      const last = [...msgs].reverse().find((m) => m && m.role === "assistant");
-      if (!last) return;
-      st.lastAborted = last.stopReason === "aborted";
-      st.lastStopError = last.stopReason === "error" ? (last.errorMessage || "Error") : "";
-      st.lastAssistantText = extractContent(last.content).slice(0, 8000);
-    } catch {}
-  });
-
-  pi.on("agent_settled", (_ev, ctx) => {
-    const sid = sessionIdFrom(ctx, null);
-    const st = sid ? stateFor(sid) : { lastAssistantText: "", lastStopError: "", lastAborted: false };
-    emit("agent_settled", {
-      aborted: st.lastAborted,
-      error: st.lastStopError,
-      last_assistant_message: st.lastAssistantText,
-    }, ctx);
-  });
-
-  pi.on("session_shutdown", (ev, ctx) => {
-    if (ev && ev.reason === "reload") return;
-    const sid = sessionIdFrom(ctx, null);
-    emit("session_shutdown", { reason: (ev && ev.reason) || "closed" }, ctx, true);
-    if (sid) sessionState.delete(sid);
-  });
 }

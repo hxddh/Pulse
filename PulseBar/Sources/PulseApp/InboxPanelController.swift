@@ -4,8 +4,7 @@ import PulseKit
 import SwiftUI
 
 /// Fast 420pt borderless floating NSPanel built natively on macOS 26 Liquid Glass (`NSGlassEffectView`).
-/// Dedicated strictly to Quick-Glance & Quick-Approve; deep code/transcript/terminal review opens
-/// in the independent resizable `WorkbenchWindowController`.
+/// For a glance; reading a result and its changes happens in the resizable `WorkbenchWindowController`.
 @MainActor
 package final class InboxPanelController: NSObject, NSWindowDelegate {
     private let store: AppStore
@@ -154,7 +153,6 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
             _ = store.reviewedExpanded
             _ = store.isFiltering
             _ = store.settings.dismissedSetup
-            _ = store.pendingDecisions.count
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, let panel = self.panel, panel.isVisible else { return }

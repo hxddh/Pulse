@@ -1,0 +1,9 @@
+{
+  "session_id": "fx-droid-1",
+  "transcript_path": "/Users/me/.factory/projects/-Users-me-code-app/fx-droid-1.jsonl",
+  "cwd": "/Users/me/code/app",
+  "permission_mode": "auto-low",
+  "hook_event_name": "Notification",
+  "notification_type": "idle_prompt",
+  "message": "Factory CLI is waiting for your input"
+}

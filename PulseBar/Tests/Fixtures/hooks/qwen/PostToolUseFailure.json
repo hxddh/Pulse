@@ -1,0 +1,16 @@
+{
+  "session_id": "fx-qwen-1",
+  "transcript_path": "/Users/me/.qwen/projects/-Users-me-code-app/chats/fx-qwen-1.jsonl",
+  "cwd": "/Users/me/code/app",
+  "hook_event_name": "PostToolUseFailure",
+  "timestamp": "2026-12-15T03:10:00.000Z",
+  "permission_mode": "default",
+  "tool_name": "run_shell_command",
+  "tool_input": {
+    "command": "npm test"
+  },
+  "tool_use_id": "call_03",
+  "error": "Command exited with code 1\nmore",
+  "is_interrupt": false,
+  "duration_ms": 2210
+}

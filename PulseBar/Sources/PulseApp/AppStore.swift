@@ -7,11 +7,10 @@ import PulseKit
 package enum DetailTab: String, CaseIterable, Sendable {
     case summary
     case diff
-    case terminal
 }
 
 /// Single unidirectional `@MainActor @Observable` store for the entire Pulse application.
-/// All SQLite I/O, process scanning, Git diffing, transcript enrichment, terminal bridging, and hook installation run off-main.
+/// All SQLite I/O, process scanning, Git reading, transcript enrichment, and hook installation run off-main.
 @MainActor
 @Observable
 package final class AppStore {
@@ -26,7 +25,6 @@ package final class AppStore {
     package var activeTab: DetailTab = .summary
     package private(set) var selectedDiff: TurnDiff?
     package var selectedDiffFile: String?
-    package private(set) var loadingDiff: Bool = false
     package var quietExpanded: Bool = false
     package var reviewedExpanded: Bool = false
     package var isFiltering: Bool = false
@@ -40,13 +38,12 @@ package final class AppStore {
     package private(set) var diffScrollToFileNonce: Int = 0
     package private(set) var diffScrollToFilePath: String?
 
-    // Actionable Cockpit State
-    package private(set) var pendingDecisions: [SessionKey: DecisionRequest] = [:]
-    package private(set) var queuedPrompts: [SessionKey: QueuedPrompt] = [:]
-    package private(set) var terminalOutput: String = ""
-    package private(set) var terminalError: String?
-    package private(set) var loadingTerminal: Bool = false
-    package private(set) var busyGitAction: Bool = false
+    /// The turn `selectedDiff` belongs to (or would).
+    private(set) var loadedTurn: TurnRef?
+    private var loadingRecord = false
+    private var readingTurns: Set<TurnRef> = []
+    /// Turns Git had no answer for: not a repository, or it could not be read whole.
+    private var unreadableTurns: Set<TurnRef> = []
 
     // Settings, Diagnostics & Feedback
     package private(set) var connections: [AgentConnection] = []
@@ -77,7 +74,8 @@ package final class AppStore {
 
     private struct UndoEntry {
         let snapshots: [SessionRecord]
-        let reviewedKeys: Set<SessionKey>
+        /// The history entries the action made.
+        let reviewedIDs: Set<String>
     }
 
     package let l10n = L10n()
@@ -85,18 +83,16 @@ package final class AppStore {
     private let ioQueue = DispatchQueue(label: "io.github.hxddh.pulse.io", qos: .userInitiated)
     private var db: SQLiteStore?
     private let wakeSocket: WakeSocketServer
-    private let decisionServer: DecisionBridgeServer
     private let installer: HookInstaller
     private let terminalFocus = TerminalFocus()
-    private let terminalBridge = TerminalBridge()
     private let notifications = NotificationManager()
     private let shortcut = GlobalShortcut()
 
     private var book = SessionBook()
     private var lastAppliedSeq: Int64 = 0
     private var discoveredProcesses: [DiscoveredProcess] = []
-    private var baselines: [SessionKey: GitBaseline] = [:]
-    private var measuredTurns: Set<String> = []
+    /// Finished turns already looked at, so each is measured once.
+    private var settledTurns: Set<TurnRef> = []
     private var undoStack: [UndoEntry] = []
     private var pidWatchers: [Int32: DispatchSourceProcess] = [:]
     private var transcriptWatchers: [SessionKey: DispatchSourceFileSystemObject] = [:]
@@ -105,7 +101,6 @@ package final class AppStore {
     private var tickTask: Task<Void, Never>?
     private var processScanTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
-    private var terminalPeekTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -114,14 +109,9 @@ package final class AppStore {
     package init(directory: URL = SQLiteStore.defaultDirectory()) {
         self.directory = directory
         self.wakeSocket = WakeSocketServer(directory: directory)
-        self.decisionServer = DecisionBridgeServer(directory: directory)
         let loaded = Self.loadSettings(from: directory)
         self.settings = loaded
-        self.installer = HookInstaller(
-            pulseDirectory: directory,
-            interactiveApproval: loaded.interactiveApproval,
-            approvalTimeoutSec: loaded.approvalTimeoutSec
-        )
+        self.installer = HookInstaller(pulseDirectory: directory)
         self.isPinned = loaded.panelPinned
         self.workbenchPinned = loaded.workbenchPinned
     }
@@ -143,8 +133,15 @@ package final class AppStore {
         // Seed launcher, inspect agent connections and CLI symlink off-main.
         ioQueue.async { [installer, db] in
             installer.seedLauncher()
+            db?.dropRetiredTables()
             let diag = db?.diagnostics() ?? StoreDiagnostics()
-            let conns = installer.inspectAll(diagnostics: diag)
+            var conns = installer.inspectAll(diagnostics: diag)
+            // Hooks the person already connected keep up with this version; nothing new is connected.
+            let stale = conns.filter(\.state.isOutdated)
+            if !stale.isEmpty {
+                for conn in stale { _ = installer.install(conn.agent) }
+                conns = installer.inspectAll(diagnostics: diag)
+            }
             let cliState = installer.inspectCLISymlink()
             Task { @MainActor [weak self] in
                 self?.connections = conns
@@ -160,20 +157,6 @@ package final class AppStore {
                 self?.ingestNewEvents()
             }
         }
-
-        // Synchronous interactive approval bridge (AF_UNIX SOCK_STREAM).
-        _ = decisionServer.start(
-            onRequest: { [weak self] request in
-                Task { @MainActor [weak self] in
-                    self?.handleIncomingDecisionRequest(request)
-                }
-            },
-            onDisconnect: { [weak self] requestID in
-                Task { @MainActor [weak self] in
-                    self?.handleDecisionDisconnect(id: requestID)
-                }
-            }
-        )
 
         // Observe display sleep / wake to park timers cleanly.
         let nc = NSWorkspace.shared.notificationCenter
@@ -195,7 +178,6 @@ package final class AppStore {
         tickTask?.cancel()
         processScanTask?.cancel()
         watchdogTask?.cancel()
-        terminalPeekTask?.cancel()
         for source in pidWatchers.values { source.cancel() }
         pidWatchers.removeAll()
         for source in transcriptWatchers.values { source.cancel() }
@@ -207,7 +189,6 @@ package final class AppStore {
         }
         workspaceObservers.removeAll()
         wakeSocket.stop()
-        decisionServer.stop()
         shortcut.unregister()
         // Persist final snapshot cleanly on quit.
         let sessions = book.allSessions
@@ -280,37 +261,17 @@ package final class AppStore {
         }
     }
 
-    package func bridgeCapability(for item: InboxItem) -> BridgeCapability {
-        TerminalBridge.capability(for: item.record.landing)
-    }
-
     package func select(_ key: SessionKey?, tab: DetailTab? = nil) {
-        let changed = (selectedKey != key) || (selectedReviewed != nil)
         selectedReviewed = nil
         selectedKey = key
         if let tab { activeTab = tab }
-        if changed {
-            selectedDiff = nil
-            selectedDiffFile = nil
-            diffHunkCurrent = 0
-            diffHunkTotal = 0
-            terminalOutput = ""
-            terminalError = nil
-        }
-        loadDiffForSelected()
-        updateTerminalPeekLoop()
+        syncSelectedDiff()
     }
 
     package func selectReviewed(_ turn: ReviewedTurn) {
         selectedReviewed = turn
         selectedKey = nil
-        selectedDiff = nil
-        selectedDiffFile = nil
-        diffHunkCurrent = 0
-        diffHunkTotal = 0
-        if activeTab == .terminal { activeTab = .summary }
-        loadDiffForKey(turn.key)
-        updateTerminalPeekLoop()
+        syncSelectedDiff()
     }
 
     package func openInWorkbench(key: SessionKey? = nil, tab: DetailTab? = nil) {
@@ -331,10 +292,6 @@ package final class AppStore {
 
     package func setActiveTab(_ tab: DetailTab) {
         activeTab = tab
-        if tab == .diff {
-            if selectedDiff == nil { loadDiffForSelected() }
-        }
-        updateTerminalPeekLoop()
     }
 
     package func clearFilter() {
@@ -376,284 +333,134 @@ package final class AppStore {
         }
     }
 
-    // MARK: - Interactive Permission Decisions (Sync Hook Bridge)
+    // MARK: - What a Turn Changed
 
-    package func approveDecision(for key: SessionKey, reason: String? = nil) {
-        guard let req = pendingDecisions.removeValue(forKey: key) else { return }
-        _ = decisionServer.respond(id: req.id, action: .allow, reason: reason)
-        showToast(l10n.isZh ? "已批准权限请求" : "Permission approved")
+    /// One finished turn: its session, and when it ended.
+    package struct TurnRef: Hashable, Sendable {
+        package let key: SessionKey
+        package let endedAtMs: Int64
     }
 
-    package func denyDecision(for key: SessionKey, reason: String? = nil) {
-        guard let req = pendingDecisions.removeValue(forKey: key) else { return }
-        let msg = reason ?? (l10n.isZh ? "已在 Pulse 中拒绝" : "Denied from Pulse")
-        _ = decisionServer.respond(id: req.id, action: .deny, reason: msg)
-        showToast(l10n.isZh ? "已拒绝权限请求" : "Permission denied")
+    /// What the Changes tab can say about the selection.
+    package enum ChangesState: Equatable {
+        case measured(TurnDiff)
+        case reading
+        /// No turn has ended here yet, or none is waiting for review.
+        case noFinishedTurn(working: Bool)
+        /// Nobody measured it as it ended. `canReadNow`: reading now may count work done since.
+        case notMeasured(canReadNow: Bool)
+        /// Pulse never saw it start, so it cannot tell which changes are its own.
+        case startUnknown
+        case unreadable
     }
 
-    package func respondToDecision(id: String, allow: Bool) {
-        if let entry = pendingDecisions.first(where: { $0.value.id == id }) {
-            pendingDecisions.removeValue(forKey: entry.key)
+    package var changesState: ChangesState {
+        guard let turn = selectedTurn else {
+            return .noFinishedTurn(working: selectedItem.map { $0.record.status.isWorking || $0.record.status.isWaiting } ?? false)
         }
-        let reason = allow ? nil : (l10n.isZh ? "已在 Pulse 通知中拒绝" : "Denied from Pulse notification")
-        _ = decisionServer.respond(id: id, action: allow ? .allow : .deny, reason: reason)
-        showToast(allow ? (l10n.isZh ? "已批准" : "Approved") : (l10n.isZh ? "已拒绝" : "Denied"))
+        if let selectedDiff, loadedTurn == turn { return .measured(selectedDiff) }
+        if readingTurns.contains(turn) || loadingRecord { return .reading }
+        if unreadableTurns.contains(turn) { return .unreadable }
+        if selectedReviewed != nil { return .notMeasured(canReadNow: false) }
+        guard let item = selectedItem, case .ready(let outcome) = item.record.status else { return .notMeasured(canReadNow: false) }
+        return outcome.startedAtMs == nil ? .startUnknown : .notMeasured(canReadNow: true)
     }
 
-    private func handleIncomingDecisionRequest(_ request: DecisionRequest) {
-        pendingDecisions[request.sessionKey] = request
-        reproject(nowMs: nowMs())
+    /// The diff was read long after the turn ended, so it may hold later work.
+    package var selectedDiffIsLate: Bool {
+        guard let selectedDiff, let loadedTurn else { return false }
+        return selectedDiff.capturedAtMs - loadedTurn.endedAtMs > Self.promptMeasureMs
     }
 
-    private func handleDecisionDisconnect(id: String) {
-        if let entry = pendingDecisions.first(where: { $0.value.id == id }) {
-            pendingDecisions.removeValue(forKey: entry.key)
-        }
+    private static let promptMeasureMs: Int64 = 60_000
+
+    private var selectedTurn: TurnRef? {
+        if let turn = selectedReviewed { return TurnRef(key: turn.key, endedAtMs: turn.outcome.endedAtMs) }
+        guard let item = selectedItem, case .ready(let outcome) = item.record.status else { return nil }
+        return TurnRef(key: item.record.key, endedAtMs: outcome.endedAtMs)
     }
 
-    // MARK: - Opt-In Terminal Bridge (Live Peek, Follow-Up, Queued Next Prompt, Interrupt, Worktree Spawn)
+    /// For a result nobody measured as it ended.
+    package func readChangesNow() {
+        guard changesState == .notMeasured(canReadNow: true), let turn = selectedTurn else { return }
+        measure(turn, late: true)
+    }
 
-    package func refreshTerminalOutputNow() {
-        guard settings.terminalControlEnabled,
-              let item = selectedItem,
-              !item.record.closed
+    private func measure(_ turn: TurnRef, late: Bool) {
+        let others = book.workStretches
+        guard let stretch = others.first(where: { $0.key == turn.key && $0.endMs == turn.endedAtMs }),
+              readingTurns.insert(turn).inserted
         else { return }
-        let key = item.record.key
-        let landing = item.record.landing
-        loadingTerminal = terminalOutput.isEmpty
         Task {
-            let res = await terminalBridge.captureOutput(landing: landing, lines: 55)
-            guard self.selectedItem?.record.key == key else { return }
-            self.loadingTerminal = false
-            switch res {
-            case .success(let text):
-                self.terminalOutput = text
-                self.terminalError = nil
-            case .failure(let err):
-                self.terminalError = err.localizedDescription
+            let measured = await GitDiffEngine.measureTurn(stretch, others: others)
+            readingTurns.remove(turn)
+            guard var diff = measured else {
+                unreadableTurns.insert(turn)
+                return
             }
-        }
-    }
-
-    package func sendFollowUp(to key: SessionKey, text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let item = projection.items.first(where: { $0.record.key == key })
-        else { return }
-        guard settings.terminalControlEnabled else {
-            showToast(l10n.isZh ? "请先在设置中启用「终端控制桥」" : "Enable Terminal Control Bridge in Settings first")
-            return
-        }
-        let landing = item.record.landing
-        Task {
-            let res = await terminalBridge.sendInput(trimmed, landing: landing, pressEnter: true)
-            switch res {
-            case .success:
-                showToast(l10n.isZh ? "已发送到会话" : "Sent to session")
-                if self.activeTab == .terminal {
-                    try? await Task.sleep(for: .milliseconds(350))
-                    self.refreshTerminalOutputNow()
-                }
-            case .failure(let err):
-                showToast(err.localizedDescription)
-            }
-        }
-    }
-
-    package func queueNextPrompt(for key: SessionKey, text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let prompt = QueuedPrompt(sessionKey: key, text: trimmed, createdAtMs: nowMs())
-        queuedPrompts[key] = prompt
-        persistQueuedPromptsAsync()
-        showToast(l10n.isZh ? "已入队，本轮完成后自动发送" : "Queued — will auto-send when turn finishes")
-    }
-
-    package func clearQueuedPrompt(for key: SessionKey) {
-        guard queuedPrompts.removeValue(forKey: key) != nil else { return }
-        persistQueuedPromptsAsync()
-    }
-
-    package func interruptSession(_ key: SessionKey) {
-        guard settings.terminalControlEnabled,
-              let item = projection.items.first(where: { $0.record.key == key })
-        else { return }
-        let landing = item.record.landing
-        let pid = item.record.pid
-        Task {
-            let res = await terminalBridge.interrupt(landing: landing, pid: pid)
-            switch res {
-            case .success:
-                showToast(l10n.isZh ? "已发送中止信号 (Ctrl-C)" : "Sent interrupt (Ctrl-C)")
-            case .failure(let err):
-                showToast(err.localizedDescription)
-            }
-        }
-    }
-
-    package func spawnWorktreeSession(repoPath: String, branchName: String, agent: AgentID) {
-        guard !repoPath.isEmpty, !branchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        busyGitAction = true
-        Task {
-            let wtRes = await GitDiffEngine.createWorktree(repoRoot: repoPath, branchName: branchName)
-            switch wtRes {
-            case .success(let worktreePath):
-                let launchRes = await terminalBridge.launchAgentInWorktree(worktreePath: worktreePath, agent: agent)
-                self.busyGitAction = false
-                switch launchRes {
-                case .success:
-                    showToast(l10n.isZh ? "已创建 Worktree 并启动 \(agent.shortName)" : "Created worktree and launched \(agent.shortName)")
-                case .failure:
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString("cd \(JSONPatcher.shellQuote(worktreePath))", forType: .string)
-                    showToast(l10n.isZh ? "Worktree 已创建，路径已复制" : "Worktree created — path copied to clipboard")
-                }
-            case .failure(let err):
-                self.busyGitAction = false
-                showToast("\(err)")
-            }
-        }
-    }
-
-    private func updateTerminalPeekLoop() {
-        terminalPeekTask?.cancel()
-        terminalPeekTask = nil
-        guard workbenchOpen,
-              activeTab == .terminal,
-              settings.terminalControlEnabled,
-              selectedItem != nil
-        else { return }
-
-        refreshTerminalOutputNow()
-        terminalPeekTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled, let self else { break }
-                guard self.workbenchOpen, self.activeTab == .terminal, !self.displayAsleep else { break }
-                self.refreshTerminalOutputNow()
-            }
-        }
-    }
-
-    private func dispatchQueuedPromptIfReady(for key: SessionKey) {
-        guard settings.terminalControlEnabled,
-              let queued = queuedPrompts[key],
-              let session = book.sessions[key],
-              case .ready(let outcome) = session.status,
-              !outcome.failed,
-              !session.closed
-        else { return }
-        guard TerminalBridge.capability(for: session.landing).isSupported else { return }
-
-        queuedPrompts.removeValue(forKey: key)
-        persistQueuedPromptsAsync()
-        let landing = session.landing
-        let promptText = queued.text
-
-        Task {
-            try? await Task.sleep(for: .milliseconds(450))
-            let res = await terminalBridge.sendInput(promptText, landing: landing, pressEnter: true)
-            switch res {
-            case .success:
-                showToast(l10n.isZh ? "已自动发送排队指令" : "Dispatched queued prompt")
-            case .failure(let err):
-                // Put it back if transient failure.
-                self.queuedPrompts[key] = queued
-                self.persistQueuedPromptsAsync()
-                showToast(err.localizedDescription)
-            }
-        }
-    }
-
-    // MARK: - Safe Git Review Actions
-
-    package func refreshSelectedDiff() {
-        let key: SessionKey
-        let cwd: String
-        let sharedWith: [String]
-        if let rev = selectedReviewed {
-            key = rev.key
-            cwd = rev.cwd
-            sharedWith = []
-        } else if let item = selectedItem {
-            key = item.record.key
-            cwd = item.record.cwd
-            sharedWith = item.sharedFolderAgents
-        } else {
-            return
-        }
-        guard !cwd.isEmpty else { return }
-        loadingDiff = true
-        let baseline = baselines[key]
-        let peerSessions = projection.items.compactMap { item -> GitDiffEngine.PeerWorktreeSession? in
-            guard item.record.key != key, !item.record.cwd.isEmpty, item.record.cwd != cwd, !item.record.closed else {
-                return nil
-            }
-            return GitDiffEngine.PeerWorktreeSession(agent: item.record.agent.shortName, cwd: item.record.cwd)
-        }
-        let dbRef = db
-        let now = nowMs()
-        Task {
-            let diff = await GitDiffEngine.measureTurn(
-                cwd: cwd,
-                baseline: baseline,
-                sharedWith: sharedWith,
-                peerSessions: peerSessions,
-                nowMs: now
+            if late { diff.capturedAtMs = nowMs() }
+            let kept = diff
+            let reviewed = book.attachDiffSummary(
+                diff.summary, branch: diff.branch, forKey: turn.key, endedAtMs: turn.endedAtMs
             )
-            self.loadingDiff = false
-            if let diff {
-                self.book.attachDiffSummary(diff.summary, branch: diff.branch, forKey: key)
-                self.reproject(nowMs: self.nowMs())
-                self.saveSnapshotAsync()
-                if let dbRef {
-                    self.ioQueue.async { try? dbRef.saveDiff(diff, forKey: key) }
-                }
-                if self.selectedKey == key || self.selectedReviewed?.key == key {
-                    self.selectedDiff = diff
-                }
+            if let reviewed { saveReviewed([reviewed]) }
+            if let db {
+                ioQueue.async { try? db.saveDiff(kept, forKey: turn.key, endedAtMs: turn.endedAtMs) }
             }
+            if loadedTurn == turn { selectedDiff = diff }
+            reproject(nowMs: nowMs())
+            saveSnapshotAsync()
         }
     }
 
-    package func stageDiffFile(_ relativePath: String, unstage: Bool = false) {
-        guard settings.gitWriteActionsEnabled, let diff = selectedDiff else { return }
-        busyGitAction = true
-        let root = diff.repoRoot
-        Task {
-            let out = unstage
-                ? await GitDiffEngine.unstageFile(repoRoot: root, relativePath: relativePath)
-                : await GitDiffEngine.stageFile(repoRoot: root, relativePath: relativePath)
-            self.busyGitAction = false
-            if out.succeeded {
-                showToast(unstage
-                    ? (l10n.isZh ? "已取消暂存 \(relativePath)" : "Unstaged \(relativePath)")
-                    : (l10n.isZh ? "已暂存 \(relativePath)" : "Staged \(relativePath)"))
-                self.refreshSelectedDiff()
-            } else {
-                showToast(out.message)
-            }
+    /// Looks at each finished turn once: what it changed, and what its transcript adds.
+    private func settleFinishedTurns(nowMs: Int64) {
+        for session in book.allSessions {
+            guard case .ready(let outcome) = session.status else { continue }
+            let turn = TurnRef(key: session.key, endedAtMs: outcome.endedAtMs)
+            guard settledTurns.insert(turn).inserted else { continue }
+            // Git is read as the turn ends or not at all: later, the folder may hold someone else's work.
+            guard nowMs - outcome.endedAtMs <= Self.promptMeasureMs else { continue }
+            if outcome.diffSummary == nil { measure(turn, late: false) }
+            enrich(turn, agent: session.agent, sessionID: session.sessionID, cwd: session.cwd)
         }
     }
 
-    package func revertDiffFile(_ file: DiffFile) {
-        guard settings.gitWriteActionsEnabled, let diff = selectedDiff else { return }
-        busyGitAction = true
-        let root = diff.repoRoot
-        let isUntracked = file.isUntracked
+    private func enrich(_ turn: TurnRef, agent: AgentID, sessionID: String, cwd: String) {
+        guard settings.transcriptEnrichment, agent == .claude || agent == .codex else { return }
         Task {
-            let out = await GitDiffEngine.revertFileWithSafetyStash(
-                repoRoot: root,
-                relativePath: file.path,
-                isUntracked: isUntracked
+            let found = await Task.detached(priority: .utility) {
+                TranscriptEnricher.enrich(agent: agent, sessionID: sessionID, cwd: cwd)
+            }.value
+            guard let found, case .ready(let outcome) = book.sessions[turn.key]?.status,
+                  outcome.endedAtMs == turn.endedAtMs
+            else { return }
+            book.applyEnrichment(
+                title: found.title, lastWords: found.lastWords, failedError: found.failedError,
+                forKey: turn.key, nowMs: nowMs()
             )
-            self.busyGitAction = false
-            if out.succeeded {
-                let refHint = out.backupRef.map { " (\($0))" } ?? ""
-                showToast(l10n.isZh ? "已安全回滚\(refHint)" : "Reverted with safety backup\(refHint)")
-                self.refreshSelectedDiff()
-            } else {
-                showToast(out.message)
+            reproject(nowMs: nowMs())
+        }
+    }
+
+    /// Keeps `selectedDiff` that of the turn on screen, whatever changed the selection or the turn.
+    private func syncSelectedDiff() {
+        let turn = selectedTurn
+        guard turn != loadedTurn else { return }
+        loadedTurn = turn
+        selectedDiff = nil
+        selectedDiffFile = nil
+        diffHunkCurrent = 0
+        diffHunkTotal = 0
+        loadingRecord = false
+        guard let turn, let db else { return }
+        loadingRecord = true
+        ioQueue.async {
+            let loaded = try? db.loadDiff(forKey: turn.key, endedAtMs: turn.endedAtMs)
+            Task { @MainActor [weak self] in
+                guard let self, self.loadedTurn == turn else { return }
+                self.loadingRecord = false
+                if self.selectedDiff == nil { self.selectedDiff = loaded }
             }
         }
     }
@@ -710,14 +517,7 @@ package final class AppStore {
             return
         }
 
-        let preSnapshot = book.sessions[key]
-        if let preSnapshot {
-            pushUndo(UndoEntry(
-                snapshots: [preSnapshot],
-                reviewedKeys: kind == .seen ? [key] : []
-            ))
-        }
-
+        let before = book.sessions[key]
         let now = nowMs()
         let ev = PulseEvent(
             tsMs: now,
@@ -727,10 +527,8 @@ package final class AppStore {
             sessionID: item.record.sessionID,
             cwd: item.record.cwd
         )
-        book.apply(ev)
-        if kind == .seen, let newestReviewed = book.reviewedHistory.first, newestReviewed.key == key {
-            persistReviewedTurnAsync(newestReviewed)
-        }
+        let reviewed = updateBook { $0.apply(ev) }
+        if let before { pushUndo(UndoEntry(snapshots: [before], reviewedIDs: Set(reviewed.map(\.id)))) }
         persistLocalEvent(ev)
         advanceSelectionAfterAction(actedOn: key)
         reproject(nowMs: now)
@@ -750,15 +548,8 @@ package final class AppStore {
         guard !readyItems.isEmpty else { return }
 
         let snapshots = readyItems.compactMap { book.sessions[$0.record.key] }
-        if !snapshots.isEmpty {
-            pushUndo(UndoEntry(
-                snapshots: snapshots,
-                reviewedKeys: Set(snapshots.map(\.key))
-            ))
-        }
-
         let now = nowMs()
-        var newlyReviewed: [ReviewedTurn] = []
+        var reviewedIDs: Set<String> = []
         for item in readyItems {
             let ev = PulseEvent(
                 tsMs: now,
@@ -768,15 +559,10 @@ package final class AppStore {
                 sessionID: item.record.sessionID,
                 cwd: item.record.cwd
             )
-            book.apply(ev)
-            if let top = book.reviewedHistory.first, top.key == item.record.key {
-                newlyReviewed.append(top)
-            }
+            reviewedIDs.formUnion(updateBook { $0.apply(ev) }.map(\.id))
             persistLocalEvent(ev)
         }
-        for turn in newlyReviewed {
-            persistReviewedTurnAsync(turn)
-        }
+        if !snapshots.isEmpty { pushUndo(UndoEntry(snapshots: snapshots, reviewedIDs: reviewedIDs)) }
         reproject(nowMs: now)
         saveSnapshotAsync()
         showToast(l10n.markedSeenToast, allowUndo: true)
@@ -785,7 +571,7 @@ package final class AppStore {
     package func archiveSession(_ key: SessionKey) {
         guard let item = projection.items.first(where: { $0.record.key == key }) else { return }
         if let preSnapshot = book.sessions[key] {
-            pushUndo(UndoEntry(snapshots: [preSnapshot], reviewedKeys: []))
+            pushUndo(UndoEntry(snapshots: [preSnapshot], reviewedIDs: []))
         }
         let now = nowMs()
         let ev = PulseEvent(
@@ -797,8 +583,6 @@ package final class AppStore {
             cwd: item.record.cwd
         )
         book.apply(ev)
-        queuedPrompts.removeValue(forKey: key)
-        persistQueuedPromptsAsync()
         persistLocalEvent(ev)
         advanceSelectionAfterAction(actedOn: key)
         reproject(nowMs: now)
@@ -808,9 +592,20 @@ package final class AppStore {
 
     package func undoLastAction() {
         guard let entry = undoStack.popLast() else { return }
-        book.restoreSessions(entry.snapshots, removingReviewedKeys: entry.reviewedKeys)
+        // A session that has moved on keeps its new state; its old result stays in history.
+        let restored = entry.snapshots.filter { snap in
+            guard let current = book.sessions[snap.key]?.status else { return true }
+            return current.isIdle || (current.isWaiting && snap.status.isWaiting)
+        }
+        guard !restored.isEmpty else {
+            showToast(l10n.sessionMovedOnToast)
+            return
+        }
+        let restoredKeys = Set(restored.map(\.key))
+        let ids = Set(book.reviewedHistory.filter { entry.reviewedIDs.contains($0.id) && restoredKeys.contains($0.key) }.map(\.id))
+        book.restoreSessions(restored, removingReviewedIDs: ids)
         let now = nowMs()
-        for snap in entry.snapshots {
+        for snap in restored {
             // Append a durable `.restore` marker so event-tail replay after restart never undoes our undo!
             let ev = PulseEvent(
                 tsMs: now,
@@ -822,28 +617,21 @@ package final class AppStore {
             )
             persistLocalEvent(ev)
         }
-        if let db {
-            let keys = entry.reviewedKeys
-            ioQueue.async {
-                for k in keys { db.deleteReviewedTurns(forKey: k) }
-                let updated = (try? db.searchReviewedTurns(query: "", limit: 150)) ?? []
-                Task { @MainActor [weak self] in
-                    self?.historyTurns = updated
-                }
-            }
-        }
-        if let first = entry.snapshots.first {
+        deleteReviewed(ids)
+        if let first = restored.first {
             selectedReviewed = nil
             selectedKey = first.key
         }
         reproject(nowMs: now)
         saveSnapshotAsync()
-        loadDiffForSelected()
         showToast(l10n.undoneToast, allowUndo: false)
     }
 
     package func restoreReviewedTurn(_ turn: ReviewedTurn) {
-        book.restoreReviewedTurn(turn)
+        guard book.restoreReviewedTurn(turn) else {
+            showToast(l10n.sessionMovedOnToast)
+            return
+        }
         let now = nowMs()
         let ev = PulseEvent(
             tsMs: now,
@@ -854,22 +642,11 @@ package final class AppStore {
             cwd: turn.cwd
         )
         persistLocalEvent(ev)
-        if let db {
-            let id = turn.id
-            let query = historySearchQuery
-            ioQueue.async {
-                db.deleteReviewedTurn(id: id)
-                let updated = (try? db.searchReviewedTurns(query: query, limit: 150)) ?? []
-                Task { @MainActor [weak self] in
-                    self?.historyTurns = updated
-                }
-            }
-        }
+        deleteReviewed([turn.id])
         selectedReviewed = nil
         selectedKey = turn.key
         reproject(nowMs: now)
         saveSnapshotAsync()
-        loadDiffForSelected()
         showToast(l10n.undoneToast, allowUndo: false)
     }
 
@@ -1080,18 +857,6 @@ package final class AppStore {
         {
             applyShortcut()
         }
-
-        // Sync interactive approval configuration to HookInstaller if toggled.
-        if next.interactiveApproval != previous.interactiveApproval
-            || next.approvalTimeoutSec != previous.approvalTimeoutSec
-        {
-            installer.configureApproval(enabled: next.interactiveApproval, timeoutSec: next.approvalTimeoutSec)
-            refreshConnections()
-        }
-
-        if next.terminalControlEnabled != previous.terminalControlEnabled {
-            updateTerminalPeekLoop()
-        }
     }
 
     package func dismissSetupBanner() {
@@ -1200,7 +965,6 @@ package final class AppStore {
             "macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
             "Events stored: \(diag.eventCount), lastSeq: \(diag.lastSeq), dbBytes: \(diag.databaseBytes)",
             "Accessibility trusted: \(TerminalFocus.isAccessibilityTrusted())",
-            "Interactive approval: \(settings.interactiveApproval), Terminal bridge: \(settings.terminalControlEnabled), Git writes: \(settings.gitWriteActionsEnabled)",
             "Agents:",
         ]
         for conn in connections where conn.presentOnMac || conn.state != .notInstalled {
@@ -1223,21 +987,18 @@ package final class AppStore {
             let (sessions, lastSeq, callers) = (try? db.loadFullSnapshot()) ?? ([], 0, [:])
             let tail = (try? db.readAllEvents(afterSeq: lastSeq)) ?? []
             let history = (try? db.searchReviewedTurns(query: "", limit: 150)) ?? []
-            let queued = (try? db.loadQueuedPrompts()) ?? []
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.book.load(sessions, subagentCallers: callers, reviewedHistory: history)
                 self.historyTurns = history
-                self.queuedPrompts = Dictionary(uniqueKeysWithValues: queued.map { ($0.sessionKey, $0) })
                 self.lastAppliedSeq = lastSeq
-                for ev in tail {
-                    self.book.apply(ev)
-                    self.lastAppliedSeq = max(self.lastAppliedSeq, ev.seq)
-                }
                 let now = self.nowMs()
-                let promoted = self.book.tick(nowMs: now)
+                self.updateBook { book in
+                    for ev in tail { book.apply(ev) }
+                    _ = book.tick(nowMs: now)
+                }
+                self.lastAppliedSeq = max(self.lastAppliedSeq, tail.last?.seq ?? 0)
                 self.reproject(nowMs: now)
-                self.triggerDiffsForPromoted(promoted)
                 self.scanProcesses()
             }
         }
@@ -1250,130 +1011,46 @@ package final class AppStore {
             guard let events = try? db.readAllEvents(afterSeq: after), !events.isEmpty else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                var turnStarted: [(SessionKey, String)] = []
-                var turnEnded: [(SessionKey, String, Int64, AgentID, String)] = []
-
-                for ev in events where ev.seq > self.lastAppliedSeq {
-                    let prevStatus = self.book.sessions[ev.sessionKey]?.status
-                    self.book.apply(ev)
-                    self.lastAppliedSeq = ev.seq
-
-                    if let session = self.book.sessions[ev.sessionKey] {
-                        if case .working = session.status, !(prevStatus?.isWorking ?? false), !session.cwd.isEmpty {
-                            turnStarted.append((session.key, session.cwd))
-                        }
-                        if case .ready(let outcome) = session.status, !(prevStatus?.isReady ?? false) {
-                            turnEnded.append((session.key, session.cwd, outcome.endedAtMs, session.agent, session.sessionID))
-                        }
-                        if !session.status.isWaiting {
-                            self.pendingDecisions.removeValue(forKey: session.key)
-                        }
-                    }
-                }
-
+                let fresh = events.filter { $0.seq > self.lastAppliedSeq }
+                guard let last = fresh.last else { return }
+                let working = Set(self.book.allSessions.filter(\.status.isWorking).map(\.key))
                 let now = self.nowMs()
-                let promoted = self.book.tick(nowMs: now)
+                self.updateBook { book in
+                    // Pulse's own events were applied as the person acted; the log keeps them for a restart.
+                    for ev in fresh where !ev.eventName.hasPrefix("pulse.") { book.apply(ev) }
+                    _ = book.tick(nowMs: now)
+                }
+                self.lastAppliedSeq = last.seq
                 self.reproject(nowMs: now)
                 self.saveSnapshotAsync()
-
-                for (key, cwd) in turnStarted {
-                    self.captureTurnBaseline(key: key, cwd: cwd)
-                }
-                for (key, cwd, endedMs, agent, sessionID) in turnEnded {
-                    self.measureFinishedTurn(key: key, cwd: cwd, endedMs: endedMs, agent: agent, sessionID: sessionID)
-                    self.dispatchQueuedPromptIfReady(for: key)
-                }
-                self.triggerDiffsForPromoted(promoted)
-            }
-        }
-    }
-
-    private func triggerDiffsForPromoted(_ keys: [SessionKey]) {
-        for key in keys {
-            guard let session = book.sessions[key], case .ready(let outcome) = session.status else { continue }
-            measureFinishedTurn(
-                key: key,
-                cwd: session.cwd,
-                endedMs: outcome.endedAtMs,
-                agent: session.agent,
-                sessionID: session.sessionID
-            )
-            dispatchQueuedPromptIfReady(for: key)
-        }
-    }
-
-    private func captureTurnBaseline(key: SessionKey, cwd: String) {
-        let now = nowMs()
-        Task {
-            if let baseline = await GitDiffEngine.captureBaseline(cwd: cwd, nowMs: now) {
-                self.baselines[key] = baseline
-                if let branch = baseline.branch {
-                    self.book.attachDiffSummary(
-                        DiffSummary(fileCount: 0, additions: 0, deletions: 0, commitState: .none),
-                        branch: branch,
-                        forKey: key
-                    )
+                for session in self.book.allSessions where session.status.isWorking && !working.contains(session.key) {
+                    self.readBranch(of: session)
                 }
             }
         }
     }
 
-    private func measureFinishedTurn(key: SessionKey, cwd: String, endedMs: Int64, agent: AgentID, sessionID: String) {
-        let turnTag = "\(key.description)#\(endedMs)"
-        guard !measuredTurns.contains(turnTag) else { return }
-        measuredTurns.insert(turnTag)
-
-        let baseline = baselines[key]
-        let sharedWith = projection.items.first(where: { $0.record.key == key })?.sharedFolderAgents ?? []
-        let peerSessions = projection.items.compactMap { item -> GitDiffEngine.PeerWorktreeSession? in
-            guard item.record.key != key, !item.record.cwd.isEmpty, item.record.cwd != cwd, !item.record.closed else {
-                return nil
-            }
-            return GitDiffEngine.PeerWorktreeSession(agent: item.record.agent.shortName, cwd: item.record.cwd)
-        }
-        let allowEnrich = settings.transcriptEnrichment
-        let dbRef = db
-
-        Task {
-            if allowEnrich && (agent == .claude || agent == .codex) {
-                let enrichment = await Task.detached(priority: .utility) {
-                    TranscriptEnricher.enrich(agent: agent, sessionID: sessionID, cwd: cwd)
-                }.value
-                if let enrichment {
-                    self.book.applyEnrichment(
-                        title: enrichment.title,
-                        lastWords: enrichment.lastWords,
-                        failedError: enrichment.failedError,
-                        model: enrichment.model,
-                        contextPercent: enrichment.contextPercent,
-                        forKey: key,
-                        nowMs: self.nowMs()
-                    )
-                    self.reproject(nowMs: self.nowMs())
-                }
-            }
-
-            guard !cwd.isEmpty else { return }
-            if let diff = await GitDiffEngine.measureTurn(
-                cwd: cwd,
-                baseline: baseline,
-                sharedWith: sharedWith,
-                peerSessions: peerSessions,
-                nowMs: endedMs
-            ) {
-                self.book.attachDiffSummary(diff.summary, branch: diff.branch, forKey: key)
+    private func readBranch(of session: SessionRecord) {
+        let key = session.key, cwd = session.cwd
+        guard !cwd.isEmpty else { return }
+        ioQueue.async {
+            guard let branch = GitDiffEngine.quickBranch(cwd: cwd) else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.book.setBranch(branch, forKey: key)
                 self.reproject(nowMs: self.nowMs())
-                self.saveSnapshotAsync()
-                if let dbRef {
-                    self.ioQueue.async {
-                        try? dbRef.saveDiff(diff, forKey: key)
-                    }
-                }
-                if self.selectedKey == key || self.selectedReviewed?.key == key {
-                    self.selectedDiff = diff
-                }
             }
         }
+    }
+
+    /// Every change to the book goes through here: turns it moves to history are saved, whoever moved them.
+    @discardableResult
+    private func updateBook(_ change: (inout SessionBook) -> Void) -> [ReviewedTurn] {
+        let known = Set(book.reviewedHistory.map(\.id))
+        change(&book)
+        let new = book.reviewedHistory.filter { !known.contains($0.id) }
+        if !new.isEmpty { saveReviewed(new) }
+        return new
     }
 
     private func scanProcesses() {
@@ -1391,13 +1068,12 @@ package final class AppStore {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.discoveredProcesses = live
-                for pid in deadPIDs {
-                    self.book.markProcessExited(pid: pid)
-                }
                 let now = self.nowMs()
-                let promoted = self.book.tick(nowMs: now)
+                self.updateBook { book in
+                    for pid in deadPIDs { book.markProcessExited(pid: pid) }
+                    _ = book.tick(nowMs: now)
+                }
                 self.reproject(nowMs: now)
-                self.triggerDiffsForPromoted(promoted)
             }
         }
     }
@@ -1433,11 +1109,20 @@ package final class AppStore {
             source.cancel()
         }
         discoveredProcesses.removeAll { $0.pid == pid }
-        book.markProcessExited(pid: pid)
+        // Its last events may still be on their way in: read them before saying it is gone.
+        ingestNewEvents()
+        ioQueue.async { [weak self] in
+            Task { @MainActor [weak self] in self?.finishProcessExit(pid: pid) }
+        }
+    }
+
+    private func finishProcessExit(pid: Int32) {
         let now = nowMs()
-        let promoted = book.tick(nowMs: now)
+        updateBook { book in
+            book.markProcessExited(pid: pid)
+            _ = book.tick(nowMs: now)
+        }
         reproject(nowMs: now)
-        triggerDiffsForPromoted(promoted)
         saveSnapshotAsync()
     }
 
@@ -1495,30 +1180,19 @@ package final class AppStore {
                 self.attachTranscriptWatcherIfNeeded(key: key, agent: agent, sessionID: sessionID, cwd: cwd, fileURL: probe.fileURL)
 
                 let now = self.nowMs()
-                if probe.failedError != nil || probe.completedSummary != nil || probe.title != nil || probe.model != nil || probe.contextPercent != nil {
-                    let wasWorking = current.status.isWorking
+                if probe.failedError != nil || probe.completedSummary != nil || probe.title != nil {
                     self.book.applyEnrichment(
                         title: probe.title,
                         lastWords: nil,
                         failedError: probe.failedError,
                         completedSummary: probe.completedSummary,
-                        model: probe.model,
-                        contextPercent: probe.contextPercent,
                         forKey: key,
                         nowMs: now
                     )
                     self.reproject(nowMs: now)
                     self.saveSnapshotAsync()
-                    if wasWorking, let updated = self.book.sessions[key], case .ready(let outcome) = updated.status {
+                    if self.book.sessions[key]?.status.isReady == true {
                         self.releaseTranscriptWatcher(for: key)
-                        self.measureFinishedTurn(
-                            key: key,
-                            cwd: updated.cwd,
-                            endedMs: outcome.endedAtMs,
-                            agent: updated.agent,
-                            sessionID: updated.sessionID
-                        )
-                        self.dispatchQueuedPromptIfReady(for: key)
                     }
                 }
             }
@@ -1570,8 +1244,7 @@ package final class AppStore {
 
     private func reproject(nowMs: Int64) {
         syncProcessWatchers()
-        // Drop expired pending decisions cleanly.
-        pendingDecisions = pendingDecisions.filter { $0.value.expiresAtMs > nowMs }
+        settleFinishedTurns(nowMs: nowMs)
 
         let next = book.project(discoveredProcesses: discoveredProcesses, nowMs: nowMs)
         if next != projection {
@@ -1579,15 +1252,12 @@ package final class AppStore {
             if selectedReviewed == nil {
                 if let key = selectedKey, !next.items.contains(where: { $0.record.key == key }) {
                     selectedKey = next.items.first?.record.key
-                    selectedDiff = nil
-                    selectedDiffFile = nil
-                    loadDiffForSelected()
                 } else if selectedKey == nil {
                     selectedKey = next.items.first?.record.key
-                    loadDiffForSelected()
                 }
             }
         }
+        syncSelectedDiff()
 
         let frontKey = frontmostMatchingSessionKey(in: next)
         let (toPost, withdraw) = planner.plan(
@@ -1601,37 +1271,8 @@ package final class AppStore {
             toPost,
             withdrawIDs: withdraw,
             settings: settings,
-            pendingDecisions: pendingDecisions,
             nowMs: nowMs
         )
-    }
-
-    private func loadDiffForSelected() {
-        if let rev = selectedReviewed {
-            loadDiffForKey(rev.key)
-            return
-        }
-        guard let item = selectedItem else {
-            selectedDiff = nil
-            loadingDiff = false
-            return
-        }
-        loadDiffForKey(item.record.key)
-    }
-
-    private func loadDiffForKey(_ key: SessionKey) {
-        guard let db else { return }
-        loadingDiff = true
-        ioQueue.async {
-            let loaded = try? db.loadDiff(forKey: key)
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let stillSelected = (self.selectedReviewed?.key == key) || (self.selectedItem?.record.key == key)
-                guard stillSelected else { return }
-                self.selectedDiff = loaded
-                self.loadingDiff = false
-            }
-        }
     }
 
     private func frontmostMatchingSessionKey(in proj: InboxProjection) -> SessionKey? {
@@ -1650,9 +1291,8 @@ package final class AppStore {
                 try? await Task.sleep(for: .seconds(sleepSec))
                 guard !Task.isCancelled, !self.displayAsleep else { continue }
                 let now = self.nowMs()
-                let promoted = self.book.tick(nowMs: now)
+                self.updateBook { _ = $0.tick(nowMs: now) }
                 self.reproject(nowMs: now)
-                self.triggerDiffsForPromoted(promoted)
                 if let db = self.db {
                     self.ioQueue.async { db.prune(nowMs: now) }
                 }
@@ -1711,17 +1351,13 @@ package final class AppStore {
 
     private func handleNotificationAction(_ action: NotificationManager.BannerAction, key: SessionKey?) {
         switch action {
-        case .approveDecision(let decisionID):
-            respondToDecision(id: decisionID, allow: true)
-        case .denyDecision(let decisionID):
-            respondToDecision(id: decisionID, allow: false)
         case .dismissWait, .markSeen:
             if let key { dismissOrMarkSeen(key) }
         case .markAllSeen:
             markAllSeen()
         case .openOrJump:
             if let key, let item = projection.items.first(where: { $0.record.key == key }) {
-                if item.record.status.isWaiting && pendingDecisions[key] == nil && item.landingPlan.precision == .exact {
+                if item.record.status.isWaiting && item.landingPlan.precision == .exact {
                     jumpToSession(item)
                 } else {
                     openInWorkbench(key: key, tab: .summary)
@@ -1765,34 +1401,37 @@ package final class AppStore {
         }
     }
 
+    /// Only appends: other events may sit before this one unread, so the cursor moves as they are read.
     private func persistLocalEvent(_ ev: PulseEvent) {
         guard let db else { return }
         ioQueue.async { [weak self] in
-            guard let seq = try? db.appendEvent(ev) else { return }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.lastAppliedSeq = max(self.lastAppliedSeq, seq)
-            }
+            guard (try? db.appendEvent(ev)) != nil else { return }
+            Task { @MainActor [weak self] in self?.ingestNewEvents() }
         }
     }
 
-    private func persistReviewedTurnAsync(_ turn: ReviewedTurn) {
+    private func saveReviewed(_ turns: [ReviewedTurn]) {
+        changeHistory { db in for turn in turns { try? db.saveReviewedTurn(turn) } }
+    }
+
+    private func deleteReviewed(_ ids: Set<String>) {
+        changeHistory { db in for id in ids { db.deleteReviewedTurn(id: id) } }
+    }
+
+    private func changeHistory(_ change: @escaping @Sendable (SQLiteStore) -> Void) {
         guard let db else { return }
         let query = historySearchQuery
         ioQueue.async {
-            try? db.saveReviewedTurn(turn)
+            change(db)
             let updated = (try? db.searchReviewedTurns(query: query, limit: 150)) ?? []
             Task { @MainActor [weak self] in
-                self?.historyTurns = updated
+                guard let self, self.historySearchQuery == query else { return }
+                self.historyTurns = updated
+                // An open history entry follows its saved self (its changes may have arrived since).
+                if let open = self.selectedReviewed, let fresh = updated.first(where: { $0.id == open.id }) {
+                    self.selectedReviewed = fresh
+                }
             }
-        }
-    }
-
-    private func persistQueuedPromptsAsync() {
-        guard let db else { return }
-        let list = Array(queuedPrompts.values)
-        ioQueue.async {
-            try? db.saveQueuedPrompts(list)
         }
     }
 

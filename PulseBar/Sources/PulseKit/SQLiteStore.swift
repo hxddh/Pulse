@@ -117,9 +117,10 @@ package final class SQLiteStore: @unchecked Sendable {
             self.db = handle
             _ = Darwin.chmod(databaseURL.path, 0o600)
 
+            // First: a hook that meets another writer while opening waits for it instead of losing its event.
+            try execUnlocked("PRAGMA busy_timeout=1000;")
             try execUnlocked("PRAGMA journal_mode=WAL;")
             try execUnlocked("PRAGMA synchronous=NORMAL;")
-            try execUnlocked("PRAGMA busy_timeout=1000;")
             try execUnlocked("PRAGMA temp_store=MEMORY;")
 
             try execUnlocked("""
@@ -148,8 +149,8 @@ package final class SQLiteStore: @unchecked Sendable {
                     json TEXT NOT NULL
                 );
 
-                CREATE TABLE IF NOT EXISTS turn_diffs (
-                    session_key TEXT PRIMARY KEY,
+                CREATE TABLE IF NOT EXISTS turn_changes (
+                    id TEXT PRIMARY KEY,
                     ended_ms INTEGER NOT NULL,
                     json TEXT NOT NULL
                 );
@@ -166,13 +167,6 @@ package final class SQLiteStore: @unchecked Sendable {
                     json TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_reviewed_ms ON reviewed_turns(reviewed_ms DESC);
-
-                CREATE TABLE IF NOT EXISTS queued_prompts (
-                    id TEXT PRIMARY KEY,
-                    session_key TEXT NOT NULL,
-                    text TEXT NOT NULL,
-                    created_ms INTEGER NOT NULL
-                );
 
                 CREATE TABLE IF NOT EXISTS meta (
                     k TEXT PRIMARY KEY,
@@ -433,19 +427,6 @@ package final class SQLiteStore: @unchecked Sendable {
         }
     }
 
-    package func deleteReviewedTurns(forKey key: SessionKey) {
-        lock.withLock {
-            guard let db else { return }
-            let sql = "DELETE FROM reviewed_turns WHERE session_key = ?;"
-            var stmt: OpaquePointer?
-            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
-                defer { sqlite3_finalize(stmt) }
-                sqlite3_bind_text(stmt, 1, key.description, -1, sqliteTransient)
-                _ = sqlite3_step(stmt)
-            }
-        }
-    }
-
     package func searchReviewedTurns(query: String = "", limit: Int = 100) throws -> [ReviewedTurn] {
         try lock.withLock {
             guard let db else { throw StoreError.closed }
@@ -493,81 +474,26 @@ package final class SQLiteStore: @unchecked Sendable {
         }
     }
 
-    // MARK: - Queued Next Prompts (Auto-Dispatched on Turn Completion)
+    // MARK: - What Each Turn Changed (Measured Once, As It Ended)
 
-    package func saveQueuedPrompts(_ prompts: [QueuedPrompt]) throws {
-        try lock.withLock {
-            guard let db else { throw StoreError.closed }
-            try execUnlocked("BEGIN IMMEDIATE;")
-            do {
-                try execUnlocked("DELETE FROM queued_prompts;")
-                let sql = "INSERT INTO queued_prompts (id, session_key, text, created_ms) VALUES (?, ?, ?, ?);"
-                var stmt: OpaquePointer?
-                guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-                    throw StoreError.sqlite(lastErrorUnlocked())
-                }
-                defer { sqlite3_finalize(stmt) }
-                for item in prompts {
-                    let keyJSON = String(data: try encoder.encode(item.sessionKey), encoding: .utf8) ?? "{}"
-                    sqlite3_reset(stmt)
-                    sqlite3_clear_bindings(stmt)
-                    sqlite3_bind_text(stmt, 1, item.id, -1, sqliteTransient)
-                    sqlite3_bind_text(stmt, 2, keyJSON, -1, sqliteTransient)
-                    sqlite3_bind_text(stmt, 3, item.text, -1, sqliteTransient)
-                    sqlite3_bind_int64(stmt, 4, item.createdAtMs)
-                    guard sqlite3_step(stmt) == SQLITE_DONE else {
-                        throw StoreError.sqlite(lastErrorUnlocked())
-                    }
-                }
-                try execUnlocked("COMMIT;")
-            } catch {
-                try? execUnlocked("ROLLBACK;")
-                throw error
-            }
-        }
-    }
+    private static func turnID(_ key: SessionKey, _ endedAtMs: Int64) -> String { "\(key.description)#\(endedAtMs)" }
 
-    package func loadQueuedPrompts() throws -> [QueuedPrompt] {
-        try lock.withLock {
-            guard let db else { throw StoreError.closed }
-            let sql = "SELECT id, session_key, text, created_ms FROM queued_prompts ORDER BY created_ms ASC;"
-            var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-                throw StoreError.sqlite(lastErrorUnlocked())
-            }
-            defer { sqlite3_finalize(stmt) }
-            var results: [QueuedPrompt] = []
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                guard let id = columnText(stmt, 0),
-                      let keyJSON = columnText(stmt, 1),
-                      let key = try? decoder.decode(SessionKey.self, from: Data(keyJSON.utf8)),
-                      let text = columnText(stmt, 2)
-                else { continue }
-                let created = sqlite3_column_int64(stmt, 3)
-                results.append(QueuedPrompt(id: id, sessionKey: key, text: text, createdAtMs: created))
-            }
-            return results
-        }
-    }
-
-    // MARK: - Cached Turn Diffs (Zero Live-Tree Drift)
-
-    package func saveDiff(_ diff: TurnDiff, forKey key: SessionKey) throws {
+    package func saveDiff(_ diff: TurnDiff, forKey key: SessionKey, endedAtMs: Int64) throws {
         try lock.withLock {
             guard let db else { throw StoreError.closed }
             let json = String(data: try encoder.encode(diff), encoding: .utf8) ?? "{}"
             let sql = """
-                INSERT INTO turn_diffs (session_key, ended_ms, json)
+                INSERT INTO turn_changes (id, ended_ms, json)
                 VALUES (?, ?, ?)
-                ON CONFLICT(session_key) DO UPDATE SET ended_ms = excluded.ended_ms, json = excluded.json;
+                ON CONFLICT(id) DO UPDATE SET json = excluded.json;
                 """
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
                 throw StoreError.sqlite(lastErrorUnlocked())
             }
             defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_text(stmt, 1, key.description, -1, sqliteTransient)
-            sqlite3_bind_int64(stmt, 2, diff.capturedAtMs)
+            sqlite3_bind_text(stmt, 1, Self.turnID(key, endedAtMs), -1, sqliteTransient)
+            sqlite3_bind_int64(stmt, 2, endedAtMs)
             sqlite3_bind_text(stmt, 3, json, -1, sqliteTransient)
             guard sqlite3_step(stmt) == SQLITE_DONE else {
                 throw StoreError.sqlite(lastErrorUnlocked())
@@ -575,16 +501,16 @@ package final class SQLiteStore: @unchecked Sendable {
         }
     }
 
-    package func loadDiff(forKey key: SessionKey) throws -> TurnDiff? {
+    package func loadDiff(forKey key: SessionKey, endedAtMs: Int64) throws -> TurnDiff? {
         try lock.withLock {
             guard let db else { throw StoreError.closed }
-            let sql = "SELECT json FROM turn_diffs WHERE session_key = ?;"
+            let sql = "SELECT json FROM turn_changes WHERE id = ?;"
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
                 throw StoreError.sqlite(lastErrorUnlocked())
             }
             defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_text(stmt, 1, key.description, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 1, Self.turnID(key, endedAtMs), -1, sqliteTransient)
             guard sqlite3_step(stmt) == SQLITE_ROW, let json = columnText(stmt, 0) else {
                 return nil
             }
@@ -592,20 +518,16 @@ package final class SQLiteStore: @unchecked Sendable {
         }
     }
 
-    package func deleteDiff(forKey key: SessionKey) {
+    // MARK: - Pruning & Diagnostics
+
+    /// Tables of 49.x: queued prompts, and changes kept per session rather than per turn (older turns
+    /// showed newer work). Run by the app once, never by a hook.
+    package func dropRetiredTables() {
         lock.withLock {
-            guard let db else { return }
-            let sql = "DELETE FROM turn_diffs WHERE session_key = ?;"
-            var stmt: OpaquePointer?
-            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
-                defer { sqlite3_finalize(stmt) }
-                sqlite3_bind_text(stmt, 1, key.description, -1, sqliteTransient)
-                _ = sqlite3_step(stmt)
-            }
+            try? execUnlocked("DROP TABLE IF EXISTS queued_prompts;")
+            try? execUnlocked("DROP TABLE IF EXISTS turn_diffs;")
         }
     }
-
-    // MARK: - Pruning & Diagnostics
 
     package func prune(nowMs: Int64) {
         lock.withLock {
@@ -613,7 +535,7 @@ package final class SQLiteStore: @unchecked Sendable {
             let eventCutoff = nowMs - Self.retentionMs
             let historyCutoff = nowMs - Self.historyRetentionMs
             _ = runBindInt64(db, "DELETE FROM events WHERE ts_ms < ?;", eventCutoff)
-            _ = runBindInt64(db, "DELETE FROM turn_diffs WHERE ended_ms < ?;", historyCutoff)
+            _ = runBindInt64(db, "DELETE FROM turn_changes WHERE ended_ms < ?;", historyCutoff)
             _ = runBindInt64(db, "DELETE FROM reviewed_turns WHERE reviewed_ms < ?;", historyCutoff)
             // Keep at most maxRetainedEvents rows.
             _ = runBindInt64(

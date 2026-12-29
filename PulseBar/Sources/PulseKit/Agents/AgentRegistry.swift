@@ -53,22 +53,14 @@ package enum ParsedHookAction: Equatable, Sendable {
 // MARK: - Central Agent Registry (Tier 1 + Tier 2 Declarative)
 
 package enum AgentRegistry {
-    package static func contract(
-        for agent: AgentID,
-        interactiveApproval: Bool = false,
-        approvalTimeoutSec: Int = 45
-    ) -> AgentContract {
+    package static func contract(for agent: AgentID) -> AgentContract {
         switch agent {
         case .claude:
-            let syncEvents: Set<String> = interactiveApproval ? ["PermissionRequest"] : []
-            let timeouts: [String: Int] = interactiveApproval
-                ? ["PermissionRequest": max(10, min(120, approvalTimeoutSec)) + 5]
-                : [:]
             return AgentContract(
                 id: .claude,
                 vendorDir: ".claude",
                 configPath: ".claude/settings.json",
-                format: .nestedJSON(asyncEntries: true, syncEvents: syncEvents, timeouts: timeouts),
+                format: .nestedJSON(asyncEntries: true),
                 events: [
                     InstalledEventSpec("SessionStart"),
                     InstalledEventSpec("UserPromptSubmit"),
@@ -146,26 +138,33 @@ package enum AgentRegistry {
                 format: .jsModule(templateName: "opencode.js"),
                 events: [
                     InstalledEventSpec("session.created"),
+                    InstalledEventSpec("session.updated"),
+                    InstalledEventSpec("session.deleted"),
+                    InstalledEventSpec("session.status"),
+                    InstalledEventSpec("session.idle"),
+                    InstalledEventSpec("session.error"),
+                    InstalledEventSpec("session.compacted"),
+                    InstalledEventSpec("message.part.updated"),
+                    InstalledEventSpec("todo.updated"),
+                    InstalledEventSpec("permission.asked"),
+                    InstalledEventSpec("permission.replied"),
+                    InstalledEventSpec("question.asked"),
+                    InstalledEventSpec("question.replied"),
+                    InstalledEventSpec("question.rejected"),
                     InstalledEventSpec("session.renamed"),
-                    InstalledEventSpec("session.execution.started"),
                     InstalledEventSpec("session.inbox.enqueued"),
+                    InstalledEventSpec("session.execution.started"),
+                    InstalledEventSpec("session.execution.succeeded"),
+                    InstalledEventSpec("session.execution.failed"),
+                    InstalledEventSpec("session.execution.interrupted"),
                     InstalledEventSpec("session.tool.called"),
                     InstalledEventSpec("session.tool.success"),
                     InstalledEventSpec("session.tool.failed"),
-                    InstalledEventSpec("todo.updated"),
-                    InstalledEventSpec("permission.asked"),
-                    InstalledEventSpec("question.asked"),
+                    InstalledEventSpec("session.retry.scheduled"),
+                    InstalledEventSpec("session.compaction.ended"),
                     InstalledEventSpec("form.created"),
-                    InstalledEventSpec("permission.replied"),
-                    InstalledEventSpec("question.replied"),
-                    InstalledEventSpec("question.rejected"),
                     InstalledEventSpec("form.replied"),
                     InstalledEventSpec("form.cancelled"),
-                    InstalledEventSpec("session.idle"),
-                    InstalledEventSpec("session.error"),
-                    InstalledEventSpec("session.execution.interrupted"),
-                    InstalledEventSpec("session.deleted"),
-                    InstalledEventSpec("session.archived"),
                 ],
                 shadowConfigPath: nil,
                 offSwitchPaths: []
@@ -269,7 +268,7 @@ package enum AgentRegistry {
     package static func sessionID(for agent: AgentID, payload: [String: Any]) -> String {
         let keys: [String] = agent == .cursor
             ? ["conversation_id", "session_id", "sessionId", "thread_id"]
-            : ["session_id", "sessionId", "conversation_id", "thread_id"]
+            : ["session_id", "sessionId", "sessionID", "conversation_id", "thread_id"]
         for k in keys {
             if let v = payload[k] as? String, !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return v.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -326,6 +325,8 @@ package enum AgentRegistry {
         if let hookName = payload["hook_event_name"] as? String, !hookName.isEmpty, hookName != expectedEvent {
             return true
         }
+        // VS Code runs Claude's hooks for its own chats (`chat.useClaudeHooks`) and names its own store.
+        if let path = payload["transcript_path"] as? String, path.contains("/workspaceStorage/") { return true }
         // NOTE: Intentionally does NOT reject standard `timestamp` fields (fixes v46 ticking time bomb).
         return false
     }
@@ -334,15 +335,11 @@ package enum AgentRegistry {
         if isForeignHostRunningClaudeHook(payload, expectedEvent: event) {
             return .ignore(reason: "another host ran Claude's hook")
         }
-        let model = optStr(payload, "model")
         switch event {
         case "SessionStart":
-            var meta = EventMeta()
-            meta.model = model
-            return .emit(kind: .start, meta: meta, message: str(payload, "session_title"))
+            return .emit(kind: .start, message: str(payload, "session_title"))
         case "UserPromptSubmit":
             var meta = EventMeta()
-            meta.model = model
             if let title = optStr(payload, "session_title") { meta.sessionName = title }
             return .emit(kind: .working, meta: meta, message: str(payload, "prompt"))
         case "PreToolUse":
@@ -350,9 +347,7 @@ package enum AgentRegistry {
             let tool = formatMCPTool(rawTool)
             let input = payload["tool_input"] as? [String: Any] ?? [:]
             let target = extractToolTarget(tool: rawTool, input: input)
-            var meta = EventMeta()
-            meta.model = model
-            return .emit(kind: .status, tool: tool, meta: meta, message: target)
+            return .emit(kind: .status, tool: tool, message: target)
         case "PostToolUse", "PostToolUseFailure":
             if bool(payload, "is_interrupt") {
                 return .emit(kind: .stopped)
@@ -363,7 +358,6 @@ package enum AgentRegistry {
             let response = payload["tool_response"] as? [String: Any] ?? [:]
             let target = extractToolTarget(tool: rawTool, input: input)
             var meta = EventMeta()
-            meta.model = model
             meta.exitCodeKnown = true
             meta.durationMs = int64(payload, "duration_ms") ?? int64(payload, "durationMs")
             if event == "PostToolUseFailure" {
@@ -446,7 +440,6 @@ package enum AgentRegistry {
                 return .emit(kind: .status, message: "background tasks running")
             }
             var meta = EventMeta()
-            meta.model = model
             meta.hasBackgroundWork = !bgTasks.isEmpty || !(payload["session_crons"] as? [Any] ?? []).isEmpty
             return .emit(kind: .turn, meta: meta, message: str(payload, "last_assistant_message"))
         case "StopFailure":
@@ -466,21 +459,15 @@ package enum AgentRegistry {
     // MARK: - Codex
 
     private static func interpretCodex(event: String, payload: [String: Any]) -> ParsedHookAction {
-        let model = optStr(payload, "model")
         switch event {
         case "SessionStart":
-            var meta = EventMeta()
-            meta.model = model
-            return .emit(kind: .start, meta: meta)
+            return .emit(kind: .start)
         case "UserPromptSubmit":
-            var meta = EventMeta()
-            meta.model = model
-            return .emit(kind: .working, meta: meta, message: str(payload, "prompt"))
+            return .emit(kind: .working, message: str(payload, "prompt"))
         case "PostToolUse":
             let rawTool = str(payload, "tool_name")
             let input = payload["tool_input"] as? [String: Any] ?? [:]
             var meta = EventMeta()
-            meta.model = model
             meta.durationMs = int64(payload, "duration_ms") ?? int64(payload, "durationMs")
             if rawTool == "update_plan", let planItems = input["plan"] as? [[String: Any]] {
                 meta.plan = extractPlan(from: planItems, textKey: "step")
@@ -509,9 +496,7 @@ package enum AgentRegistry {
         case "Interrupt":
             return .emit(kind: .stopped)
         case "Stop":
-            var meta = EventMeta()
-            meta.model = model
-            return .emit(kind: .turn, meta: meta, message: str(payload, "last_assistant_message"))
+            return .emit(kind: .turn, message: str(payload, "last_assistant_message"))
         case "SessionEnd":
             var meta = EventMeta()
             meta.endReason = EndReason.parse(optStr(payload, "reason"))
@@ -553,6 +538,7 @@ package enum AgentRegistry {
             var meta = EventMeta()
             meta.exitCodeKnown = true
             meta.errorDetail = optStr(payload, "error") ?? optStr(payload, "error_message")
+            meta.durationMs = int64(payload, "duration")
             return .emit(kind: .tool, tool: tool, isError: true, meta: meta, message: extractToolTarget(tool: tool, input: input))
         case "afterAgentResponse":
             return .emit(kind: .tool, tool: nil, message: str(payload, "text"))
@@ -573,37 +559,69 @@ package enum AgentRegistry {
 
     // MARK: - OpenCode
 
+    /// What the plugin (`JS/opencode.js`) sends, from OpenCode 1.x and 2.x.
     private static func interpretOpenCode(event: String, payload: [String: Any]) -> ParsedHookAction {
+        func step() -> ParsedHookAction {
+            let failed = bool(payload, "is_error")
+            var meta = EventMeta()
+            meta.exitCodeKnown = true
+            meta.durationMs = int64(payload, "duration_ms")
+            return .emit(kind: .tool, tool: str(payload, "tool_name"), isError: failed, meta: meta, message: str(payload, "target"))
+        }
         switch event {
         case "session.created":
-            return .emit(kind: .start, message: str(payload, "title"))
-        case "session.renamed":
-            return .emit(kind: .title, message: str(payload, "title"))
+            return .emit(kind: .start, message: str(payload, "session_name"))
+        case "session.updated", "session.renamed":
+            if bool(payload, "archived") {
+                var meta = EventMeta()
+                meta.endReason = .archived
+                return .emit(kind: .end, meta: meta)
+            }
+            return .emit(kind: .title, message: str(payload, "session_name"))
+        case "session.deleted":
+            return .emit(kind: .end)
         case "session.execution.started", "session.inbox.enqueued":
             return .emit(kind: .working, message: str(payload, "prompt"))
+        case "message.part.updated":
+            switch str(payload, "phase") {
+            case "prompt": return .emit(kind: .working, message: str(payload, "prompt"))
+            case "running": return .emit(kind: .status, tool: str(payload, "tool_name"), message: str(payload, "target"))
+            case "done": return step()
+            default: return .ignore(reason: "says nothing Pulse shows")
+            }
         case "session.tool.called":
             return .emit(kind: .status, tool: str(payload, "tool_name"), message: str(payload, "target"))
         case "session.tool.success", "session.tool.failed":
-            let isErr = event == "session.tool.failed" || bool(payload, "is_error")
-            var meta = EventMeta()
-            meta.exitCodeKnown = true
-            if isErr { meta.errorDetail = optStr(payload, "error") }
-            return .emit(kind: .tool, tool: str(payload, "tool_name"), isError: isErr, meta: meta, message: str(payload, "target"))
+            return step()
         case "todo.updated":
             var meta = EventMeta()
             if let todos = payload["todos"] as? [[String: Any]] {
                 meta.plan = extractPlan(from: todos, textKey: "content")
             }
             return .emit(kind: .status, meta: meta, message: meta.plan?.activeStep ?? "")
+        case "session.status":
+            return ["busy", "retry"].contains(str(payload, "status"))
+                ? .emit(kind: .status)
+                : .ignore(reason: "says nothing Pulse shows")
+        case "session.retry.scheduled":
+            return .emit(kind: .status, message: "retrying")
+        case "session.compacted", "session.compaction.ended":
+            return .emit(kind: .status, message: "compacted")
         case "permission.asked":
-            return .emit(kind: .permission, tool: optStr(payload, "tool_name"), message: str(payload, "message"))
+            let patterns = (payload["patterns"] as? [String] ?? []).joined(separator: " ")
+            let permission = str(payload, "permission")
+            return .emit(
+                kind: .permission, tool: optStr(payload, "tool_name"),
+                message: optStr(payload, "title") ?? (patterns.isEmpty ? permission : "\(permission): \(patterns)")
+            )
         case "question.asked", "form.created":
-            return .emit(kind: .question, message: str(payload, "message"))
+            return .emit(kind: .question, message: firstQuestion(in: payload) ?? "")
         case "permission.replied", "question.replied", "question.rejected", "form.replied", "form.cancelled":
-            return .emit(kind: .done)
-        case "session.idle":
+            // Another ask of the same session is still open: it waits until the last one closes.
+            return (int64(payload, "pending") ?? 0) > 0 ? .ignore(reason: "another ask is open") : .emit(kind: .done)
+        case "session.idle", "session.execution.succeeded":
             return .emit(kind: .turn, message: str(payload, "last_assistant_message"))
-        case "session.error":
+        case "session.error", "session.execution.failed":
             let name = str(payload, "error_name")
             if name == "MessageAbortedError" { return .emit(kind: .stopped) }
             if name == "ContextOverflowError" { return .emit(kind: .status, message: "compacting") }
@@ -613,10 +631,6 @@ package enum AgentRegistry {
             if reason == "user" { return .emit(kind: .stopped) }
             if reason == "inactivity" { return .emit(kind: .failed, isError: true, message: "inactivity timeout") }
             return .ignore(reason: "interrupted (\(reason))")
-        case "session.deleted", "session.archived":
-            var meta = EventMeta()
-            meta.endReason = event == "session.archived" ? .archived : EndReason.parse(optStr(payload, "reason"))
-            return .emit(kind: .end, meta: meta)
         default:
             return .ignore(reason: "uninstalled event \(event)")
         }
@@ -636,6 +650,7 @@ package enum AgentRegistry {
             let input = payload["tool_input"] as? [String: Any] ?? [:]
             var meta = EventMeta()
             meta.exitCodeKnown = true
+            meta.durationMs = int64(payload, "duration_ms")
             if event == "PostToolUseFailure" { meta.errorDetail = optStr(payload, "error") }
             return .emit(
                 kind: .tool,
@@ -694,7 +709,8 @@ package enum AgentRegistry {
         case "userPromptSubmitted":
             return .emit(kind: .working, message: str(payload, "prompt"))
         case "subagentStart":
-            return .emit(kind: .start)
+            // Its payload names no subagent: never a start, which would clear the session's own wait.
+            return .emit(kind: .status)
         case "postToolUse", "postToolUseFailure":
             let tool = str(payload, "toolName")
             var target = ""
@@ -737,30 +753,34 @@ package enum AgentRegistry {
 
     // MARK: - Pi
 
+    /// What the extension (`JS/pi.js`) sends.
     private static func interpretPi(event: String, payload: [String: Any]) -> ParsedHookAction {
+        func target() -> String {
+            extractToolTarget(tool: str(payload, "tool_name"), input: payload["tool_input"] as? [String: Any] ?? [:])
+        }
         switch event {
         case "session_start":
-            return .emit(kind: .start, message: str(payload, "title"))
+            return .emit(kind: .start, message: str(payload, "session_name"))
         case "session_info_changed":
-            return .emit(kind: .title, message: str(payload, "title"))
+            return .emit(kind: .title, message: str(payload, "session_name"))
         case "agent_start":
             return .emit(kind: .working)
         case "message_start":
             return .emit(kind: .working, message: str(payload, "prompt"))
         case "tool_execution_start":
-            return .emit(kind: .status, tool: str(payload, "tool_name"), message: str(payload, "target"))
+            return .emit(kind: .status, tool: str(payload, "tool_name"), message: target())
         case "tool_execution_end":
-            let isErr = bool(payload, "is_error")
             var meta = EventMeta()
             meta.exitCodeKnown = true
-            if isErr { meta.errorDetail = optStr(payload, "error") }
-            return .emit(kind: .tool, tool: str(payload, "tool_name"), isError: isErr, meta: meta, message: str(payload, "target"))
+            meta.durationMs = int64(payload, "duration_ms")
+            return .emit(kind: .tool, tool: str(payload, "tool_name"), isError: bool(payload, "is_error"), meta: meta, message: target())
         case "ui_prompt_start":
+            // As Pi's own reporter says it: a confirm is an approval; a select, input or editor is a question.
             let kind = str(payload, "kind").lowercased()
-            if kind == "custom" { return .ignore(reason: "non-blocking custom prompt") }
-            let mapped: EventKind = (kind == "input" || kind == "editor") ? .question : .permission
-            return .emit(kind: mapped, message: str(payload, "title"))
+            if kind == "custom" { return .ignore(reason: "a view that does not block") }
+            return .emit(kind: kind == "confirm" ? .permission : .question, message: str(payload, "title"))
         case "ui_prompt_end":
+            if str(payload, "kind").lowercased() == "custom" { return .ignore(reason: "a view that does not block") }
             return .emit(kind: .done)
         case "agent_settled":
             if bool(payload, "aborted") { return .emit(kind: .stopped) }

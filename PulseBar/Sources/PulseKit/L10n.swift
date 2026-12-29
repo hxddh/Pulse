@@ -115,6 +115,10 @@ package struct L10n: Sendable {
         if let commit = commitLabel(diff.commitState, count: diff.commitCount) {
             parts.append(commit)
         }
+        if !diff.sharedWith.isEmpty {
+            let peers = diff.sharedWith.joined(separator: isZh ? "、" : ", ")
+            parts.append(isZh ? "可能含 \(peers) 的改动" : "may include \(peers)’s")
+        }
         return parts.joined(separator: " · ")
     }
 
@@ -188,15 +192,14 @@ package struct L10n: Sendable {
     package var copiedAttachToast: String { isZh ? "已复制接入命令，粘贴到任意终端即可接入" : "Copied attach command — paste into any terminal" }
     package var summaryTab: String { isZh ? "简报" : "Brief" }
     package var diffTab: String { isZh ? "代码改动" : "Changes" }
-    package var terminalTab: String { isZh ? "实时终端" : "Live Terminal" }
-    package var expandReview: String { isZh ? "打开工作台" : "Workbench" }
+    package var expandReview: String { isZh ? "审阅" : "Review" }
     package var collapseReview: String { isZh ? "收起" : "Compact" }
     package var pinPanel: String { isZh ? "置顶固定" : "Pin" }
     package var unpinPanel: String { isZh ? "取消固定" : "Unpin" }
     package var settingsMenu: String { isZh ? "Pulse 设置…" : "Pulse Settings…" }
     package var quitMenu: String { isZh ? "退出 Pulse" : "Quit Pulse" }
     package var openPulse: String { isZh ? "打开快速弹窗" : "Open Quick Popover" }
-    package var openWorkbench: String { isZh ? "打开指挥台窗口" : "Open Workbench Window" }
+    package var openWorkbench: String { isZh ? "打开审阅窗口" : "Open Review Window" }
     package var jumpOldestWait: String { isZh ? "跳到最早等待" : "Jump to Oldest Wait" }
     package var mute30m: String { isZh ? "静音 30 分钟" : "Mute for 30 Minutes" }
     package var mute1h: String { isZh ? "静音 1 小时" : "Mute for 1 Hour" }
@@ -218,11 +221,11 @@ package struct L10n: Sendable {
     package var launchAtLogin: String { isZh ? "登录时自动打开" : "Launch at Login" }
     package var globalShortcut: String { isZh ? "全局快捷键开关面板" : "Toggle Pulse with Global Shortcut" }
     package var notifyLongTurns: String { isZh ? "长任务完成或出错时通知" : "Notify when turns finish or fail" }
-    package var transcriptEnrichment: String { isZh ? "只读本地会话补全与上下文监测" : "Read-only transcript enrichment & context %" }
+    package var transcriptEnrichment: String { isZh ? "从本地会话记录补全标题与结果" : "Fill in titles and results from local transcripts" }
     package var transcriptEnrichmentHint: String {
         isZh
-            ? "以只读方式解析 Claude/Codex 本地 JSONL，补全标题、静默报错、模型名与上下文窗口占用百分比。"
-            : "Reads local Claude/Codex JSONL files (read-only) to backfill titles, silent errors, model name, and context usage %."
+            ? "只读取 Claude/Codex 的本地会话记录，补全标题、最后的回复，以及没有报出来的错误。"
+            : "Reads local Claude/Codex transcripts (never writes them) for titles, last replies, and errors that were not reported."
     }
     package var connectAll: String { isZh ? "全部连接" : "Connect All" }
     package var disconnectAll: String { isZh ? "全部断开" : "Disconnect All" }
@@ -230,15 +233,19 @@ package struct L10n: Sendable {
     package var copyReport: String { isZh ? "复制诊断报告" : "Copy Diagnostics Report" }
     package var diagnosticsSection: String { isZh ? "诊断" : "Diagnostics" }
     package var releasesLink: String { isZh ? "版本发布…" : "Releases…" }
-    package var tier1Title: String { isZh ? "主力适配（Tier 1）" : "First-Class (Tier 1)" }
-    package var tier2Title: String { isZh ? "声明式扩展（Tier 2）" : "Declarative Profiles (Tier 2)" }
+    package var tier1Title: String { isZh ? "常用" : "Common" }
+    package var tier2Title: String { isZh ? "其他" : "Others" }
+    package func hunkCount(_ n: Int) -> String { isZh ? "\(n) 处改动" : (n == 1 ? "1 change" : "\(n) changes") }
     package var noWaitsSupported: String { isZh ? "不报告等待" : "Doesn't report waits" }
 
-    // v48 & v49 Cockpit Actions
+    // Results & history
     package var undoAction: String { isZh ? "撤销" : "Undo" }
     package var undoneToast: String { isZh ? "已撤销" : "Undone" }
     package var markedSeenToast: String { isZh ? "已验收" : "Marked seen" }
     package var dismissedToast: String { isZh ? "已忽略等待" : "Dismissed wait" }
+    package var sessionMovedOnToast: String {
+        isZh ? "会话已有新进展，旧结果仍在历史里" : "The session has moved on — the old result stays in history"
+    }
     package var restoreToInbox: String { isZh ? "放回待验收" : "Restore" }
     package func reviewedFoldLabel(_ count: Int) -> String {
         isZh ? "已验收历史 (\(count))" : "Reviewed History (\(count))"
@@ -266,21 +273,39 @@ package struct L10n: Sendable {
             : "Provides `pulse status [--json | --tmux]`, `pulse doctor`, and `pulse diff` for tmux, SketchyBar, and Raycast."
     }
 
-    // v49 Actionable Cockpit Copy
-    package var approveAction: String { isZh ? "批准" : "Approve" }
-    package var denyAction: String { isZh ? "拒绝" : "Deny" }
-    package var interruptAction: String { isZh ? "中止 Ctrl-C" : "Stop Ctrl-C" }
-    package var sendFollowUpPlaceholder: String { isZh ? "向该会话发送追问… (⌘↩)" : "Send follow-up to session… (⌘↩)" }
-    package var queueNextPlaceholder: String { isZh ? "排队下一条指令（本轮结束后自动发送）… (⌘↩)" : "Queue next prompt (auto-sent when turn finishes)… (⌘↩)" }
-    package var sendAction: String { isZh ? "发送" : "Send" }
-    package var queueAction: String { isZh ? "入队" : "Queue" }
-    package var stageFileAction: String { isZh ? "暂存" : "Stage" }
-    package var revertFileAction: String { isZh ? "安全回滚" : "Safe Revert" }
-    package var refreshDiffAction: String { isZh ? "刷新改动" : "Refresh Diff" }
-    package var spawnWorktreeAction: String { isZh ? "派生 Worktree" : "Spawn Worktree" }
     package var archiveSessionAction: String { isZh ? "归档隐藏" : "Archive" }
     package var groupByProjectLabel: String { isZh ? "按项目分组" : "Group by Project" }
     package var historySearchLabel: String { isZh ? "14 天历史检索" : "14-Day History Search" }
     package var currentPromptTitle: String { isZh ? "本轮指令" : "Turn Prompt" }
+
+    // What a turn changed
+    package func sharedChangesNotice(_ peers: [String]) -> String {
+        isZh
+            ? "\(peers.joined(separator: "、")) 同时在这个目录工作，下面可能有它的改动"
+            : "\(peers.joined(separator: ", ")) worked in this folder too — some changes may be theirs"
+    }
+    package var lateChangesNotice: String {
+        isZh ? "这份改动是后来读取的，可能包含这一轮之后的修改" : "Read after the turn ended — it may include later changes"
+    }
+    package var truncatedChangesNotice: String {
+        isZh ? "改动太多，只显示了前面一部分" : "Too much to show in full — only the first part is here"
+    }
+    package var readingChanges: String { isZh ? "正在读取改动…" : "Reading changes…" }
+    package var noChanges: String { isZh ? "这一轮没有改动文件" : "This turn changed no files" }
+    package var turnStillRunning: String { isZh ? "这一轮还没结束，结束后会显示改动" : "Changes appear when this turn ends" }
+    package var nothingToReview: String {
+        isZh ? "没有待验收的结果；看过的在历史里" : "No result to review — reviewed ones are in history"
+    }
+    package var changesNotRecorded: String { isZh ? "这一轮的代码改动没有记录" : "No changes were recorded for this turn" }
+    package var changesStartUnknown: String {
+        isZh ? "没有看到这一轮是什么时候开始的，分不清哪些是它改的" : "Pulse did not see this turn start, so it cannot tell which changes are its own"
+    }
+    package var changesUnreadable: String {
+        isZh ? "这里不是 Git 仓库，或者没能完整读取" : "Not a Git repository, or it could not be read in full"
+    }
+    package var readChangesNow: String { isZh ? "现在读取" : "Read Now" }
+    package var readChangesNowHint: String {
+        isZh ? "可能会包含这一轮之后的修改。" : "This may include changes made after the turn."
+    }
     package var commitsTitle: String { isZh ? "本轮提交" : "Commits" }
 }

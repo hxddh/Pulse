@@ -2,9 +2,8 @@ import AppKit
 import PulseKit
 import SwiftUI
 
-/// Fast 420pt Quick-Glance & Quick-Approve Popover hosted inside `NSGlassEffectView`.
-/// Designed for sub-second triage (approve permissions, scan status, jump to terminal,
-/// or launch the full resizable Workbench window). Zero nested glass-on-glass stacking.
+/// Fast 420pt popover hosted inside `NSGlassEffectView`: scan what finished and what waits, jump to the
+/// terminal, or open the review window. Zero nested glass-on-glass stacking.
 package struct InboxView: View {
     @Bindable var store: AppStore
     @FocusState private var filterFocused: Bool
@@ -210,16 +209,12 @@ package struct InboxView: View {
                     PopoverSessionRow(
                         item: item,
                         isSelected: store.selectedItem?.record.key == item.record.key,
-                        pendingDecision: store.pendingDecisions[item.record.key],
-                        queuedPrompt: store.queuedPrompts[item.record.key],
                         rowNotice: store.rowNotice?.key == item.record.key ? store.rowNotice?.text : nil,
                         l10n: store.l10n,
                         onSelect: { store.select(item.record.key) },
                         onOpenWorkbench: { store.openInWorkbench(key: item.record.key, tab: nil) },
                         onJump: { store.jumpToSession(item) },
-                        onDismissOrSeen: { store.dismissOrMarkSeen(item.record.key) },
-                        onApprove: { store.approveDecision(for: item.record.key) },
-                        onDeny: { store.denyDecision(for: item.record.key) }
+                        onDismissOrSeen: { store.dismissOrMarkSeen(item.record.key) }
                     )
                 }
 
@@ -331,7 +326,7 @@ package struct InboxView: View {
         return VStack(spacing: 0) {
             Divider().opacity(0.3)
             HStack(spacing: 10) {
-                Text(l.isZh ? "Space 工作台 · ↩ 跳转 · ⌘D 验收" : "Space Workbench · ↩ Jump · ⌘D Seen")
+                Text(l.isZh ? "Space 审阅 · ↩ 跳转 · ⌘D 验收" : "Space Review · ↩ Jump · ⌘D Seen")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
                 Spacer()
@@ -372,21 +367,17 @@ package struct InboxView: View {
     }
 }
 
-// MARK: - Clean 3-Line Quick-Glance Row with Inline Approve/Deny
+// MARK: - 3-Line Row
 
 private struct PopoverSessionRow: View {
     let item: InboxItem
     let isSelected: Bool
-    let pendingDecision: DecisionRequest?
-    let queuedPrompt: QueuedPrompt?
     let rowNotice: String?
     let l10n: L10n
     let onSelect: () -> Void
     let onOpenWorkbench: () -> Void
     let onJump: () -> Void
     let onDismissOrSeen: () -> Void
-    let onApprove: () -> Void
-    let onDeny: () -> Void
 
     @State private var isHovered = false
 
@@ -427,31 +418,9 @@ private struct PopoverSessionRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                if let ctx = rec.contextPercent {
-                    Text("\(ctx)%")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(ctx >= 80 ? Color.orange : Color.secondary)
-                }
-                if queuedPrompt != nil {
-                    Text(l10n.isZh ? "已排队" : "Queued")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Color.purple.opacity(0.15), in: Capsule())
-                        .foregroundStyle(.purple)
-                }
                 Spacer(minLength: 4)
 
-                if pendingDecision != nil {
-                    Button(l10n.approveAction, action: onApprove)
-                        .buttonStyle(.borderedProminent)
-                        .tint(.green)
-                        .controlSize(.mini)
-                    Button(l10n.denyAction, action: onDeny)
-                        .buttonStyle(.bordered)
-                        .tint(.red)
-                        .controlSize(.mini)
-                } else if isHovered || isSelected {
+                if isHovered || isSelected {
                     Button {
                         onOpenWorkbench()
                     } label: {
@@ -516,9 +485,6 @@ private struct PopoverSessionRow: View {
     }
 
     private var rowBackground: Color {
-        if pendingDecision != nil {
-            return Color.red.opacity(isSelected ? 0.14 : 0.08)
-        }
         if isSelected {
             return Color.accentColor.opacity(0.12)
         }

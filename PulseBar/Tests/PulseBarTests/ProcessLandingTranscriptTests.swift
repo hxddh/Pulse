@@ -154,7 +154,7 @@ struct ProcessLandingTranscriptTests {
             unifiedPatch: "diff --git a/App.swift b/App.swift\n@@ -1 +1,3 @@\n+hello\n",
             capturedAtMs: t0 + 1000
         )
-        try store.saveDiff(diff, forKey: key)
+        try store.saveDiff(diff, forKey: key, endedAtMs: t0 + 1000)
 
         let doctorOut = StatusCLI.renderDoctor(directory: dataDir, nowMs: t0 + 5000)
         #expect(doctorOut.contains("Pulse Doctor"))

@@ -1,0 +1,332 @@
+{
+  "about": "What each hook payload in this folder becomes when pulse-hook reads it: the event's kind, or ignored. A file is <agent>/<event>[@variant].json: the JSON pulse-hook gets on stdin — from the agent itself, or, for Pi and OpenCode, from the module Pulse installs (scripts/js_adapters_test.mjs checks what those modules send for each vendor event). Rebuilt from each vendor's own source and documentation (docs/vendor-formats.json), not captured from a live run. `fields` pins what is read out of it. Read by VendorFormatTests.",
+  "expected": {
+    "claude/Notification": "permission",
+    "claude/Notification@agent_needs_input": "ignored",
+    "claude/Notification@elicitation_dialog": "question",
+    "claude/Notification@idle_prompt": "idle",
+    "claude/PermissionDenied": "status",
+    "claude/PermissionRequest": "permission",
+    "claude/PermissionRequest@dontAsk": "ignored",
+    "claude/PermissionRequest@question": "question",
+    "claude/PostCompact": "status",
+    "claude/PostCompact@manual": "ignored",
+    "claude/PostToolUse": "tool",
+    "claude/PostToolUse@Skill": "tool",
+    "claude/PostToolUse@TodoWrite": "tool",
+    "claude/PostToolUse@cursor": "ignored",
+    "claude/PostToolUse@mcp": "tool",
+    "claude/PostToolUseFailure": "tool",
+    "claude/PostToolUseFailure@interrupt": "stopped",
+    "claude/PreToolUse": "status",
+    "claude/SessionEnd": "end",
+    "claude/SessionStart": "start",
+    "claude/SessionStart@cursor-cli": "ignored",
+    "claude/SessionStart@named": "start",
+    "claude/Stop": "turn",
+    "claude/Stop@vscode": "ignored",
+    "claude/StopFailure": "failed",
+    "claude/SubagentStart": "start",
+    "claude/SubagentStop": "turn",
+    "claude/UserPromptSubmit": "working",
+    "claude/UserPromptSubmit@named": "working",
+    "codex/Interrupt": "stopped",
+    "codex/PostCompact": "status",
+    "codex/PostCompact@manual": "ignored",
+    "codex/PostToolUse": "tool",
+    "codex/PostToolUse@apply_patch": "tool",
+    "codex/PostToolUse@update_plan": "tool",
+    "codex/SessionEnd": "end",
+    "codex/SessionStart": "start",
+    "codex/Stop": "turn",
+    "codex/SubagentStart": "start",
+    "codex/SubagentStop": "turn",
+    "codex/UserPromptSubmit": "working",
+    "copilot/agentStop": "turn",
+    "copilot/errorOccurred": "status",
+    "copilot/errorOccurred@unrecoverable": "failed",
+    "copilot/notification": "permission",
+    "copilot/notification@agent_idle": "ignored",
+    "copilot/notification@elicitation_dialog": "question",
+    "copilot/postToolUse": "tool",
+    "copilot/postToolUseFailure": "tool",
+    "copilot/preCompact": "status",
+    "copilot/sessionEnd": "end",
+    "copilot/sessionStart": "start",
+    "copilot/subagentStart": "status",
+    "copilot/userPromptSubmitted": "working",
+    "cursor/afterAgentResponse": "tool",
+    "cursor/afterFileEdit": "tool",
+    "cursor/afterMCPExecution": "tool",
+    "cursor/afterShellExecution": "tool",
+    "cursor/beforeSubmitPrompt": "working",
+    "cursor/postToolUseFailure": "tool",
+    "cursor/postToolUseFailure@interrupt": "stopped",
+    "cursor/sessionEnd": "end",
+    "cursor/sessionEnd@error": "end",
+    "cursor/sessionStart": "start",
+    "cursor/stop": "turn",
+    "cursor/stop@aborted": "stopped",
+    "cursor/stop@error": "failed",
+    "droid/Notification": "permission",
+    "droid/Notification@elicitation_dialog": "question",
+    "droid/Notification@idle_prompt": "idle",
+    "droid/PostToolUse": "tool",
+    "droid/PostToolUse@Create": "tool",
+    "droid/PostToolUse@mcp": "tool",
+    "droid/SessionEnd": "end",
+    "droid/SessionStart": "start",
+    "droid/SessionStart@subagent": "start",
+    "droid/Stop": "turn",
+    "droid/SubagentStop": "turn",
+    "droid/UserPromptSubmit": "working",
+    "opencode/form.cancelled": "done",
+    "opencode/form.created": "question",
+    "opencode/form.replied": "done",
+    "opencode/message.part.updated": "working",
+    "opencode/message.part.updated@done": "tool",
+    "opencode/message.part.updated@running": "status",
+    "opencode/message.part.updated@skill": "status",
+    "opencode/message.part.updated@subagent": "tool",
+    "opencode/permission.asked": "permission",
+    "opencode/permission.replied": "done",
+    "opencode/permission.replied@pending": "ignored",
+    "opencode/question.asked": "question",
+    "opencode/question.rejected": "done",
+    "opencode/question.replied": "done",
+    "opencode/session.compacted": "status",
+    "opencode/session.compaction.ended": "status",
+    "opencode/session.created": "start",
+    "opencode/session.deleted": "end",
+    "opencode/session.error": "failed",
+    "opencode/session.error@aborted": "stopped",
+    "opencode/session.execution.failed": "failed",
+    "opencode/session.execution.interrupted": "stopped",
+    "opencode/session.execution.started": "working",
+    "opencode/session.execution.succeeded": "turn",
+    "opencode/session.idle": "turn",
+    "opencode/session.inbox.enqueued": "working",
+    "opencode/session.renamed": "title",
+    "opencode/session.retry.scheduled": "status",
+    "opencode/session.status": "status",
+    "opencode/session.status@idle": "ignored",
+    "opencode/session.tool.called": "status",
+    "opencode/session.tool.failed": "tool",
+    "opencode/session.tool.success": "tool",
+    "opencode/session.updated": "title",
+    "opencode/session.updated@archived": "end",
+    "opencode/todo.updated": "status",
+    "pi/agent_settled": "turn",
+    "pi/agent_settled@aborted": "stopped",
+    "pi/agent_settled@error": "failed",
+    "pi/agent_start": "working",
+    "pi/message_start": "working",
+    "pi/session_info_changed": "title",
+    "pi/session_shutdown": "end",
+    "pi/session_start": "start",
+    "pi/tool_execution_end": "tool",
+    "pi/tool_execution_start": "status",
+    "pi/ui_prompt_end": "done",
+    "pi/ui_prompt_start": "permission",
+    "pi/ui_prompt_start@custom": "ignored",
+    "pi/ui_prompt_start@select": "question",
+    "qwen/Notification": "permission",
+    "qwen/Notification@auth_success": "ignored",
+    "qwen/Notification@idle_prompt": "idle",
+    "qwen/PermissionDenied": "status",
+    "qwen/PermissionRequest": "permission",
+    "qwen/PostCompact": "status",
+    "qwen/PostCompact@manual": "ignored",
+    "qwen/PostToolUse": "tool",
+    "qwen/PostToolUse@mcp": "tool",
+    "qwen/PostToolUseFailure": "tool",
+    "qwen/PostToolUseFailure@interrupt": "stopped",
+    "qwen/SessionEnd": "end",
+    "qwen/SessionStart": "start",
+    "qwen/Stop": "turn",
+    "qwen/StopFailure": "failed",
+    "qwen/SubagentStart": "start",
+    "qwen/SubagentStop": "turn",
+    "qwen/UserPromptSubmit": "working"
+  },
+  "fields": {
+    "claude/PostToolUse": {
+      "tool": "Bash",
+      "took": "4187",
+      "message": "swift test --filter LoginTests"
+    },
+    "claude/PostToolUse@Skill": {
+      "tool": "Skill",
+      "message": "review"
+    },
+    "claude/PostToolUse@TodoWrite": {
+      "tool": "TodoWrite",
+      "plan": "1/3",
+      "planNow": "Fix the token refresh"
+    },
+    "claude/PostToolUse@mcp": {
+      "tool": "github · create_issue"
+    },
+    "claude/PostToolUseFailure": {
+      "tool": "Bash",
+      "err": "1",
+      "took": "2210",
+      "error": "Exit code 1 src/login.ts: 2 problems"
+    },
+    "claude/PreToolUse": {
+      "tool": "Bash",
+      "message": "swift test --filter LoginTests"
+    },
+    "claude/SessionEnd": {
+      "why": "exitAtPrompt"
+    },
+    "claude/SessionStart": {
+      "message": ""
+    },
+    "claude/SessionStart@named": {
+      "message": "Login rewrite"
+    },
+    "claude/SubagentStart": {
+      "sub": "agent_7f3a"
+    },
+    "claude/SubagentStop": {
+      "sub": "agent_7f3a"
+    },
+    "claude/UserPromptSubmit@named": {
+      "message": "Now the refresh path",
+      "name": "Login rewrite"
+    },
+    "codex/PostCompact": {
+      "message": "compacted"
+    },
+    "codex/PostToolUse": {
+      "tool": "Bash"
+    },
+    "codex/PostToolUse@apply_patch": {
+      "tool": "apply_patch",
+      "message": "upload.rs, retry.rs, legacy.rs"
+    },
+    "codex/PostToolUse@update_plan": {
+      "tool": "update_plan",
+      "message": "",
+      "plan": "1/3",
+      "planNow": "Add a retry with backoff"
+    },
+    "codex/SessionEnd": {
+      "why": "exitAtPrompt"
+    },
+    "codex/SubagentStart": {
+      "sub": "thread-2"
+    },
+    "codex/SubagentStop": {
+      "sub": "thread-2"
+    },
+    "copilot/errorOccurred": {
+      "message": "recoverable error"
+    },
+    "copilot/postToolUseFailure": {
+      "tool": "bash",
+      "err": "1",
+      "error": "exit 1 2 lint errors"
+    },
+    "copilot/subagentStart": {
+      "sub": ""
+    },
+    "cursor/afterFileEdit": {
+      "tool": "Edit"
+    },
+    "cursor/afterMCPExecution": {
+      "tool": "search_issues"
+    },
+    "cursor/afterShellExecution": {
+      "tool": "Shell"
+    },
+    "cursor/beforeSubmitPrompt": {
+      "message": "Refactor the auth middleware"
+    },
+    "cursor/postToolUseFailure": {
+      "tool": "shell",
+      "err": "1",
+      "took": "30000",
+      "message": "npm run e2e",
+      "error": "Command timed out after 30s"
+    },
+    "cursor/sessionEnd@error": {
+      "why": "error"
+    },
+    "droid/PostToolUse": {
+      "tool": "Execute",
+      "message": "npm test"
+    },
+    "droid/PostToolUse@Create": {
+      "tool": "Create"
+    },
+    "droid/PostToolUse@mcp": {
+      "tool": "linear · create_issue",
+      "message": ""
+    },
+    "droid/SessionEnd": {
+      "why": "exitAtPrompt"
+    },
+    "opencode/message.part.updated": {
+      "message": "Move the cache to Redis"
+    },
+    "opencode/message.part.updated@done": {
+      "tool": "bash",
+      "took": "1500"
+    },
+    "opencode/message.part.updated@skill": {
+      "tool": "skill",
+      "message": "review"
+    },
+    "opencode/message.part.updated@subagent": {
+      "tool": "read",
+      "sub": "ses_child",
+      "took": "20"
+    },
+    "opencode/permission.asked": {
+      "tool": "bash"
+    },
+    "opencode/session.updated@archived": {
+      "why": "archived"
+    },
+    "opencode/todo.updated": {
+      "message": "Move reads to Redis",
+      "plan": "1/3",
+      "planNow": "Move reads to Redis"
+    },
+    "pi/session_shutdown": {
+      "why": "quit"
+    },
+    "pi/tool_execution_end": {
+      "tool": "bash",
+      "took": "1834"
+    },
+    "qwen/PostCompact": {
+      "message": "compacted"
+    },
+    "qwen/PostToolUse": {
+      "tool": "run_shell_command",
+      "took": "3120",
+      "message": "npm test -- login"
+    },
+    "qwen/PostToolUse@mcp": {
+      "tool": "linear · create_issue"
+    },
+    "qwen/PostToolUseFailure": {
+      "tool": "run_shell_command",
+      "err": "1",
+      "took": "2210",
+      "error": "Command exited with code 1 more"
+    },
+    "qwen/SessionEnd": {
+      "why": "exitAtPrompt"
+    },
+    "qwen/StopFailure": {
+      "message": "Rate limit exceeded"
+    },
+    "qwen/SubagentStart": {
+      "sub": "sub-7f3a"
+    }
+  }
+}
