@@ -233,8 +233,9 @@ package struct L10n: Sendable {
     package var copyReport: String { isZh ? "复制诊断报告" : "Copy Diagnostics Report" }
     package var diagnosticsSection: String { isZh ? "诊断" : "Diagnostics" }
     package var releasesLink: String { isZh ? "版本发布…" : "Releases…" }
-    package var tier1Title: String { isZh ? "主力适配（Tier 1）" : "First-Class (Tier 1)" }
-    package var tier2Title: String { isZh ? "声明式扩展（Tier 2）" : "Declarative Profiles (Tier 2)" }
+    package var tier1Title: String { isZh ? "常用" : "Common" }
+    package var tier2Title: String { isZh ? "其他" : "Others" }
+    package func hunkCount(_ n: Int) -> String { isZh ? "\(n) 处改动" : (n == 1 ? "1 change" : "\(n) changes") }
     package var noWaitsSupported: String { isZh ? "不报告等待" : "Doesn't report waits" }
 
     // Results & history

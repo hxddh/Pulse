@@ -173,8 +173,47 @@ enum Capture {
         ) else { throw Failed(description: "no bitmap for \(name)") }
         bitmap.size = size
         view.cacheDisplay(in: view.bounds, to: bitmap)
+        if name.contains("diff") { try requireCode(in: view, bitmap, name) }
+        let file = directory.appendingPathComponent("\(name).png")
         guard let png = bitmap.representation(using: .png, properties: [:]) else { throw Failed(description: "no PNG for \(name)") }
-        try png.write(to: directory.appendingPathComponent("\(name).png"))
-        print("\(name).png \(Int(size.width))x\(Int(size.height))")
+        try png.write(to: file)
+        // Glass is composed by the window server, so the views draw it blank. Where this process may already
+        // read the screen (it never asks), the window as composed takes the drawing's place.
+        var source = "drawn"
+        if CGPreflightScreenCaptureAccess() {
+            let composed = directory.appendingPathComponent(".composed.png")
+            let done = ProcessIO.run(
+                executable: "/usr/sbin/screencapture", arguments: ["-x", "-o", "-l\(window.windowNumber)", composed.path],
+                environment: ["PATH": "/usr/bin:/bin"], timeout: 20
+            )
+            if done?.status == 0, FileManager.default.fileExists(atPath: composed.path) {
+                _ = try FileManager.default.replaceItemAt(file, withItemAt: composed)
+                source = "composed"
+            }
+        }
+        print("\(name).png \(Int(size.width))x\(Int(size.height)) \(source)")
+    }
+
+    /// The code itself must be on screen, not only its line numbers.
+    private static func requireCode(in root: NSView, _ bitmap: NSBitmapImageRep, _ name: String) throws {
+        func textView(_ view: NSView) -> NSTextView? {
+            if let text = view as? NSTextView, text.enclosingScrollView?.verticalRulerView != nil { return text }
+            for child in view.subviews { if let found = textView(child) { return found } }
+            return nil
+        }
+        guard let clip = textView(root)?.enclosingScrollView?.contentView else { throw Failed(description: "no code view in \(name)") }
+        let area = clip.convert(clip.bounds, to: root)
+        let top = root.isFlipped ? area.minY : root.bounds.height - area.maxY
+        var inked = 0
+        for y in stride(from: Int(top * 2), to: Int((top + area.height) * 2), by: 2) {
+            for x in stride(from: Int(area.minX * 2) + 20, to: Int(area.maxX * 2), by: 2) {
+                guard let color = bitmap.colorAt(x: x, y: y), color.alphaComponent > 0.5 else { continue }
+                let parts = [color.redComponent, color.greenComponent, color.blueComponent]
+                let light = parts.reduce(0, +) / 3
+                // Text: far from the paper in either appearance (rows are only tinted).
+                if NSApp.effectiveAppearance.name == .darkAqua ? light > 0.6 : light < 0.4 { inked += 1 }
+            }
+        }
+        guard inked > 500 else { throw Failed(description: "the code is blank in \(name) (\(inked) dark points in \(area))") }
     }
 }

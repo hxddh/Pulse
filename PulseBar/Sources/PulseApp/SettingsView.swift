@@ -73,7 +73,6 @@ private struct SettingsRootView: View {
                 .tabItem { Label(l.tabAbout, systemImage: "info.circle") }
                 .tag(2)
         }
-        .padding(16)
         .frame(minWidth: 540, minHeight: 500)
     }
 

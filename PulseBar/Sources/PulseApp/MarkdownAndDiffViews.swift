@@ -931,6 +931,9 @@ private final class DiffLineNumberRulerView: NSRulerView {
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         self.clientView = textView
         self.ruleThickness = 78
+        // Views do not clip by default since macOS 14, and the ruler is asked to draw past its own edge:
+        // unclipped, its background would cover the code beside it.
+        self.clipsToBounds = true
     }
 
     @available(*, unavailable)
@@ -944,7 +947,7 @@ private final class DiffLineNumberRulerView: NSRulerView {
 
     override func drawHashMarksAndLabels(in rect: NSRect) {
         NSColor.textBackgroundColor.setFill()
-        rect.fill()
+        rect.intersection(bounds).fill()
 
         // Right border separator
         NSColor.separatorColor.withAlphaComponent(0.45).setFill()

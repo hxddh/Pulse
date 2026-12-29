@@ -669,8 +669,8 @@ package struct WorkbenchView: View {
                 Spacer()
 
                 if store.diffHunkTotal > 0 {
-                    Text(store.diffHunkCurrent > 0 ? "\(store.diffHunkCurrent) / \(store.diffHunkTotal)" : "\(store.diffHunkTotal) hunks")
-                        .font(.system(size: 11, design: .monospaced))
+                    Text(store.diffHunkCurrent > 0 ? "\(store.diffHunkCurrent) / \(store.diffHunkTotal)" : l.hunkCount(store.diffHunkTotal))
+                        .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
 
