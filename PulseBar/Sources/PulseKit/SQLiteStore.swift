@@ -127,7 +127,7 @@ package final class SQLiteStore: @unchecked Sendable {
 
     /// Runs `body`; once more on a new file when the one it met is damaged, or is no longer the log.
     private func healing<T>(_ body: () throws -> T) throws -> T {
-        try lock.withLock {
+        try lock.withLockUnchecked {
             if db == nil || fileID() != openedFile { try openUnlocked() }
             do {
                 return try body()
