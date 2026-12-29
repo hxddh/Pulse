@@ -56,6 +56,7 @@ package struct WorkbenchView: View {
                 .id(item.record.key)
         } else {
             ContentUnavailableView(store.l10n.emptyTitle, systemImage: "tray", description: Text(store.l10n.emptySubtitle))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
