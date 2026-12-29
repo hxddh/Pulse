@@ -1088,7 +1088,6 @@ package struct CustomShortcut: Equatable, Hashable, Codable, Sendable {
 }
 
 package struct PulseSettings: Equatable, Codable, Sendable {
-    package var launchAtLogin: Bool
     package var shortcutEnabled: Bool
     package var shortcut: ShortcutPreset
     package var customShortcut: CustomShortcut?
@@ -1105,7 +1104,6 @@ package struct PulseSettings: Equatable, Codable, Sendable {
     package var groupByProject: Bool
 
     package init(
-        launchAtLogin: Bool = false,
         shortcutEnabled: Bool = true,
         shortcut: ShortcutPreset = .ctrlOptCmdP,
         customShortcut: CustomShortcut? = nil,
@@ -1121,7 +1119,6 @@ package struct PulseSettings: Equatable, Codable, Sendable {
         preferredEditorBundle: String = "",
         groupByProject: Bool = false
     ) {
-        self.launchAtLogin = launchAtLogin
         self.shortcutEnabled = shortcutEnabled
         self.shortcut = shortcut
         self.customShortcut = customShortcut
@@ -1139,14 +1136,13 @@ package struct PulseSettings: Equatable, Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case launchAtLogin, shortcutEnabled, shortcut, customShortcut, notifyLongTurns, longTurnThresholdSec,
+        case shortcutEnabled, shortcut, customShortcut, notifyLongTurns, longTurnThresholdSec,
              notifySound, notifyFailureSound, quietUntilMs, dismissedSetup, transcriptEnrichment,
              panelPinned, workbenchPinned, preferredEditorBundle, groupByProject
     }
 
     package init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
         shortcutEnabled = try c.decodeIfPresent(Bool.self, forKey: .shortcutEnabled) ?? true
         shortcut = try c.decodeIfPresent(ShortcutPreset.self, forKey: .shortcut) ?? .ctrlOptCmdP
         customShortcut = try c.decodeIfPresent(CustomShortcut.self, forKey: .customShortcut)

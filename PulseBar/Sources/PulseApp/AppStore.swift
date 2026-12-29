@@ -613,7 +613,7 @@ package final class AppStore {
         advanceSelectionAfterAction(actedOn: key)
         reproject(nowMs: now)
         saveSnapshotAsync()
-        showToast(l10n.isZh ? "已归档会话" : "Session archived", allowUndo: true)
+        showToast(l10n.isZh ? "已收起" : "Put away", allowUndo: true)
     }
 
     package func undoLastAction() {
@@ -946,15 +946,15 @@ package final class AppStore {
         let dir = directory
         Task {
             guard FileManager.default.isExecutableFile(atPath: launcher.path) else {
-                connectionTestResult = l10n.isZh ? "尚未安装启动器，请先连接任意 Agent" : "Launcher not installed yet — connect an agent first"
+                connectionTestResult = l10n.isZh ? "还没有连接任何 Agent" : "No agent is connected yet"
                 return
             }
             let out = await AsyncProcess.run(executableURL: launcher, arguments: ["--ping"], timeoutSeconds: 3.0)
             let pingFile = dir.appendingPathComponent("hook-ping")
             if out.status == 0 && FileManager.default.fileExists(atPath: pingFile.path) {
-                connectionTestResult = l10n.isZh ? "连接正常——Hook 可到达 Pulse" : "Connected — hook reaches Pulse"
+                connectionTestResult = l10n.isZh ? "正常，Pulse 收得到消息" : "Working: Pulse gets their messages"
             } else {
-                connectionTestResult = l10n.isZh ? "Hook 无法到达 Pulse，请把 Pulse 放入「应用程序」" : "Hook could not reach Pulse — move Pulse to Applications"
+                connectionTestResult = l10n.isZh ? "收不到消息，请把 Pulse 放进「应用程序」文件夹再试" : "No message arrived. Move Pulse to Applications and try again"
             }
         }
     }
