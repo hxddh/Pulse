@@ -30,8 +30,6 @@ package struct InboxView: View {
             footer
         }
         .frame(width: 420)
-        .onChange(of: store.isFiltering) { _, active in if active { searchFocused = true } }
-        .onChange(of: searchFocused) { _, focused in store.isFiltering = focused }
     }
 
     // MARK: - Header
@@ -94,7 +92,10 @@ package struct InboxView: View {
         .background(.quaternary, in: Capsule())
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
-        .onAppear { searchFocused = true }
+        // Focus asked for before the field is in its window is refused, and the refusal would end the search.
+        .onAppear { Task { searchFocused = true } }
+        .onChange(of: store.isFiltering) { _, active in if active { searchFocused = true } }
+        .onChange(of: searchFocused) { _, focused in store.isFiltering = focused }
     }
 
     // MARK: - First Run

@@ -40,6 +40,8 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
     package func open(anchoredTo button: NSStatusBarButton?, selectKey: SessionKey?) {
         anchorButton = button ?? anchorButton
         store.popoverKey = selectKey
+        // A glance shows everything, whatever the review window was searching for.
+        if !isVisible { store.clearFilter() }
 
         let panel = ensurePanel()
         previousApp = NSWorkspace.shared.frontmostApplication

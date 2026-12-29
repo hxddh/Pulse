@@ -30,7 +30,9 @@ package final class AppStore {
     package var quietExpanded: Bool = false
     package var reviewedExpanded: Bool = false
     package var windowHistoryExpanded: Bool = true
+    /// The cursor is in the search: the popover's, and the review window's.
     package var isFiltering: Bool = false
+    package var isWindowFiltering: Bool = false
     /// One search, over live sessions and history alike.
     package var filterText: String = "" {
         didSet { if filterText != oldValue { loadHistory() } }
@@ -339,6 +341,7 @@ package final class AppStore {
     package func clearFilter() {
         filterText = ""
         isFiltering = false
+        isWindowFiltering = false
     }
 
     package func togglePinned() {
@@ -785,7 +788,7 @@ package final class AppStore {
             case "f":
                 // In the code, ⌘F finds in the code.
                 if text?.usesFindBar == true { return false }
-                isFiltering = true
+                if inWorkbench { isWindowFiltering = true } else { isFiltering = true }
             case "d":
                 if let item, !inWorkbench || selectedReviewed == nil { dismissOrMarkSeen(item.record.key) }
             case "y":
@@ -804,7 +807,7 @@ package final class AppStore {
 
         switch event.keyCode {
         case 53: // Esc
-            if isFiltering || !filterText.isEmpty {
+            if (inWorkbench ? isWindowFiltering : isFiltering) || !filterText.isEmpty {
                 clearFilter()
                 event.window?.makeFirstResponder(nil)
                 return true
@@ -829,7 +832,7 @@ package final class AppStore {
         // Chinese input types its own marks on the same keys.
         switch event.characters {
         case "/", "、":
-            isFiltering = true
+            if inWorkbench { isWindowFiltering = true } else { isFiltering = true }
         case "]", "】", "」":
             guard inWorkbench, activeTab == .diff else { return false }
             jumpDiffHunk(delta: 1)

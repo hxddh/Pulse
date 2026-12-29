@@ -119,8 +119,8 @@ package struct WorkbenchSidebar: View {
         }
         .searchable(text: $store.filterText, placement: .sidebar, prompt: l.filterPlaceholder)
         .searchFocused($searchFocused)
-        .onChange(of: store.isFiltering) { _, active in searchFocused = active }
-        .onChange(of: searchFocused) { _, focused in store.isFiltering = focused }
+        .onChange(of: store.isWindowFiltering) { _, active in searchFocused = active }
+        .onChange(of: searchFocused) { _, focused in store.isWindowFiltering = focused }
     }
 
     private func live(_ item: InboxItem) -> some View {
