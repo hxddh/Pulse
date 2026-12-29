@@ -308,6 +308,7 @@ enum Capture {
         )
         window.isReleasedWhenClosed = false
         window.titleVisibility = .hidden
+        (content as? NSHostingController<WorkbenchView>)?.sizingOptions = []
         window.contentViewController = content
         window.setContentSize(size)
         window.makeKeyAndOrderFront(nil)

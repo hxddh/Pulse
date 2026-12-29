@@ -26,8 +26,10 @@ package struct InboxView: View {
             } else {
                 sessions
             }
-            Divider()
-            footer
+            if store.popoverItem != nil || store.toastMessage != nil {
+                Divider()
+                footer
+            }
         }
         .frame(width: 420)
     }

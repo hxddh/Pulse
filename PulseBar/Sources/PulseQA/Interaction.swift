@@ -88,6 +88,15 @@ enum Interaction {
         try await press(53)
         try await check(store.filterText.isEmpty && review.isVisible, "Esc clears the search and leaves the window open")
 
+        // At its smallest, the window keeps its size whatever page is in it.
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.minSize.width == 880 }) else {
+            throw Failed(description: "no review window")
+        }
+        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: true)
+        if let ready = store.projection.items.first(where: \.record.status.isReady) { store.select(ready.record.key, tab: .diff) }
+        try await Task.sleep(for: .milliseconds(700))
+        try await check(window.frame.width == 880, "the review window stays as wide as it was made (\(window.frame.width))")
+
         // Only what is in front of the person counts as shown to them.
         if NSApp.isActive {
             try await check(store.resultsOnScreen, "the window in front shows results")

@@ -375,7 +375,7 @@ package struct L10n: Sendable {
     package var notifyWhenDone: String { isZh ? "做完时通知" : "Notify When Done" }
     package func notifyAfter(seconds: Int) -> String {
         guard let time = durationText(ms: Int64(seconds) * 1000) else { return isZh ? "每一次" : "Every Time" }
-        return isZh ? "超过 \(time)的" : "After \(time)"
+        return isZh ? "超过\(time)的" : "After \(time)"
     }
     package var never: String { isZh ? "不通知" : "Never" }
     package var notifySoundLabel: String { isZh ? "等你回答或出错时发出声音" : "Sound When One Waits or Fails" }

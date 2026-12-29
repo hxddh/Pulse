@@ -216,18 +216,20 @@ private struct SettingsRootView: View {
         return TimelineView(.periodic(from: .now, by: 30)) { context in
             let nowMs = Int64(context.date.timeIntervalSince1970 * 1000)
             Form {
-                Section {
-                    ForEach(store.connections.filter(isHere)) { agentRow($0, nowMs: nowMs) }
-                } header: {
-                    HStack {
-                        Text(l.agentsHere)
-                        Spacer()
-                        Button(l.connectAll) { store.connectAllPresent() }
-                            .controlSize(.small)
-                            .disabled(store.isInstallingHooks)
+                if store.connections.contains(where: isHere) {
+                    Section {
+                        ForEach(store.connections.filter(isHere)) { agentRow($0, nowMs: nowMs) }
+                    } header: {
+                        HStack {
+                            Text(l.agentsHere)
+                            Spacer()
+                            Button(l.connectAll) { store.connectAllPresent() }
+                                .controlSize(.small)
+                                .disabled(store.isInstallingHooks)
+                        }
+                    } footer: {
+                        if let problem = store.connectionProblem { warning(problem) }
                     }
-                } footer: {
-                    if let problem = store.connectionProblem { warning(problem) }
                 }
 
                 if !store.connections.allSatisfy(isHere) {

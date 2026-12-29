@@ -23,6 +23,7 @@ package struct WorkbenchView: View {
                 .overlay(alignment: .bottom) { toast }
         }
         .toolbar {
+            ToolbarSpacer(.flexible, placement: .primaryAction)
             ToolbarItemGroup(placement: .primaryAction) {
                 if store.projection.readyCount > 1 {
                     Button(l.markAllSeen, systemImage: "checkmark.circle") { store.markAllSeen() }
@@ -274,11 +275,10 @@ private struct TurnView: View {
         let l = store.l10n, outcome = page.status.outcome
         return HStack(spacing: 6) {
             agentIconView(page.agent, size: 12).accessibilityHidden(true)
-            Text([page.agent.displayName, page.project, page.branch].compactMap(\.self).joined(separator: " · "))
+            Text([page.agent.displayName, page.project, page.branch, outcome?.durationMs.flatMap(l.durationText)].compactMap(\.self).joined(separator: " · "))
                 .lineLimit(1)
                 .truncationMode(.middle)
             if let outcome {
-                if let took = outcome.durationMs.flatMap(l.durationText) { Text("· \(took)") }
                 if let check = outcome.verification {
                     Text("·").accessibilityHidden(true)
                     CheckLabel(check: check, l10n: l)
@@ -525,7 +525,8 @@ private struct FileLine: View {
                 .accessibilityLabel(l10n.fileState(file))
             Text(name)
                 .lineLimit(1)
-                .truncationMode(.head)
+                .truncationMode(.middle)
+                .layoutPriority(1)
             Spacer(minLength: 6)
             if file.hadEarlierEdits {
                 Image(systemName: "clock.arrow.circlepath")
@@ -536,6 +537,7 @@ private struct FileLine: View {
             Text(l10n.lineCounts(added: file.additions, removed: file.deletions))
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(.secondary)
+                .fixedSize()
         }
         .font(.callout)
         .help(file.path)
@@ -614,7 +616,7 @@ private struct ChangesView: View {
                 // One file needs no list of files.
                 if diff.files.count > 1 {
                     files(diff)
-                        .frame(minWidth: 150, idealWidth: 210, maxWidth: 340)
+                        .frame(minWidth: 200, idealWidth: 220, maxWidth: 340)
                 }
                 NativeDiffView(
                     patch: diff.unifiedPatch,

@@ -52,6 +52,8 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
 
         let view = WorkbenchView(store: store)
         let hosting = NSHostingController(rootView: view)
+        // The window is as large as the person made it, not as the page in it would like.
+        hosting.sizingOptions = []
 
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1120, height: 720),

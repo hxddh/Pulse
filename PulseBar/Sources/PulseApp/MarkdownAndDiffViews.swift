@@ -169,38 +169,21 @@ package struct MarkdownMessageView: View {
 
                 case .table(let headers, let rows):
                     ScrollView(.horizontal, showsIndicators: true) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            HStack(spacing: 0) {
-                                ForEach(Array(headers.enumerated()), id: \.offset) { colIdx, cell in
-                                    Text(inlineAttributed(cell))
-                                        .font(.callout.weight(.semibold))
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 6)
-                                        .frame(minWidth: 90, alignment: .leading)
-                                    if colIdx + 1 < headers.count {
-                                        Divider().opacity(0.35)
-                                    }
+                        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                            GridRow {
+                                ForEach(Array(headers.enumerated()), id: \.offset) { _, cell in
+                                    tableCell(cell)
+                                        .fontWeight(.semibold)
+                                        .background(Color.primary.opacity(0.05))
                                 }
                             }
-                            .background(Color.primary.opacity(0.05))
-
-                            ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
-                                Divider().opacity(0.3)
-                                HStack(spacing: 0) {
-                                    ForEach(0..<headers.count, id: \.self) { colIdx in
-                                        let cell = colIdx < row.count ? row[colIdx] : ""
-                                        Text(inlineAttributed(cell))
-                                            .font(.callout)
-                                            .textSelection(.enabled)
-                                            .padding(.horizontal, 9)
-                                            .padding(.vertical, 5)
-                                            .frame(minWidth: 90, alignment: .leading)
-                                        if colIdx + 1 < headers.count {
-                                            Divider().opacity(0.25)
-                                        }
-                                    }
+                            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                                Divider()
+                                    .opacity(0.5)
+                                    .gridCellUnsizedAxes(.horizontal)
+                                GridRow {
+                                    ForEach(0..<headers.count, id: \.self) { tableCell($0 < row.count ? row[$0] : "") }
                                 }
-                                .background(rowIdx % 2 == 1 ? Color.primary.opacity(0.02) : Color.clear)
                             }
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -248,6 +231,16 @@ package struct MarkdownMessageView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// As wide as its column.
+    private func tableCell(_ text: String) -> some View {
+        Text(inlineAttributed(text))
+            .font(.callout)
+            .textSelection(.enabled)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .frame(minWidth: 90, maxWidth: .infinity, alignment: .leading)
     }
 
     private func inlineAttributed(_ raw: String) -> AttributedString {
@@ -656,7 +649,13 @@ package struct NativeDiffView: NSViewRepresentable {
         var hunks: [NSRange] = []
         metas.reserveCapacity(lines.count)
         result.beginEditing()
+        var opensHunk = false
         for (index, line) in lines.enumerated() {
+            // Nothing was left out above a file's first line, so no mark says so.
+            if line.kind == .hunk, line.text.isEmpty, index + 1 < lines.count, lines[index + 1].number == 1 {
+                opensHunk = true
+                continue
+            }
             let attributes: [NSAttributedString.Key: Any]
             let text: String
             switch line.kind {
@@ -683,14 +682,16 @@ package struct NativeDiffView: NSViewRepresentable {
                 result.addAttribute(.foregroundColor, value: color, range: NSRange(location: start, length: 1))
             }
             let range = NSRange(location: start, length: result.length - start)
-            if line.kind == .hunk { hunks.append(range) }
+            if line.kind == .hunk || opensHunk { hunks.append(range) }
+            opensHunk = false
             metas.append(DiffLineMeta(charRange: range, kind: line.kind, number: line.number, filePath: line.path))
             // A line and the one that took its place: the part that differs stands out.
             if line.kind == .added, index > 0, lines[index - 1].kind == .removed, index < 2 || lines[index - 2].kind != .removed,
+               let before = metas.dropLast().last,
                let (removed, added) = computeChangedSpan(old: lines[index - 1].text, new: line.text)
             {
                 result.addAttribute(.backgroundColor, value: NSColor.systemRed.withAlphaComponent(0.28),
-                                    range: NSRange(location: metas[index - 1].charRange.location + removed.location, length: removed.length))
+                                    range: NSRange(location: before.charRange.location + removed.location, length: removed.length))
                 result.addAttribute(.backgroundColor, value: NSColor.systemGreen.withAlphaComponent(0.28),
                                     range: NSRange(location: start + added.location, length: added.length))
             }
