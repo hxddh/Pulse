@@ -50,12 +50,17 @@ package final class SQLiteStore: @unchecked Sendable {
     package static let retentionMs: Int64 = 24 * 60 * 60 * 1000 // 24 hours for raw events
     package static let historyRetentionMs: Int64 = 14 * 24 * 60 * 60 * 1000 // 14 days for reviewed turns & diffs
     package static let maxRetainedEvents = 5000
+    package static let maxChangesBytes: Int64 = 64 * 1024 * 1024
+    private static let damagedPrefix = "pulse-damaged-"
+    private static let maxFreeBytes: Int64 = 16 * 1024 * 1024
 
     package let directory: URL
     package let databaseURL: URL
 
     private let lock = OSAllocatedUnfairLock()
     private var db: OpaquePointer?
+    /// Which file `db` has open: another process may have put a damaged one aside.
+    private var openedFile: ino_t = 0
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
@@ -74,16 +79,11 @@ package final class SQLiteStore: @unchecked Sendable {
         self.directory = directory
         self.databaseURL = directory.appendingPathComponent("pulse.sqlite", isDirectory: false)
         try Self.ensurePrivateDirectory(directory)
-        try openAndMigrate()
+        try lock.withLock { try openUnlocked() }
     }
 
     deinit {
-        lock.withLock {
-            if let handle = db {
-                sqlite3_close_v2(handle)
-                db = nil
-            }
-        }
+        lock.withLock { closeUnlocked() }
     }
 
     // MARK: - Setup & Security
@@ -96,94 +96,175 @@ package final class SQLiteStore: @unchecked Sendable {
         _ = Darwin.chmod(dir.path, 0o700)
     }
 
-    private func openAndMigrate() throws {
-        try lock.withLock {
-            // Refuse symlinked database paths.
-            var st = stat()
-            if Darwin.lstat(databaseURL.path, &st) == 0 {
-                if (st.st_mode & S_IFMT) != S_IFREG {
-                    throw StoreError.unsafePath(databaseURL.path)
+    // MARK: - A Damaged File
+
+    /// Where a damaged log was put aside — by the app or by a hook — until `acknowledgeRecovery`.
+    package var recoveredFrom: URL? {
+        lock.withLock { getMetaUnlocked("recovered_from").map { directory.appendingPathComponent($0) } }
+    }
+
+    package func acknowledgeRecovery() {
+        lock.withLock { try? execUnlocked("DELETE FROM meta WHERE k = 'recovered_from';") }
+    }
+
+    private func openUnlocked() throws {
+        do {
+            try holdingFolder(LOCK_SH) { try openAndMigrateUnlocked() }
+        } catch StoreError.damaged {
+            try recoverUnlocked()
+        }
+    }
+
+    /// Opening shares the folder; putting a damaged file aside has it alone. So nobody opens one file and then
+    /// takes the next one for it.
+    private func holdingFolder(_ how: Int32, _ body: () throws -> Void) throws {
+        let folder = Darwin.open(directory.path, O_RDONLY | O_CLOEXEC)
+        guard folder >= 0 else { throw StoreError.sqlite("cannot open \(directory.path)") }
+        defer { Darwin.close(folder) }
+        guard flock(folder, how) == 0 else { throw StoreError.sqlite("cannot lock \(directory.path)") }
+        try body()
+    }
+
+    /// Runs `body`; once more on a new file when the one it met is damaged, or is no longer the log.
+    private func healing<T>(_ body: () throws -> T) throws -> T {
+        try lock.withLockUnchecked {
+            if db == nil || fileID() != openedFile { try openUnlocked() }
+            do {
+                return try body()
+            } catch StoreError.damaged {
+                try recoverUnlocked()
+                return try body()
+            }
+        }
+    }
+
+    private func fileID() -> ino_t? {
+        var info = stat()
+        return Darwin.lstat(databaseURL.path, &info) == 0 ? info.st_ino : nil
+    }
+
+    /// Puts the damaged file aside, whole, and begins a new one — whoever comes first: another process that met
+    /// the same damage finds a new file and uses it.
+    private func recoverUnlocked() throws {
+        let damaged = openedFile
+        closeUnlocked()
+        try holdingFolder(LOCK_EX) {
+            if fileID() == damaged {
+                let name = "\(Self.damagedPrefix)\(Int64(Date().timeIntervalSince1970 * 1000)).sqlite"
+                for suffix in ["-wal", "-shm", ""] {
+                    _ = Darwin.rename(databaseURL.path + suffix, directory.appendingPathComponent(name + suffix).path)
                 }
             }
-
-            var handle: OpaquePointer?
-            let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-            let rc = sqlite3_open_v2(databaseURL.path, &handle, flags, nil)
-            guard rc == SQLITE_OK, let handle else {
-                let msg = handle.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "sqlite open failed (\(rc))"
-                if let handle { sqlite3_close_v2(handle) }
-                throw StoreError.sqlite(msg)
-            }
-            self.db = handle
-            _ = Darwin.chmod(databaseURL.path, 0o600)
-
-            // First: a hook that meets another writer while opening waits for it instead of losing its event.
-            try execUnlocked("PRAGMA busy_timeout=1000;")
-            try execUnlocked("PRAGMA journal_mode=WAL;")
-            try execUnlocked("PRAGMA synchronous=NORMAL;")
-            try execUnlocked("PRAGMA temp_store=MEMORY;")
-
-            try execUnlocked("""
-                CREATE TABLE IF NOT EXISTS events (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                    ts_ms INTEGER NOT NULL,
-                    agent TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    event_name TEXT NOT NULL,
-                    session_id TEXT NOT NULL,
-                    subagent_id TEXT,
-                    cwd TEXT NOT NULL,
-                    pid INTEGER NOT NULL,
-                    landing_json TEXT NOT NULL,
-                    tool TEXT,
-                    is_error INTEGER NOT NULL,
-                    meta_json TEXT NOT NULL,
-                    message TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts_ms);
-                CREATE INDEX IF NOT EXISTS idx_events_agent ON events(agent, seq);
-
-                CREATE TABLE IF NOT EXISTS sessions (
-                    key TEXT PRIMARY KEY,
-                    updated_ms INTEGER NOT NULL,
-                    json TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS turn_changes (
-                    id TEXT PRIMARY KEY,
-                    ended_ms INTEGER NOT NULL,
-                    json TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS reviewed_turns (
-                    id TEXT PRIMARY KEY,
-                    session_key TEXT NOT NULL,
-                    agent TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    project TEXT NOT NULL,
-                    branch TEXT NOT NULL,
-                    summary TEXT NOT NULL,
-                    reviewed_ms INTEGER NOT NULL,
-                    json TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_reviewed_ms ON reviewed_turns(reviewed_ms DESC);
-
-                CREATE TABLE IF NOT EXISTS meta (
-                    k TEXT PRIMARY KEY,
-                    v TEXT NOT NULL
-                );
-                """)
-            _ = Darwin.chmod(databaseURL.path, 0o600)
-            _ = Darwin.chmod(databaseURL.path + "-wal", 0o600)
-            _ = Darwin.chmod(databaseURL.path + "-shm", 0o600)
+            try openAndMigrateUnlocked()
         }
+    }
+
+    /// A new log beside a damaged one takes its place: it says so, and its numbers go on past any the lost one gave
+    /// out, so whoever remembers the last one read still sees what comes next.
+    private func succeedDamagedUnlocked() throws {
+        guard let db, scalarInt64(db, "SELECT COUNT(*) FROM sqlite_sequence;") == 0,
+              let name = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+              .filter({ $0.hasPrefix(Self.damagedPrefix) && $0.hasSuffix(".sqlite") }).max()
+        else { return }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        try execUnlocked("INSERT INTO sqlite_sequence SELECT 'events', \(now) WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence);")
+        try setMetaUnlocked("recovered_from", name)
+    }
+
+    private func closeUnlocked() {
+        if let db { sqlite3_close_v2(db) }
+        db = nil
+    }
+
+    private func openAndMigrateUnlocked() throws {
+        closeUnlocked()
+        // Refuse symlinked database paths.
+        var st = stat()
+        if Darwin.lstat(databaseURL.path, &st) == 0 {
+            if (st.st_mode & S_IFMT) != S_IFREG {
+                throw StoreError.unsafePath(databaseURL.path)
+            }
+        }
+
+        var handle: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let rc = sqlite3_open_v2(databaseURL.path, &handle, flags, nil)
+        guard rc == SQLITE_OK, let handle else {
+            let msg = handle.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "sqlite open failed (\(rc))"
+            if let handle { sqlite3_close_v2(handle) }
+            throw StoreError.sqlite(msg)
+        }
+        self.db = handle
+        openedFile = fileID() ?? 0
+        _ = Darwin.chmod(databaseURL.path, 0o600)
+
+        // First: a hook that meets another writer while opening waits for it instead of losing its event.
+        try execUnlocked("PRAGMA busy_timeout=1000;")
+        try execUnlocked("PRAGMA journal_mode=WAL;")
+        try execUnlocked("PRAGMA synchronous=NORMAL;")
+        try execUnlocked("PRAGMA temp_store=MEMORY;")
+
+        try execUnlocked("""
+            CREATE TABLE IF NOT EXISTS events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts_ms INTEGER NOT NULL,
+                agent TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                event_name TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                subagent_id TEXT,
+                cwd TEXT NOT NULL,
+                pid INTEGER NOT NULL,
+                landing_json TEXT NOT NULL,
+                tool TEXT,
+                is_error INTEGER NOT NULL,
+                meta_json TEXT NOT NULL,
+                message TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts_ms);
+            CREATE INDEX IF NOT EXISTS idx_events_agent ON events(agent, seq);
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                key TEXT PRIMARY KEY,
+                updated_ms INTEGER NOT NULL,
+                json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS turn_changes (
+                id TEXT PRIMARY KEY,
+                ended_ms INTEGER NOT NULL,
+                json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS reviewed_turns (
+                id TEXT PRIMARY KEY,
+                session_key TEXT NOT NULL,
+                agent TEXT NOT NULL,
+                title TEXT NOT NULL,
+                project TEXT NOT NULL,
+                branch TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                reviewed_ms INTEGER NOT NULL,
+                json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_reviewed_ms ON reviewed_turns(reviewed_ms DESC);
+
+            CREATE TABLE IF NOT EXISTS meta (
+                k TEXT PRIMARY KEY,
+                v TEXT NOT NULL
+            );
+            """)
+        _ = Darwin.chmod(databaseURL.path, 0o600)
+        _ = Darwin.chmod(databaseURL.path + "-wal", 0o600)
+        _ = Darwin.chmod(databaseURL.path + "-shm", 0o600)
+        try succeedDamagedUnlocked()
     }
 
     // MARK: - Events
 
     @discardableResult
     package func appendEvent(_ event: PulseEvent) throws -> Int64 {
-        try lock.withLock {
+        try healing {
             guard let db else { throw StoreError.closed }
             let landingJSON = String(data: try encoder.encode(event.landing), encoding: .utf8) ?? "{}"
             let metaJSON = String(data: try encoder.encode(event.meta), encoding: .utf8) ?? "{}"
@@ -196,7 +277,7 @@ package final class SQLiteStore: @unchecked Sendable {
                 """
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-                throw StoreError.sqlite(lastErrorUnlocked())
+                throw failureUnlocked()
             }
             defer { sqlite3_finalize(stmt) }
 
@@ -223,14 +304,14 @@ package final class SQLiteStore: @unchecked Sendable {
             sqlite3_bind_text(stmt, 13, event.message, -1, sqliteTransient)
 
             guard sqlite3_step(stmt) == SQLITE_DONE else {
-                throw StoreError.sqlite(lastErrorUnlocked())
+                throw failureUnlocked()
             }
             return sqlite3_last_insert_rowid(db)
         }
     }
 
     package func readEvents(afterSeq: Int64, limit: Int = 2000) throws -> [PulseEvent] {
-        try lock.withLock {
+        try healing {
             guard let db else { throw StoreError.closed }
             let sql = """
                 SELECT seq, ts_ms, agent, kind, event_name, session_id, subagent_id, cwd, pid,
@@ -242,14 +323,16 @@ package final class SQLiteStore: @unchecked Sendable {
                 """
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-                throw StoreError.sqlite(lastErrorUnlocked())
+                throw failureUnlocked()
             }
             defer { sqlite3_finalize(stmt) }
             sqlite3_bind_int64(stmt, 1, afterSeq)
             sqlite3_bind_int(stmt, 2, Int32(limit))
 
             var results: [PulseEvent] = []
-            while sqlite3_step(stmt) == SQLITE_ROW {
+            var step = sqlite3_step(stmt)
+            while step == SQLITE_ROW {
+                defer { step = sqlite3_step(stmt) }
                 let seq = sqlite3_column_int64(stmt, 0)
                 let tsMs = sqlite3_column_int64(stmt, 1)
                 guard let agentRaw = columnText(stmt, 2), let agent = AgentID(rawValue: agentRaw),
@@ -286,6 +369,8 @@ package final class SQLiteStore: @unchecked Sendable {
                     message: message
                 ))
             }
+            // Cut short by an error, what was read is not all there is.
+            guard step == SQLITE_DONE else { throw failureUnlocked() }
             return results
         }
     }
@@ -310,7 +395,7 @@ package final class SQLiteStore: @unchecked Sendable {
         lastSeq: Int64,
         subagentCallers: [String: SessionKey] = [:]
     ) throws {
-        try lock.withLock {
+        try healing {
             guard let db else { throw StoreError.closed }
             try execUnlocked("BEGIN IMMEDIATE;")
             do {
@@ -318,7 +403,7 @@ package final class SQLiteStore: @unchecked Sendable {
                 let sql = "INSERT INTO sessions (key, updated_ms, json) VALUES (?, ?, ?);"
                 var stmt: OpaquePointer?
                 guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-                    throw StoreError.sqlite(lastErrorUnlocked())
+                    throw failureUnlocked()
                 }
                 defer { sqlite3_finalize(stmt) }
 
@@ -330,7 +415,7 @@ package final class SQLiteStore: @unchecked Sendable {
                     sqlite3_bind_int64(stmt, 2, session.lastEventMs)
                     sqlite3_bind_text(stmt, 3, json, -1, sqliteTransient)
                     guard sqlite3_step(stmt) == SQLITE_DONE else {
-                        throw StoreError.sqlite(lastErrorUnlocked())
+                        throw failureUnlocked()
                     }
                 }
                 let callersJSON = String(data: (try? encoder.encode(subagentCallers)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
@@ -351,7 +436,7 @@ package final class SQLiteStore: @unchecked Sendable {
     }
 
     package func loadFullSnapshot() throws -> (sessions: [SessionRecord], lastSeq: Int64, subagentCallers: [String: SessionKey]) {
-        try lock.withLock {
+        try healing {
             guard let db else { throw StoreError.closed }
             guard let versionStr = getMetaUnlocked("schema_version"),
                   Int(versionStr) == Self.schemaVersion
@@ -364,7 +449,7 @@ package final class SQLiteStore: @unchecked Sendable {
             let sql = "SELECT json FROM sessions;"
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-                throw StoreError.sqlite(lastErrorUnlocked())
+                throw failureUnlocked()
             }
             defer { sqlite3_finalize(stmt) }
 
@@ -396,7 +481,7 @@ package final class SQLiteStore: @unchecked Sendable {
                 """
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-                throw StoreError.sqlite(lastErrorUnlocked())
+                throw failureUnlocked()
             }
             defer { sqlite3_finalize(stmt) }
             sqlite3_bind_text(stmt, 1, turn.id, -1, sqliteTransient)
@@ -409,7 +494,7 @@ package final class SQLiteStore: @unchecked Sendable {
             sqlite3_bind_int64(stmt, 8, turn.reviewedAtMs)
             sqlite3_bind_text(stmt, 9, json, -1, sqliteTransient)
             guard sqlite3_step(stmt) == SQLITE_DONE else {
-                throw StoreError.sqlite(lastErrorUnlocked())
+                throw failureUnlocked()
             }
         }
     }
@@ -448,7 +533,7 @@ package final class SQLiteStore: @unchecked Sendable {
             }
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-                throw StoreError.sqlite(lastErrorUnlocked())
+                throw failureUnlocked()
             }
             defer { sqlite3_finalize(stmt) }
 
@@ -489,14 +574,14 @@ package final class SQLiteStore: @unchecked Sendable {
                 """
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-                throw StoreError.sqlite(lastErrorUnlocked())
+                throw failureUnlocked()
             }
             defer { sqlite3_finalize(stmt) }
             sqlite3_bind_text(stmt, 1, Self.turnID(key, endedAtMs), -1, sqliteTransient)
             sqlite3_bind_int64(stmt, 2, endedAtMs)
             sqlite3_bind_text(stmt, 3, json, -1, sqliteTransient)
             guard sqlite3_step(stmt) == SQLITE_DONE else {
-                throw StoreError.sqlite(lastErrorUnlocked())
+                throw failureUnlocked()
             }
         }
     }
@@ -507,7 +592,7 @@ package final class SQLiteStore: @unchecked Sendable {
             let sql = "SELECT json FROM turn_changes WHERE id = ?;"
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-                throw StoreError.sqlite(lastErrorUnlocked())
+                throw failureUnlocked()
             }
             defer { sqlite3_finalize(stmt) }
             sqlite3_bind_text(stmt, 1, Self.turnID(key, endedAtMs), -1, sqliteTransient)
@@ -549,6 +634,23 @@ package final class SQLiteStore: @unchecked Sendable {
                 "DELETE FROM reviewed_turns WHERE id NOT IN (SELECT id FROM reviewed_turns ORDER BY reviewed_ms DESC LIMIT ?);",
                 500
             )
+            // What turns changed is by far the most of it: the newest are kept, up to a size.
+            _ = runBindInt64(
+                db,
+                """
+                DELETE FROM turn_changes WHERE id IN (SELECT id FROM (
+                    SELECT id, SUM(octet_length(json)) OVER (ORDER BY ended_ms DESC, id) AS total FROM turn_changes
+                ) WHERE total > ?);
+                """,
+                Self.maxChangesBytes
+            )
+            // Deleting leaves the file as large as it was. Given back when most of it is empty, so it is rare, and
+            // little is left to copy.
+            if let free = scalarInt64(db, "PRAGMA freelist_count;"), let pages = scalarInt64(db, "PRAGMA page_count;"),
+               let size = scalarInt64(db, "PRAGMA page_size;"), free * size > Self.maxFreeBytes, free > pages / 2
+            {
+                try? execUnlocked("VACUUM;")
+            }
             _ = try? execUnlocked("PRAGMA wal_checkpoint(TRUNCATE);")
         }
     }
@@ -609,13 +711,7 @@ package final class SQLiteStore: @unchecked Sendable {
 
     private func execUnlocked(_ sql: String) throws {
         guard let db else { throw StoreError.closed }
-        var errMsg: UnsafeMutablePointer<CChar>?
-        let rc = sqlite3_exec(db, sql, nil, nil, &errMsg)
-        if rc != SQLITE_OK {
-            let msg = errMsg.map { String(cString: $0) } ?? "sqlite error \(rc)"
-            sqlite3_free(errMsg)
-            throw StoreError.sqlite(msg)
-        }
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw failureUnlocked() }
     }
 
     private func lastErrorUnlocked() -> String {
@@ -623,18 +719,24 @@ package final class SQLiteStore: @unchecked Sendable {
         return String(cString: sqlite3_errmsg(db))
     }
 
+    private func failureUnlocked() -> StoreError {
+        guard let db else { return .closed }
+        let damaged = [SQLITE_CORRUPT, SQLITE_NOTADB].contains(sqlite3_errcode(db) & 0xff)
+        return damaged ? .damaged(lastErrorUnlocked()) : .sqlite(lastErrorUnlocked())
+    }
+
     private func setMetaUnlocked(_ key: String, _ value: String) throws {
         guard let db else { throw StoreError.closed }
         let sql = "INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            throw StoreError.sqlite(lastErrorUnlocked())
+            throw failureUnlocked()
         }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_text(stmt, 1, key, -1, sqliteTransient)
         sqlite3_bind_text(stmt, 2, value, -1, sqliteTransient)
         guard sqlite3_step(stmt) == SQLITE_DONE else {
-            throw StoreError.sqlite(lastErrorUnlocked())
+            throw failureUnlocked()
         }
     }
 
@@ -677,4 +779,5 @@ package enum StoreError: Error, Sendable {
     case closed
     case unsafePath(String)
     case sqlite(String)
+    case damaged(String)
 }

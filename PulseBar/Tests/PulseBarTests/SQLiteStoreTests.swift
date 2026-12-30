@@ -164,6 +164,56 @@ struct SQLiteStoreTests {
         }
         #expect(received)
     }
+
+    @Test("A damaged log is put aside whole and a new one goes on", arguments: ["header", "pages"], [true, false])
+    func aDamagedLogIsPutAside(_ part: String, _ whileOpen: Bool) throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let event = PulseEvent(tsMs: 1, agent: .claude, kind: .working, eventName: "x", sessionID: "s", message: String(repeating: "m", count: 3_000))
+        var first: SQLiteStore? = try SQLiteStore(directory: dir)
+        for _ in 0..<200 { try first?.appendEvent(event) }
+        first?.prune(nowMs: 1)
+        let url = try #require(first?.databaseURL)
+        if !whileOpen { first = nil }
+        let file = try FileHandle(forUpdating: url)
+        try file.seek(toOffset: part == "header" ? 0 : 4096)
+        try file.write(contentsOf: Data(repeating: 0xAB, count: part == "header" ? 4096 : 400_000))
+        try file.close()
+
+        let store = try SQLiteStore(directory: dir)
+        let seq = try store.appendEvent(event)
+        #expect(seq > 200, "numbers go on")
+        #expect(try store.readEvents(afterSeq: 200).count == 1)
+        let aside = try #require(store.recoveredFrom)
+        #expect(FileManager.default.fileExists(atPath: aside.path))
+        if whileOpen {
+            try first?.appendEvent(event)
+            #expect(try store.readEvents(afterSeq: seq).count == 1, "both use the new one")
+        }
+        store.acknowledgeRecovery()
+        #expect(store.recoveredFrom == nil)
+        #expect(try SQLiteStore(directory: dir).recoveredFrom == nil)
+    }
+
+    @Test("What turns changed is kept up to a size, and the file shrinks when it is gone")
+    func theLogStaysSmall() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try SQLiteStore(directory: dir)
+        let key = SessionKey(agent: .claude, sessionID: "s", cwd: "/tmp")
+        let diff = TurnDiff(
+            repoRoot: "/tmp", branch: "main", summary: DiffSummary(fileCount: 1, additions: 1, deletions: 0, commitState: .uncommitted),
+            files: [], unifiedPatch: String(repeating: "x", count: 1_000_000), truncated: false, capturedAtMs: 1
+        )
+        let now: Int64 = 1_800_000_000_000
+        for i in 0..<70 { try store.saveDiff(diff, forKey: key, endedAtMs: now + Int64(i)) }
+        store.prune(nowMs: now + 100)
+        #expect(try store.loadDiff(forKey: key, endedAtMs: now) == nil)
+        #expect(try store.loadDiff(forKey: key, endedAtMs: now + 69) != nil)
+        store.prune(nowMs: now + 15 * 24 * 60 * 60 * 1000)
+        let size = try FileManager.default.attributesOfItem(atPath: store.databaseURL.path)[.size] as? Int
+        #expect(try #require(size) < 1_000_000)
+    }
 }
 
 private final class LockedCount: @unchecked Sendable {

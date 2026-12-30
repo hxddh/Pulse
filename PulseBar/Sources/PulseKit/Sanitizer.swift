@@ -4,24 +4,35 @@ import Foundation
 
 package enum ContentSanitizer {
     private static let patterns: [NSRegularExpression] = {
+        // One group: all of it is the secret. Two: the second is. Three: the middle one is.
         let raw = [
-            // API tokens & provider keys
-            #"\b(sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_\-]{16,})\b"#,
+            // API tokens & provider keys; a hyphenated name ("sk-loading-spinner") holds no digit
+            #"\b(sk-(?:proj|ant|live|test|admin|svcacct|or)-(?=[A-Za-z0-9_\-]*\d)[A-Za-z0-9_\-]{12,}|sk-[A-Za-z0-9]{20,})"#,
+            #"\b((?:[sr]k_(?:live|test)|whsec)_[A-Za-z0-9]{10,})\b"#,
             #"\b(gh[pousr]_[A-Za-z0-9_]{20,})\b"#,
             #"\b(github_pat_[A-Za-z0-9_]{20,})\b"#,
             #"\b(glpat-[A-Za-z0-9_\-]{16,})\b"#,
             #"\b(hf_[A-Za-z0-9]{20,})\b"#,
+            #"\b(npm_[A-Za-z0-9]{30,})\b"#,
             #"\b(ya29\.[A-Za-z0-9_\-\.]{20,})\b"#,
+            #"\b(AIza[A-Za-z0-9_\-]{30,})"#,
             #"\b(AKIA[0-9A-Z]{16})\b"#,
             #"\b(xox[baprs]-[A-Za-z0-9\-]{10,})\b"#,
-            // Authorization headers
+            #"\b(eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*)"#,
+            #"(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z))"#,
+            // Headers
             #"(?i)(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s"'`]+)"#,
-            #"(?i)\b(Bearer\s+)([A-Za-z0-9_\-\.=+/]{16,})"#,
-            // CLI basic auth & database env vars
-            #"(-u\s+|--user[=\s]+)([^\s"'`]+:[^\s"'`]+)"#,
-            #"(?i)\b((?:PGPASSWORD|MYSQL_PWD|API_KEY|API_TOKEN|ACCESS_TOKEN|SECRET_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN)\s*=\s*)([^\s"'`;]+)"#,
-            // URL embedded credentials
-            #"(https?://)([^/\s:@]+:[^/\s@]+)(@)"#,
+            #"(?i)\b(Bearer\s+)(?=\S*\d)([A-Za-z0-9_\-\.=+/]{16,})"#,
+            #"(?i)\b((?:x-)?api-key\s*:\s*)([^\s"'`]{6,})"#,
+            // Command lines: `-u` is a login to curl alone, `-p` a password to MySQL alone
+            #"(\bcurl\b[^\n;|&]*?\s(?:-u\s*|--user[=\s]+)["']?)([^\s"'`:]+:[^\s"'`]+)"#,
+            #"(\bmysql\w*\b[^\n;|&]*?\s-p)([^\s"'`]+)"#,
+            #"(?i)(--(?:token|password|api-key|secret)[=\s]+["']?)(?=\S*\d)([^\s"'`<$]{6,})"#,
+            // Environment: NAME=value, and "name": "value" or name = 'value'
+            #"\b([A-Z0-9_]*(?:PASSWORD|PASSWD|MYSQL_PWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|PRIVATE_KEY)(?:_[A-Z0-9_]+)?=["']?)(?!os\.|process\.|env\.)([^\s"'`;&|$<({\[]{3,})"#,
+            #"(?i)((?:password|passwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)["']?\s*[:=]\s*["'])(?=[^"'\s]*\d)([^"'\s]{6,})(["'])"#,
+            // Credentials in an address of any kind
+            #"(\b[A-Za-z][A-Za-z0-9+.\-]*://)([^/\s:@"'`]*:[^/\s@"'`]+)(@)"#,
         ]
         return raw.compactMap { try? NSRegularExpression(pattern: $0) }
     }()

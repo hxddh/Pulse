@@ -4,7 +4,7 @@ macOS 菜单栏里的一盏灯。编码 Agent 在后台干活，Pulse 告诉你�
 
 它只看，不动手：不替你批准，不往终端打字，不改你的仓库。
 
-**版本：`50.0.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v50.0.0) · macOS 26+（Tahoe · Apple Silicon Only）
+**版本：`51.0.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v51.0.0) · macOS 26+（Tahoe · Apple Silicon Only）
 
 | 灯 | 含义 |
 | --- | --- |
@@ -15,7 +15,7 @@ macOS 菜单栏里的一盏灯。编码 Agent 在后台干活，Pulse 告诉你�
 ## 能做什么
 
 - **快速弹窗**：按 `⌃⌥⌘P` 扫一眼所有会话。`⌘D` 验收，`↩` 回到那个终端窗口。
-- **审阅窗口**：看这一轮说了什么、测试过没过、提交了什么、改了哪些代码。点行号就在你正开着的编辑器里打开。
+- **审阅窗口**：先看这一轮的结论，再看改了哪些文件、测试过没过，点进去就是代码。点行号就在你正开着的编辑器里打开。
 - **改动算得准**：只算这一轮自己改的。同目录还有别的 Agent 就写明「可能含它的改动」，分不清就直说。
 - **结果不会丢**：没看过的结果一直在，关终端、重启都还在；看过的留 14 天，可以搜索。
 - **命令行**：`pulse status / doctor / diff`，可以接到 tmux、SketchyBar、Raycast。
@@ -23,7 +23,7 @@ macOS 菜单栏里的一盏灯。编码 Agent 在后台干活，Pulse 告诉你�
 
 ## 支持的 Agent
 
-hooks 只负责告诉 Pulse 发生了什么，从不替 Agent 做决定；卸载时原样还原你的配置文件。
+hooks 只负责告诉 Pulse 发生了什么，从不替 Agent 做决定；断开时只去掉 Pulse 自己加的内容。
 
 - **主力**：Claude Code · Codex（CLI + App）· Cursor · OpenCode（1.x & 2.x）
 - **也支持**：Qwen Code · Copilot CLI · Pi · Factory Droid

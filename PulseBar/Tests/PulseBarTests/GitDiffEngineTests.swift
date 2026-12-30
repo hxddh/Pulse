@@ -305,4 +305,99 @@ struct GitDiffEngineTests {
         #expect(GitDiffEngine.executable(isExecutable: { $0 == "/usr/bin/git" }, developerFolder: nil) == nil)
         #expect(GitDiffEngine.executable(isExecutable: { _ in true }, developerFolder: "/Dev") == "/Dev/usr/bin/git")
     }
+
+    @Test func workFromBeforeTheTurnIsLeftOut() throws {
+        let repo = try Repo()
+        for name in ["mine", "both", "gone"] { try repo.write(name, "1\n") }
+        repo.commit("start")
+        try repo.write("mine", "1\n2\n3\n")
+        try repo.write("both", "1\n2\n")
+        try FileManager.default.removeItem(atPath: repo.root + "/gone")
+        let since = repo.turnStarts()
+        var turn = repo.work(since)
+        // Read before the turn's own first edit.
+        turn.start = try #require(GitDiffEngine.dirtyState(cwd: repo.root, git: Repo.git))
+        try repo.write("both", "1\n2\n3\n")
+        try repo.write("new", "1\n")
+        repo.run("commit", "-q", "-a", "-m", "all of it")
+        let diff = try #require(GitDiffEngine.measure(turn, git: Repo.git))
+        #expect(said(diff) == ["both +2 -0", "new +1 -0 ?"])
+        #expect(diff.files.map(\.hadEarlierEdits) == [true, false])
+        #expect(!diff.unifiedPatch.contains("a/mine"))
+        #expect(!diff.summary.incomplete)
+    }
+
+    @Test func earlierWorkThatIsGoneIsNotNothing() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        try repo.write("a", "2\n")
+        let since = repo.turnStarts()
+        var turn = repo.work(since)
+        turn.start = GitDiffEngine.dirtyState(cwd: repo.root, git: Repo.git)
+        repo.run("checkout", "-q", "--", "a")
+        let diff = try #require(GitDiffEngine.measure(turn, git: Repo.git))
+        #expect(diff.files.isEmpty)
+        #expect(diff.summary.incomplete)
+    }
+
+    @Test func aConflictResolvedByHandIsNotNothing() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        repo.run("checkout", "-q", "-b", "feat")
+        try repo.write("a", "feat\n")
+        repo.commit("feat")
+        repo.run("checkout", "-q", "main")
+        try repo.write("a", "main\n")
+        repo.commit("main")
+        let since = repo.turnStarts()
+        repo.run("merge", "-q", "feat")
+        try repo.write("a", "both\n")
+        #expect(try repo.measure(since).summary.incomplete, "while it is open")
+        repo.commit("merged")
+        #expect(try repo.measure(since).summary.incomplete)
+    }
+
+    @Test(arguments: ["submodule", "nested", "worktree", "no log"]) func workGitDoesNotShowHereIsNotNothing(_ place: String) throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        let beside = (repo.root as NSString).deletingLastPathComponent + "/beside"
+        var folder = repo.root + "/inner"
+        switch place {
+        case "submodule":
+            repo.run("clone", "-q", repo.root, beside)
+            repo.run("-c", "protocol.file.allow=always", "submodule", "add", "-q", beside, "inner")
+            repo.commit("submodule")
+        case "nested":
+            repo.run("clone", "-q", repo.root, folder)
+        case "worktree":
+            folder = beside
+            repo.run("worktree", "add", "-q", "-b", "feat", folder)
+        default:
+            folder = repo.root
+            repo.run("config", "core.logAllRefUpdates", "false")
+            try FileManager.default.removeItem(atPath: repo.root + "/.git/logs")
+        }
+        let since = repo.turnStarts()
+        #expect(try !repo.measure(since).summary.incomplete, "nothing has happened yet")
+        try repo.write("b", "1\n", at: folder)
+        repo.commit("work", at: folder)
+        #expect(try repo.measure(since).summary.incomplete)
+    }
+
+    @Test func aFileOfAnyNameAndLineEndingHasItsText() throws {
+        let repo = try Repo()
+        let names = ["b.txt", "q\"uote", "back\\slash", "ta\tb", "空 格"]
+        for name in names { try repo.write(name, "1\r\n") }
+        repo.commit("start")
+        let since = repo.turnStarts()
+        for name in names { try repo.write(name, "1\r\n2 \(name)\r\n") }
+        try repo.write("n\"ew", "new\r\n")
+        let diff = try repo.measure(since)
+        for name in names { #expect(TurnDiff.section(of: diff.unifiedPatch, path: name).contains("+2 \(name)")) }
+        #expect(TurnDiff.section(of: diff.unifiedPatch, path: "n\"ew").contains("+new"))
+        #expect(!TurnDiff.section(of: diff.unifiedPatch, path: "b.txt").contains("uote"))
+    }
 }

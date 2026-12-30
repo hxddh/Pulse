@@ -10,7 +10,8 @@ package final class StatusItemController: NSObject {
     private let panelController: InboxPanelController
     private let workbenchController: WorkbenchWindowController
     private let statusItem: NSStatusItem
-    private var previousWaitingCount = 0
+    private var announcedWaits: Set<SessionKey> = []
+    private var wasMuted = false
     private var tickerTask: Task<Void, Never>?
 
     package init(
@@ -49,8 +50,8 @@ package final class StatusItemController: NSObject {
         panelController.open(anchoredTo: statusItem.button, selectKey: selectKey)
     }
 
-    package func closePanel() {
-        panelController.close(restorePreviousApp: true)
+    package func closePanel(backToApp: Bool) {
+        panelController.close(restorePreviousApp: backToApp)
     }
 
     @objc private func statusButtonClicked(_ sender: NSStatusBarButton) {
@@ -87,7 +88,7 @@ package final class StatusItemController: NSObject {
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
                 if case .needsYou = self.store.projection.lamp {
                     self.updateStatusItem()
-                } else if self.store.settings.isQuiet(at: nowMs) {
+                } else if self.wasMuted || self.store.settings.isQuiet(at: nowMs) {
                     self.updateStatusItem()
                 }
             }
@@ -99,6 +100,7 @@ package final class StatusItemController: NSObject {
         let proj = store.projection
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let isMuted = store.settings.isQuiet(at: nowMs)
+        wasMuted = isMuted
 
         button.image = LampRenderer.statusBarImage(for: proj.lamp, isMuted: isMuted)
 
@@ -125,16 +127,15 @@ package final class StatusItemController: NSObject {
         button.toolTip = sentence
         button.setAccessibilityLabel(sentence)
 
-        if proj.waitingCount > previousWaitingCount,
-           let newestWait = proj.items.first(where: { $0.record.status.isWaiting })
-        {
+        let waits = proj.items.filter { $0.record.status.isWaiting }
+        if let newestWait = waits.last(where: { !announcedWaits.contains($0.record.key) }) {
             let msg = "\(newestWait.record.agent.shortName) \(store.l10n.statusBadge(newestWait.record.status))"
             NSAccessibility.post(element: button, notification: .announcementRequested, userInfo: [
                 .announcement: msg,
                 .priority: NSAccessibilityPriorityLevel.high.rawValue,
             ])
         }
-        previousWaitingCount = proj.waitingCount
+        announcedWaits = Set(waits.map(\.record.key))
     }
 
     private func showContextMenu(from button: NSStatusBarButton) {

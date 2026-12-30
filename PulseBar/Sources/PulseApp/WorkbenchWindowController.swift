@@ -16,6 +16,11 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
         window?.isVisible ?? false
     }
 
+    package var isOnScreen: Bool {
+        guard let window else { return false }
+        return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+    }
+
     package init(store: AppStore) {
         self.store = store
         super.init()
@@ -31,6 +36,7 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
         let win = ensureWindow()
         win.level = store.workbenchPinned ? .floating : .normal
         NSApp.activate()
+        if win.isMiniaturized { win.deminiaturize(nil) }
         win.makeKeyAndOrderFront(nil)
         store.workbenchOpen = true
         installMonitors()
@@ -46,6 +52,8 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
 
         let view = WorkbenchView(store: store)
         let hosting = NSHostingController(rootView: view)
+        // The window is as large as the person made it, not as the page in it would like.
+        hosting.sizingOptions = []
 
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1120, height: 720),
@@ -54,11 +62,11 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
             defer: false
         )
         win.title = "Pulse"
-        win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.isMovableByWindowBackground = true
-        win.minSize = NSSize(width: 880, height: 580)
         win.contentViewController = hosting
+        // Taking in its content changes it.
+        win.setContentSize(NSSize(width: 1120, height: 720))
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.setFrameAutosaveName("PulseWorkbenchWindow")
@@ -95,6 +103,11 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
             NSEvent.removeMonitor(localKeyMonitor)
             self.localKeyMonitor = nil
         }
+    }
+
+    /// SwiftUI clears a window's `minSize`, so the smallest size is kept here.
+    package func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        NSSize(width: max(880, frameSize.width), height: max(580, frameSize.height))
     }
 
     package func windowWillClose(_ notification: Notification) {

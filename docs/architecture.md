@@ -20,8 +20,12 @@ reader skips those, and a restart replays them.
 
 `GitDiffEngine.measureTurn` asks Git once, as the turn ends:
 
-- **Its own.** A file counts when it was written since the turn started, or is in a commit made since then. What was
-  already changed before is left out. Whole output or none: a Git that fails or is cut short gives no answer.
+- **Its own.** As a turn begins, `GitDiffEngine.dirtyState` notes what is already changed in the folder and what each of
+  those files holds. A file counts when it differs from that, or is in a commit made since. One that was changed before
+  *and* since is shown whole and says so (`DiffFile.hadEarlierEdits`). Without that note, the file time decides.
+  Whole output or none: a Git that fails or is cut short gives no answer.
+- **Not everything can be told.** A submodule, a worktree the agent made, or a merge resolved by hand moved too:
+  `DiffSummary.incomplete`, never "no changes".
 - **Shared.** Agents that worked in the same folder during the turn are named (`sharedWith`): Git cannot say who
   wrote a line, so Pulse says whose it may be. Work in another worktree that touched the same files is a collision.
 - **On time or not at all.** Only a result under a minute old is measured by itself. An older one offers a button,
@@ -40,6 +44,7 @@ restart and an undo. It moves to history when the person marks it seen, or ends 
 
 - `swift test`: the reducer, Git against real repositories, 40 hooks writing at once, and every vendor payload in
   `Tests/Fixtures/hooks`.
+- `PulseQA --interact`: real keys pressed in the real windows — arrows, search, Esc, marking seen, undo.
 - `scripts/js_adapters_test.mjs`: the OpenCode and Pi modules against stand-ins shaped like the vendors' source.
 - `scripts/e2e.sh`: the packaged app's hooks, from install to state.
 - `scripts/qa_captures.sh`: the real store on a real repository, drawn window by window; it fails when the changes

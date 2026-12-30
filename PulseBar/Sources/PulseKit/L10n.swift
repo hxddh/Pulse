@@ -105,19 +105,16 @@ package struct L10n: Sendable {
 
     package func diffSummaryText(_ diff: DiffSummary) -> String {
         if !diff.hasChanges {
+            if diff.incomplete { return isZh ? "改动没有测全" : "Changes not fully measured" }
             return isZh ? "没有文件改动" : "No file changes"
         }
         var parts: [String] = []
         parts.append(isZh ? "改了 \(diff.fileCount) 个文件" : (diff.fileCount == 1 ? "1 file" : "\(diff.fileCount) files"))
         if diff.additions > 0 || diff.deletions > 0 {
-            parts.append("+\(diff.additions) −\(diff.deletions)")
+            parts.append(lineCounts(added: diff.additions, removed: diff.deletions))
         }
         if let commit = commitLabel(diff.commitState, count: diff.commitCount) {
             parts.append(commit)
-        }
-        if !diff.sharedWith.isEmpty {
-            let peers = diff.sharedWith.joined(separator: isZh ? "、" : ", ")
-            parts.append(isZh ? "可能含 \(peers) 的改动" : "may include \(peers)’s")
         }
         return parts.joined(separator: " · ")
     }
@@ -182,36 +179,33 @@ package struct L10n: Sendable {
     // MARK: - Actions & Labels
 
     package var goToTerminal: String { isZh ? "去终端" : "Go to Terminal" }
-    package var openApp: String { isZh ? "打开应用" : "Open App" }
     package var copyAttach: String { isZh ? "复制接入命令" : "Copy Attach Command" }
     package var markSeen: String { isZh ? "验收" : "Mark Seen" }
     package var markAllSeen: String { isZh ? "全部验收" : "Mark All Seen" }
     package var dismissWait: String { isZh ? "忽略" : "Dismiss" }
     package var copyText: String { isZh ? "复制" : "Copy" }
-    package var copiedToast: String { isZh ? "已复制到剪贴板" : "Copied to clipboard" }
+    package var copiedToast: String { isZh ? "已复制" : "Copied" }
     package var copiedAttachToast: String { isZh ? "已复制接入命令，粘贴到任意终端即可接入" : "Copied attach command — paste into any terminal" }
     package var summaryTab: String { isZh ? "简报" : "Brief" }
-    package var diffTab: String { isZh ? "代码改动" : "Changes" }
-    package var expandReview: String { isZh ? "审阅" : "Review" }
-    package var collapseReview: String { isZh ? "收起" : "Compact" }
-    package var pinPanel: String { isZh ? "置顶固定" : "Pin" }
-    package var unpinPanel: String { isZh ? "取消固定" : "Unpin" }
+    package var diffTab: String { isZh ? "改动" : "Changes" }
+    package var pinPanel: String { isZh ? "保持在最前" : "Keep on Top" }
+    package var unpinPanel: String { isZh ? "不再保持在最前" : "Stop Keeping on Top" }
     package var settingsMenu: String { isZh ? "Pulse 设置…" : "Pulse Settings…" }
     package var quitMenu: String { isZh ? "退出 Pulse" : "Quit Pulse" }
-    package var openPulse: String { isZh ? "打开快速弹窗" : "Open Quick Popover" }
+    package var openPulse: String { isZh ? "打开 Pulse" : "Open Pulse" }
     package var openWorkbench: String { isZh ? "打开审阅窗口" : "Open Review Window" }
-    package var jumpOldestWait: String { isZh ? "跳到最早等待" : "Jump to Oldest Wait" }
+    package var jumpOldestWait: String { isZh ? "去等得最久的终端" : "Go to the Oldest Wait" }
     package var mute30m: String { isZh ? "静音 30 分钟" : "Mute for 30 Minutes" }
     package var mute1h: String { isZh ? "静音 1 小时" : "Mute for 1 Hour" }
     package var unmute: String { isZh ? "恢复通知" : "Resume Notifications" }
-    package var emptyTitle: String { isZh ? "当前没有活动中的编码 Agent" : "No active coding agents" }
-    package var emptySubtitle: String { isZh ? "启动 Claude Code、Codex、Cursor 或 OpenCode 后，会话会实时出现在这里。" : "Start Claude Code, Codex, Cursor, or OpenCode and live sessions will appear here." }
+    package var emptyTitle: String { isZh ? "现在没有 Agent 在工作" : "No agents at work" }
+    package var emptySubtitle: String { isZh ? "启动 Claude Code、Codex、Cursor 或 OpenCode，它们做的事会出现在这里。" : "Start Claude Code, Codex, Cursor or OpenCode, and what they do appears here." }
     package func quietFoldLabel(_ count: Int) -> String {
-        isZh ? "安静会话 (\(count))" : "Quiet (\(count))"
+        isZh ? "空闲 \(count)" : "Idle \(count)"
     }
     package func sharedFolderNotice(_ peers: [String]) -> String {
         let joined = peers.joined(separator: "、")
-        return isZh ? "与 \(joined) 共享同一目录" : "Sharing folder with \(peers.joined(separator: ", "))"
+        return isZh ? "\(joined) 也在这个目录里工作" : "Same folder as \(peers.joined(separator: ", "))"
     }
 
     // Settings
@@ -219,24 +213,18 @@ package struct L10n: Sendable {
     package var tabAgents: String { isZh ? "Agent" : "Agents" }
     package var tabAbout: String { isZh ? "关于" : "About" }
     package var launchAtLogin: String { isZh ? "登录时自动打开" : "Launch at Login" }
-    package var globalShortcut: String { isZh ? "全局快捷键开关面板" : "Toggle Pulse with Global Shortcut" }
-    package var notifyLongTurns: String { isZh ? "长任务完成或出错时通知" : "Notify when turns finish or fail" }
-    package var transcriptEnrichment: String { isZh ? "从本地会话记录补全标题与结果" : "Fill in titles and results from local transcripts" }
+    package var globalShortcut: String { isZh ? "用快捷键打开 Pulse" : "Open Pulse with a Shortcut" }
+    package var transcriptEnrichment: String { isZh ? "读取本机的会话记录" : "Read Transcripts on This Mac" }
     package var transcriptEnrichmentHint: String {
         isZh
-            ? "只读取 Claude/Codex 的本地会话记录，补全标题、最后的回复，以及没有报出来的错误。"
-            : "Reads local Claude/Codex transcripts (never writes them) for titles, last replies, and errors that were not reported."
+            ? "用 Claude 和 Codex 存在本机的记录补上标题、最后的回复和没报出来的错误。只读，不联网。"
+            : "Claude and Codex keep records here: titles, last replies, and errors they did not report. Read only, no network."
     }
     package var connectAll: String { isZh ? "全部连接" : "Connect All" }
     package var disconnectAll: String { isZh ? "全部断开" : "Disconnect All" }
-    package var testConnection: String { isZh ? "测试连接" : "Test Connection" }
-    package var copyReport: String { isZh ? "复制诊断报告" : "Copy Diagnostics Report" }
-    package var diagnosticsSection: String { isZh ? "诊断" : "Diagnostics" }
+    package var testConnection: String { isZh ? "测试" : "Test" }
     package var releasesLink: String { isZh ? "版本发布…" : "Releases…" }
-    package var tier1Title: String { isZh ? "常用" : "Common" }
-    package var tier2Title: String { isZh ? "其他" : "Others" }
     package func hunkCount(_ n: Int) -> String { isZh ? "\(n) 处改动" : (n == 1 ? "1 change" : "\(n) changes") }
-    package var noWaitsSupported: String { isZh ? "不报告等待" : "Doesn't report waits" }
 
     // Results & history
     package var undoAction: String { isZh ? "撤销" : "Undo" }
@@ -247,36 +235,35 @@ package struct L10n: Sendable {
         isZh ? "会话已有新进展，旧结果仍在历史里" : "The session has moved on — the old result stays in history"
     }
     package var restoreToInbox: String { isZh ? "放回待验收" : "Restore" }
-    package func reviewedFoldLabel(_ count: Int) -> String {
-        isZh ? "已验收历史 (\(count))" : "Reviewed History (\(count))"
-    }
-    package var filterPlaceholder: String { isZh ? "搜索会话、项目、分支或历史… (Esc)" : "Search sessions, projects, branches, history… (Esc)" }
+    package var filterPlaceholder: String { isZh ? "搜索会话和历史" : "Search Sessions and History" }
     package var openInEditor: String { isZh ? "在编辑器打开" : "Open in Editor" }
-    package var noRunningEditorToast: String { isZh ? "未检测到运行中的编辑器" : "No running editor detected" }
-    package var prevHunkHelp: String { isZh ? "上一处改动 ([)" : "Previous hunk ([)" }
-    package var nextHunkHelp: String { isZh ? "下一处改动 (])" : "Next hunk (])" }
-    package var recentStepsTitle: String { isZh ? "本轮执行轨迹" : "Execution Timeline" }
+    package var noRunningEditorToast: String { isZh ? "没有打开着的编辑器；Pulse 不会替你启动" : "No editor is open — Pulse does not start one" }
+    package var prevHunkHelp: String { isZh ? "上一处改动（[）" : "Previous Change ([)" }
+    package var nextHunkHelp: String { isZh ? "下一处改动（]）" : "Next Change (])" }
     package func worktreeCollisionNotice(_ collision: WorktreeCollision) -> String {
         let branchText = collision.branch.map { " (\($0))" } ?? ""
         let previewFiles = collision.files.prefix(3).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
         let more = collision.files.count > 3 ? (isZh ? " 等 \(collision.files.count) 个文件" : " +\(collision.files.count - 3) more") : ""
         return isZh
-            ? "跨 Worktree 撞车：\(collision.agent)\(branchText) 也修改了 \(previewFiles)\(more)"
-            : "Worktree overlap: \(collision.agent)\(branchText) also modified \(previewFiles)\(more)"
+            ? "\(collision.agent)\(branchText) 在另一个工作目录里也改了 \(previewFiles)\(more)"
+            : "In another worktree, \(collision.agent)\(branchText) also changed \(previewFiles)\(more)"
     }
-    package var cliSectionTitle: String { isZh ? "命令行伙伴 (pulse)" : "Command Line (pulse)" }
-    package var cliInstallButton: String { isZh ? "安装 ~/.local/bin/pulse" : "Install ~/.local/bin/pulse" }
-    package var cliRemoveButton: String { isZh ? "移除软链" : "Remove Symlink" }
+    package var cliSectionTitle: String { isZh ? "命令行里的 pulse" : "pulse on the Command Line" }
+    package var cliInstallButton: String { isZh ? "安装" : "Install" }
+    package var cliRemoveButton: String { isZh ? "移除" : "Remove" }
     package var cliHint: String {
-        isZh
-            ? "支持 `pulse status [--json | --tmux]`、`pulse doctor` 与 `pulse diff`，便于集成到 tmux / SketchyBar / Raycast。"
-            : "Provides `pulse status [--json | --tmux]`, `pulse doctor`, and `pulse diff` for tmux, SketchyBar, and Raycast."
+        isZh ? "在终端、tmux 或 SketchyBar 里看状态和改动。" : "Status and changes in a terminal, tmux or SketchyBar."
+    }
+    package var cliInstalledHint: String {
+        isZh ? "装在 ~/.local/bin。如果终端说找不到 pulse，把这个目录加进 PATH。" : "In ~/.local/bin. If your shell cannot find pulse, add that folder to PATH."
+    }
+    package var cliConflict: String {
+        isZh ? "~/.local/bin/pulse 已经是别的文件，没有动它。" : "~/.local/bin/pulse is another file already; it was left alone."
     }
 
-    package var archiveSessionAction: String { isZh ? "归档隐藏" : "Archive" }
+    package var archiveSessionAction: String { isZh ? "收起这个会话" : "Put Away" }
     package var groupByProjectLabel: String { isZh ? "按项目分组" : "Group by Project" }
-    package var historySearchLabel: String { isZh ? "14 天历史检索" : "14-Day History Search" }
-    package var currentPromptTitle: String { isZh ? "本轮指令" : "Turn Prompt" }
+    package var currentPromptTitle: String { isZh ? "你的要求" : "You Asked" }
 
     // What a turn changed
     package func sharedChangesNotice(_ peers: [String]) -> String {
@@ -289,6 +276,19 @@ package struct L10n: Sendable {
     }
     package var truncatedChangesNotice: String {
         isZh ? "改动太多，只显示了前面一部分" : "Too much to show in full — only the first part is here"
+    }
+    package var incompleteChangesNotice: String {
+        isZh ? "改动可能不全：子模块、别的工作目录、手工解决的合并，或丢掉的旧改动，这些测不到" : "May not be everything: work in a submodule or another worktree, a merge resolved by hand, or discarded edits cannot be measured"
+    }
+    package var changesTextNotKept: String {
+        isZh ? "这一轮太久了，代码内容已经不再保留" : "This turn is too old: the text of its changes is no longer kept"
+    }
+    package var earlierEdits: String { isZh ? "含这一轮之前的改动" : "Includes edits from before this turn" }
+    package var earlierEditsNotice: String {
+        isZh ? "带时钟标记的文件在这一轮之前就改过，显示的包含之前的改动" : "Files with a clock were already edited before this turn, and that is shown too"
+    }
+    package func recoveredData(_ file: String) -> String {
+        isZh ? "Pulse 的记录文件坏了，已重新开始；旧文件留作 \(file)" : "Pulse’s records were damaged, so it started over; the old file was kept as \(file)"
     }
     package var readingChanges: String { isZh ? "正在读取改动…" : "Reading changes…" }
     package var noChanges: String { isZh ? "这一轮没有改动文件" : "This turn changed no files" }
@@ -307,5 +307,134 @@ package struct L10n: Sendable {
     package var readChangesNowHint: String {
         isZh ? "可能会包含这一轮之后的修改。" : "This may include changes made after the turn."
     }
-    package var commitsTitle: String { isZh ? "本轮提交" : "Commits" }
+    package var commitsTitle: String { isZh ? "提交" : "Commits" }
+
+    // Lists
+    package func lineCounts(added: Int, removed: Int) -> String {
+        [added > 0 ? "+\(added)" : nil, removed > 0 ? "−\(removed)" : nil].compactMap(\.self).joined(separator: " ")
+    }
+    package var historyTitle: String { isZh ? "看过的" : "Seen" }
+    package var noMatches: String { isZh ? "没有找到" : "No matches" }
+    package var searchHelp: String { isZh ? "搜索（/）" : "Search (/)" }
+    package var popoverKeys: String { isZh ? "空格 查看　↩ 去终端　⌘D 验收" : "Space Review   ↩ Terminal   ⌘D Seen" }
+    package var expanded: String { isZh ? "已展开" : "Expanded" }
+    package var collapsed: String { isZh ? "已收起" : "Collapsed" }
+    package var setupTitle: String { isZh ? "找到这些 Agent，要连接吗？" : "Connect the agents on this Mac?" }
+    package var notNow: String { isZh ? "以后再说" : "Not Now" }
+
+    // One turn
+    package var pageLabel: String { isZh ? "页面" : "Page" }
+    package var copied: String { isZh ? "已复制" : "Copied" }
+    package var answerInTerminal: String { isZh ? "在它的终端里回答。" : "Answer it in its terminal." }
+    package var noSummary: String { isZh ? "这一轮结束了，没有留下文字。" : "The turn ended without a message." }
+    package var idleNote: String { isZh ? "停在提示符，没有在工作。" : "At its prompt, not working." }
+    package func running(_ tool: String?) -> String {
+        guard let tool, !tool.isEmpty else { return isZh ? "正在工作" : "Working" }
+        return isZh ? "正在用 \(tool)" : "Using \(tool)"
+    }
+    package func failedCheckTitle(_ command: String) -> String { isZh ? "\(command) 没有通过" : "\(command) failed" }
+    package func moreFiles(_ count: Int) -> String { isZh ? "还有 \(count) 个文件" : "\(count) more" }
+    package func allFiles(_ count: Int) -> String { isZh ? "全部 \(count) 个文件" : "All \(count) Files" }
+    package func fileState(_ file: DiffFile) -> String {
+        if file.isDeleted { return isZh ? "已删除" : "Deleted" }
+        if file.isUntracked { return isZh ? "新文件" : "New" }
+        return isZh ? "改过" : "Changed"
+    }
+    package func stepsTitle(_ count: Int, failed: Int) -> String {
+        let steps = isZh ? "步骤 \(count)" : "Steps \(count)"
+        return failed == 0 ? steps : steps + (isZh ? "，\(failed) 步出错" : ", \(failed) failed")
+    }
+    package var stepFailed: String { isZh ? "出错" : "failed" }
+    package var onlyEmptyCommits: String { isZh ? "只有提交，没有文件改动" : "Commits only, no file changes" }
+    package var noTextChange: String { isZh ? "没有可以显示的文字改动" : "No text changes to show" }
+    package var noNewlineAtEnd: String { isZh ? "（文件末尾没有换行）" : "(no newline at the end)" }
+
+    // Going somewhere
+    package func openedAppOnly(needsPermission: Bool) -> String {
+        guard needsPermission else { return isZh ? "已切到它的应用，但没能定位到那个标签页" : "Its app is in front, but the exact tab was not found" }
+        return isZh
+            ? "已切到它的应用。想直达那个标签页，请在系统设置里允许 Pulse 使用“自动化”和“辅助功能”"
+            : "Its app is in front. To reach the exact tab, allow Pulse under Automation and Accessibility in System Settings"
+    }
+    package var terminalNotFound: String { isZh ? "没有找到它的终端，可能已经关了" : "Its terminal was not found — it may be closed" }
+    package var fileGoneToast: String { isZh ? "这个文件已经不在了" : "That file is no longer there" }
+
+    // Settings
+    package var loginNeedsApproval: String { isZh ? "还要在系统设置的“登录项”里允许 Pulse。" : "Allow Pulse under Login Items in System Settings." }
+    package var shortcutLabel: String { isZh ? "快捷键" : "Shortcut" }
+    package var shortcutTaken: String { isZh ? "这个快捷键被别的应用占用了，换一个。" : "Another app uses this shortcut. Choose another." }
+    package var pressShortcut: String { isZh ? "按下新的快捷键…" : "Press the new shortcut…" }
+    package var useDefault: String { isZh ? "用默认的" : "Use Default" }
+    package var change: String { isZh ? "更改…" : "Change…" }
+    package var cancel: String { isZh ? "取消" : "Cancel" }
+    package var notificationsSection: String { isZh ? "通知" : "Notifications" }
+    package var notificationsNotAsked: String { isZh ? "Pulse 还不能发通知" : "Pulse cannot send notifications yet" }
+    package var notificationsOff: String { isZh ? "通知在系统设置里关掉了" : "Notifications are off in System Settings" }
+    package var turnOn: String { isZh ? "开启" : "Turn On" }
+    package var openSystemSettings: String { isZh ? "打开系统设置" : "Open System Settings" }
+    package var notifyWhenDone: String { isZh ? "做完时通知" : "Notify When Done" }
+    package func notifyAfter(seconds: Int) -> String {
+        guard let time = durationText(ms: Int64(seconds) * 1000) else { return isZh ? "每一次" : "Every Time" }
+        return isZh ? "超过\(time)的" : "After \(time)"
+    }
+    package var never: String { isZh ? "不通知" : "Never" }
+    package var notifySoundLabel: String { isZh ? "等你回答或出错时发出声音" : "Sound When One Waits or Fails" }
+    package var openingSection: String { isZh ? "打开" : "Opening" }
+    package var editorLabel: String { isZh ? "用哪个编辑器看文件" : "Editor for Files" }
+    package var automatic: String { isZh ? "正开着的那个" : "Whichever Is Open" }
+    package var allowed: String { isZh ? "已允许" : "Allowed" }
+    package var accessibilityLabel: String { isZh ? "切到准确的窗口" : "Go to the Exact Window" }
+    package var accessibilityHint: String {
+        isZh ? "需要“辅助功能”权限；没有它，只能切到那个应用。" : "Needs Accessibility. Without it, Pulse can only bring the app forward."
+    }
+    package var agentsHere: String { isZh ? "这台 Mac 上的 Agent" : "On This Mac" }
+    package var agentsElsewhere: String { isZh ? "没有装，也支持" : "Also Supported" }
+    package var testConnectionLabel: String { isZh ? "Agent 能不能通知到 Pulse" : "Agents Can Reach Pulse" }
+    package var reportLabel: String { isZh ? "诊断报告" : "Diagnostics Report" }
+    package var disconnectLabel: String { isZh ? "停止使用 Pulse" : "Stop Using Pulse" }
+    package var disconnectHint: String {
+        isZh ? "只从 Agent 的设置里去掉 Pulse 加的内容。" : "Removes only what Pulse added to the agents’ settings."
+    }
+    package var update: String { isZh ? "更新" : "Update" }
+    package var aboutLine: String { isZh ? "只在这台 Mac 上运行，不联网。" : "Runs on this Mac only. No network." }
+
+    package func connectionStatus(_ connection: AgentConnection, nowMs: Int64) -> String {
+        switch connection.state {
+        case .installed:
+            if let caveat = connection.caveat { return localizedCaveat(caveat) }
+            var parts = [isZh ? "已连接" : "Connected"]
+            if let ms = connection.diagnostic.lastHeardMs {
+                parts.append((isZh ? "最近活动 " : "last heard ") + relativeTime(sinceMs: ms, nowMs: nowMs))
+            }
+            // Never red for this one: worth knowing before relying on it.
+            if !connection.agent.reportsWaits { parts.append(isZh ? "它不会说自己在等你" : "does not say when it waits") }
+            return parts.joined(separator: " · ")
+        case .needsUpdate: return isZh ? "连接要更新" : "Connection needs an update"
+        case .failed(let reason):
+            guard isZh else { return "Not connected — \(reason)" }
+            return reason == "invalid JSON" ? "它的设置文件有语法错误，没有动它" : "那里已经有一个不是 Pulse 装的插件，没有动它"
+        case .notInstalled: return isZh ? "未连接" : "Not connected"
+        }
+    }
+
+    package func connectionFailed(_ agent: String, _ reason: String) -> String {
+        isZh ? "\(agent) 没有连接成功：\(reason)" : "\(agent) was not changed: \(reason)"
+    }
+    package func reason(_ error: Error) -> String {
+        switch error as? InstallError {
+        case .foreignModuleFile: isZh ? "那里已经有一个不是 Pulse 装的插件" : "a plugin Pulse did not install is already there"
+        case .ioFailed(let code): String(cString: strerror(code))
+        case nil: error.localizedDescription
+        }
+    }
+}
+
+extension AgentConnection {
+    package var needsAttention: Bool {
+        switch state {
+        case .failed, .needsUpdate: true
+        case .installed: caveat != nil && caveat != "installed — nothing heard yet"
+        case .notInstalled: false
+        }
+    }
 }

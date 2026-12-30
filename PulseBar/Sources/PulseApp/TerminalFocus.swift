@@ -293,18 +293,16 @@ package actor TerminalFocus {
             }
         }
 
+        // The pane is chosen; it only counts once the terminal showing it is in front.
         if let tty = chosen?.tty, LandingPlanner.isValidTTY(tty) {
-            if resolvedOuter.contains("com.mitchellh.ghostty") {
-                _ = await focusGhostty(tty: tty)
-                return .exact
-            }
-            if resolvedOuter.contains("com.googlecode.iterm2") || resolvedOuter.contains("com.apple.Terminal") {
-                _ = await focusTerminalOrITerm(tty: tty, preferred: resolvedOuter.contains("com.googlecode.iterm2") ? .iterm2 : .terminal)
+            if resolvedOuter.contains("com.mitchellh.ghostty"), await focusGhostty(tty: tty) { return .exact }
+            if resolvedOuter.contains("com.googlecode.iterm2") || resolvedOuter.contains("com.apple.Terminal"),
+               await focusTerminalOrITerm(tty: tty, preferred: resolvedOuter.contains("com.googlecode.iterm2") ? .iterm2 : .terminal)
+            {
                 return .exact
             }
         }
-        _ = await activateRunningApp(bundles: resolvedOuter)
-        return .exact
+        return await activateRunningApp(bundles: resolvedOuter) ? .exact : .failed
     }
 
     private func focusZellij(pane: String, session: String, outerBundles: [String]) async -> Bool {
@@ -320,10 +318,7 @@ package actor TerminalFocus {
             timeoutSeconds: Self.cliTimeout
         )
         guard out.status == 0 else { return false }
-        if !outerBundles.isEmpty {
-            _ = await activateRunningApp(bundles: outerBundles)
-        }
-        return true
+        return await activateRunningApp(bundles: outerBundles)
     }
 
     private func focusWezTerm(pane: String, socket: String?) async -> Bool {
@@ -371,55 +366,65 @@ package actor TerminalFocus {
         let normalizedCwd = URL(fileURLWithPath: cwd).standardizedFileURL.path.lowercased()
         guard !folderName.isEmpty else { return false }
 
-        return await MainActor.run {
-            for bid in bundles {
-                for app in NSRunningApplication.runningApplications(withBundleIdentifier: bid) {
-                    let appElem = AXUIElementCreateApplication(app.processIdentifier)
-                    var windowsRef: CFTypeRef?
-                    guard AXUIElementCopyAttributeValue(appElem, "AXWindows" as CFString, &windowsRef) == .success,
-                          let windows = windowsRef as? [AXUIElement]
-                    else { continue }
+        // Off the main thread: an app that hangs answers these questions slowly.
+        for bid in bundles {
+            for app in NSRunningApplication.runningApplications(withBundleIdentifier: bid) {
+                let appElem = AXUIElementCreateApplication(app.processIdentifier)
+                var windowsRef: CFTypeRef?
+                AXUIElementSetMessagingTimeout(appElem, 1)
+                guard AXUIElementCopyAttributeValue(appElem, "AXWindows" as CFString, &windowsRef) == .success,
+                      let windows = windowsRef as? [AXUIElement]
+                else { continue }
 
-                    var bestWindow: AXUIElement?
-                    var bestScore = 0
-                    for win in windows {
-                        var score = 0
-                        var docRef: CFTypeRef?
-                        if AXUIElementCopyAttributeValue(win, "AXDocument" as CFString, &docRef) == .success,
-                           let docStr = docRef as? String
-                        {
-                            let docPath = (URL(string: docStr)?.path ?? docStr).lowercased()
-                            if docPath == normalizedCwd || docPath.hasPrefix(normalizedCwd + "/") || normalizedCwd.hasPrefix(docPath + "/") {
-                                score = max(score, 100)
-                            }
-                        }
-                        var titleRef: CFTypeRef?
-                        if AXUIElementCopyAttributeValue(win, "AXTitle" as CFString, &titleRef) == .success,
-                           let title = (titleRef as? String)?.lowercased()
-                        {
-                            if title.contains(normalizedCwd) {
-                                score = max(score, 90)
-                            } else if title == folderName || title.contains("— \(folderName)") || title.contains("- \(folderName)") || title.hasPrefix("\(folderName) ") || title.hasSuffix("/\(folderName)") || title.contains(folderName) {
-                                score = max(score, 50)
-                            }
-                        }
-                        if score > bestScore {
-                            bestScore = score
-                            bestWindow = win
+                var bestWindow: AXUIElement?
+                var bestScore = 0
+                for win in windows {
+                    var score = 0
+                    var docRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(win, "AXDocument" as CFString, &docRef) == .success,
+                       let docStr = docRef as? String
+                    {
+                        let docPath = (URL(string: docStr)?.path ?? docStr).lowercased()
+                        if docPath == normalizedCwd || docPath.hasPrefix(normalizedCwd + "/") || normalizedCwd.hasPrefix(docPath + "/") {
+                            score = max(score, 100)
                         }
                     }
-
-                    if let target = bestWindow {
-                        _ = AXUIElementSetAttributeValue(target, "AXMain" as CFString, kCFBooleanTrue)
-                        _ = AXUIElementPerformAction(target, "AXRaise" as CFString)
-                        NSApp.yieldActivation(to: app)
-                        _ = app.activate()
-                        return true
+                    var titleRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(win, "AXTitle" as CFString, &titleRef) == .success,
+                       let title = (titleRef as? String)?.lowercased()
+                    {
+                        if title.contains(normalizedCwd) {
+                            score = max(score, 90)
+                        } else if Self.title(title, names: folderName) {
+                            score = max(score, 50)
+                        }
+                    }
+                    if score > bestScore {
+                        bestScore = score
+                        bestWindow = win
                     }
                 }
+
+                if let target = bestWindow {
+                    _ = AXUIElementSetAttributeValue(target, "AXMain" as CFString, kCFBooleanTrue)
+                    _ = AXUIElementPerformAction(target, "AXRaise" as CFString)
+                    let pid = app.processIdentifier
+                    await MainActor.run {
+                        guard let app = NSRunningApplication(processIdentifier: pid) else { return }
+                        NSApp.yieldActivation(to: app)
+                        _ = app.activate()
+                    }
+                    return true
+                }
             }
-            return false
         }
+        return false
+    }
+
+    /// Whether a window title names this folder as a word of its own: "api" is not in "rapid-api-docs".
+    package static func title(_ title: String, names folder: String) -> Bool {
+        title.split { !($0.isLetter || $0.isNumber || "-_.".contains($0)) }.contains { $0 == folder }
+            || (folder.contains(" ") && title.contains(folder))
     }
 
     // MARK: - AppleScript Exact Tab/Split Focus
@@ -446,7 +451,7 @@ package actor TerminalFocus {
             end tell
             return "miss"
             """
-        if await runAppleScript(script) {
+        if await runAppleScript(script, in: "com.googlecode.iterm2") {
             _ = await activateRunningApp(bundles: ["com.googlecode.iterm2"])
             return true
         }
@@ -470,7 +475,7 @@ package actor TerminalFocus {
             end tell
             return "miss"
             """
-        if await runAppleScript(script) {
+        if await runAppleScript(script, in: "com.mitchellh.ghostty") {
             _ = await activateRunningApp(bundles: ["com.mitchellh.ghostty"])
             return true
         }
@@ -500,7 +505,7 @@ package actor TerminalFocus {
                     end tell
                     return "miss"
                     """
-                if await runAppleScript(script) {
+                if await runAppleScript(script, in: "com.googlecode.iterm2") {
                     _ = await activateRunningApp(bundles: ["com.googlecode.iterm2"])
                     return true
                 }
@@ -521,7 +526,7 @@ package actor TerminalFocus {
                     end tell
                     return "miss"
                     """
-                if await runAppleScript(script) {
+                if await runAppleScript(script, in: "com.apple.Terminal") {
                     _ = await activateRunningApp(bundles: ["com.apple.Terminal"])
                     return true
                 }
@@ -530,13 +535,24 @@ package actor TerminalFocus {
         return false
     }
 
-    private func runAppleScript(_ source: String) async -> Bool {
+    private func runAppleScript(_ source: String, in bundleID: String) async -> Bool {
+        // The first time, macOS asks the person whether Pulse may do this: they need longer than a script does.
+        let timeout = Self.willAskPermission(for: bundleID) ? 60 : Self.appleScriptTimeout
         let out = await AsyncProcess.run(
             executableURL: URL(fileURLWithPath: "/usr/bin/osascript"),
             arguments: ["-e", source],
-            timeoutSeconds: Self.appleScriptTimeout
+            timeoutSeconds: timeout
         )
         return out.status == 0 && out.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines) == "ok"
+    }
+
+    private static func willAskPermission(for bundleID: String) -> Bool {
+        let target = NSAppleEventDescriptor(bundleIdentifier: bundleID)
+        return withExtendedLifetime(target) {
+            guard let address = target.aeDesc else { return false }
+            return AEDeterminePermissionToAutomateTarget(address, typeWildCard, typeWildCard, false)
+                == OSStatus(errAEEventWouldRequireUserConsent)
+        }
     }
 
     // MARK: - Running-Only App & Editor Activation (macOS 26 yieldActivation)

@@ -395,10 +395,9 @@ package enum ProcessMonitor {
         let count = proc_listallpids(nil, 0)
         guard count > 0 else { return [] }
         var pids = [Int32](repeating: 0, count: Int(count) + 64)
-        let bytes = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<Int32>.size))
-        guard bytes > 0 else { return [] }
-        let actual = Int(bytes) / MemoryLayout<Int32>.size
-        return Array(pids.prefix(actual))
+        // It answers with how many it wrote, not how many bytes.
+        let written = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<Int32>.size))
+        return Array(pids.prefix(Int(max(0, written))))
     }
 
     private static func bsdInfo(pid: Int32) -> proc_bsdinfo? {

@@ -6,7 +6,7 @@ import os
 // MARK: - Version & Identity (Single Source of Truth)
 
 package enum PulseVersion {
-    package static let semver = "50.0.0"
+    package static let semver = "51.0.0"
     package static let bundleID = "io.github.hxddh.pulse"
     package static let releasesURL = URL(string: "https://github.com/hxddh/Pulse/releases")!
 
@@ -14,16 +14,8 @@ package enum PulseVersion {
         (Bundle.main.object(forInfoDictionaryKey: "PulseGitCommit") as? String) ?? "dev"
     }
 
-    package static var buildDate: String {
-        (Bundle.main.object(forInfoDictionaryKey: "PulseBuildDate") as? String) ?? ""
-    }
-
     package static var distributionChannel: String {
         (Bundle.main.object(forInfoDictionaryKey: "PulseDistributionChannel") as? String) ?? "dev"
-    }
-
-    package static var isNotarized: Bool {
-        (Bundle.main.object(forInfoDictionaryKey: "PulseNotarized") as? String) == "true"
     }
 
     package static var bundleShortVersion: String? {

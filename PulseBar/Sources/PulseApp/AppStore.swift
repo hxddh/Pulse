@@ -17,7 +17,9 @@ package final class AppStore {
     // MARK: - Published UI State
 
     package private(set) var projection: InboxProjection = .empty
+    /// What the review window shows. The popover keeps its own place, so a glance never turns the page there.
     package var selectedKey: SessionKey?
+    package var popoverKey: SessionKey?
     package var selectedReviewed: ReviewedTurn?
     package var isPinned: Bool = false
     package var workbenchOpen: Bool = false
@@ -27,16 +29,19 @@ package final class AppStore {
     package var selectedDiffFile: String?
     package var quietExpanded: Bool = false
     package var reviewedExpanded: Bool = false
+    package var windowHistoryExpanded: Bool = true
+    /// The cursor is in the search: the popover's, and the review window's.
     package var isFiltering: Bool = false
-    package var filterText: String = ""
-    package var historySearchQuery: String = ""
+    package var isWindowFiltering: Bool = false
+    /// One search, over live sessions and history alike.
+    package var filterText: String = "" {
+        didSet { if filterText != oldValue { loadHistory() } }
+    }
     package private(set) var historyTurns: [ReviewedTurn] = []
     package private(set) var diffHunkNonce: Int = 0
     package private(set) var diffHunkDelta: Int = 0
     package var diffHunkCurrent: Int = 0
     package var diffHunkTotal: Int = 0
-    package private(set) var diffScrollToFileNonce: Int = 0
-    package private(set) var diffScrollToFilePath: String?
 
     /// The turn `selectedDiff` belongs to (or would).
     private(set) var loadedTurn: TurnRef?
@@ -50,13 +55,13 @@ package final class AppStore {
     package private(set) var cliSymlinkState: HookInstaller.CLISymlinkState = .notInstalled
     package private(set) var isInstallingHooks: Bool = false
     package private(set) var connectionTestResult: String?
+    package private(set) var connectionProblem: String?
     package private(set) var settings: PulseSettings = PulseSettings()
     package private(set) var loginItemStatus: LoginItemStatus = .disabled
     package private(set) var notificationAuth: NotificationAuthState = .unknown
     package private(set) var shortcutConflict: Bool = false
     package private(set) var toastMessage: String?
     package private(set) var toastAllowsUndo: Bool = false
-    package private(set) var rowNotice: (key: SessionKey, text: String)?
     package var panelOpen: Bool = false
 
     package var canUndo: Bool { !undoStack.isEmpty }
@@ -64,8 +69,9 @@ package final class AppStore {
     // MARK: - Callbacks Wired by AppDelegate
 
     package var onTogglePanel: (() -> Void)?
-    package var onOpenPanel: ((_ selectKey: SessionKey?) -> Void)?
-    package var onClosePanel: (() -> Void)?
+    /// `backToApp`: the person is done here, so the app they came from is in front again.
+    package var onClosePanel: ((_ backToApp: Bool) -> Void)?
+    package var isWorkbenchOnScreen: (() -> Bool)?
     package var onOpenWorkbench: ((_ selectKey: SessionKey?, _ tab: DetailTab?) -> Void)?
     package var onCloseWorkbench: (() -> Void)?
     package var onOpenSettings: ((_ tab: Int?) -> Void)?
@@ -102,7 +108,11 @@ package final class AppStore {
     private var processScanTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
-    private var noticeTask: Task<Void, Never>?
+    /// A banner may be clicked before the sessions are read back.
+    private var isLoaded = false
+    private var waitingBannerAction: (NotificationManager.BannerAction, SessionKey?)?
+    private var lastPruneMs: Int64 = 0
+    private var scanIntervalSec = 25
     private var workspaceObservers: [NSObjectProtocol] = []
     private var displayAsleep = false
 
@@ -125,8 +135,8 @@ package final class AppStore {
         notifications.onAction = { [weak self] action, key in
             self?.handleNotificationAction(action, key: key)
         }
+        notifications.onAuthChange = { [weak self] in self?.notificationAuth = $0 }
         notifications.configure()
-        notificationAuth = notifications.authState
 
         applyShortcut()
 
@@ -190,7 +200,8 @@ package final class AppStore {
         workspaceObservers.removeAll()
         wakeSocket.stop()
         shortcut.unregister()
-        // Persist final snapshot cleanly on quit.
+        // What was just written comes first; then the final snapshot.
+        ioQueue.sync {}
         let sessions = book.allSessions
         let callers = book.serializedSubagentCallers
         let seq = lastAppliedSeq
@@ -204,7 +215,6 @@ package final class AppStore {
         scanProcesses()
         refreshConnections()
         notifications.refreshAuthorization()
-        notificationAuth = notifications.authState
         loginItemStatus = LoginItemManager.currentStatus()
     }
 
@@ -218,26 +228,60 @@ package final class AppStore {
         return projection.items.first
     }
 
-    package var visibleItems: [InboxItem] {
-        let needle = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !needle.isEmpty {
-            return projection.items.filter { item in
-                let hay = [
-                    item.record.displayTitle,
-                    item.record.projectName ?? "",
-                    item.record.branch ?? "",
-                    item.record.agent.displayName,
-                    item.record.agent.rawValue,
-                    item.record.currentPrompt ?? "",
-                ].joined(separator: " ").lowercased()
-                return hay.contains(needle)
-            }
+    package var popoverItem: InboxItem? {
+        let items = visibleItems
+        return items.first { $0.record.key == popoverKey } ?? items.first
+    }
+
+    package var searchQuery: String { filterText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    package var isSearching: Bool { !searchQuery.isEmpty }
+
+    /// The sessions listed first: every match of a search, else those that are busy, waiting or done.
+    package var mainItems: [InboxItem] {
+        guard isSearching else {
+            let active = projection.activeItems
+            return active.isEmpty ? projection.items : active
         }
-        let active = projection.activeItems
-        if active.isEmpty || quietExpanded {
-            return projection.items
+        let needle = searchQuery.lowercased()
+        return projection.items.filter { item in
+            let record = item.record
+            return [record.displayTitle, record.projectName, record.branch, record.agent.displayName,
+                    record.agent.rawValue, record.currentPrompt]
+                .contains { $0?.lowercased().contains(needle) == true }
         }
-        return active
+    }
+
+    /// The quiet ones under their own fold; none when `mainItems` has them already.
+    package var foldedQuietItems: [InboxItem] {
+        isSearching || projection.activeItems.isEmpty ? [] : projection.quietItems
+    }
+
+    package var visibleItems: [InboxItem] { mainItems + (quietExpanded ? foldedQuietItems : []) }
+
+    /// One row of the review window's list.
+    package enum ListEntry: Hashable, Sendable {
+        case live(SessionKey)
+        case reviewed(String)
+    }
+
+    package var selectedEntry: ListEntry? {
+        if let selectedReviewed { return .reviewed(selectedReviewed.id) }
+        return (selectedItem?.record.key).map(ListEntry.live)
+    }
+
+    package func select(_ entry: ListEntry) {
+        switch entry {
+        case .live(let key): select(key)
+        case .reviewed(let id): if let turn = historyTurns.first(where: { $0.id == id }) { selectReviewed(turn) }
+        }
+    }
+
+    /// The rows in the order they are drawn, for the arrow keys.
+    private var windowEntries: [ListEntry] {
+        let main = settings.groupByProject ? projectGroups.flatMap(\.items) : mainItems
+        let live = main + (quietExpanded ? foldedQuietItems : [])
+        let history = windowHistoryExpanded || isSearching ? historyTurns : []
+        return live.map { .live($0.record.key) } + history.map { .reviewed($0.id) }
     }
 
     package struct ProjectGroup: Identifiable, Sendable {
@@ -246,10 +290,10 @@ package final class AppStore {
         package let items: [InboxItem]
     }
 
-    package var groupedVisibleItems: [ProjectGroup] {
+    package var projectGroups: [ProjectGroup] {
         var order: [String] = []
         var map: [String: [InboxItem]] = [:]
-        for item in visibleItems {
+        for item in mainItems {
             let groupName = item.record.projectName ?? (l10n.isZh ? "其他会话" : "Other Sessions")
             if map[groupName] == nil {
                 order.append(groupName)
@@ -280,13 +324,13 @@ package final class AppStore {
         } else if let tab {
             activeTab = tab
         }
-        if !isPinned { onClosePanel?() }
+        if !isPinned { onClosePanel?(false) }
         onOpenWorkbench?(key ?? selectedKey, tab)
     }
 
     package func openReviewedInWorkbench(_ turn: ReviewedTurn) {
         selectReviewed(turn)
-        if !isPinned { onClosePanel?() }
+        if !isPinned { onClosePanel?(false) }
         onOpenWorkbench?(nil, .summary)
     }
 
@@ -297,6 +341,7 @@ package final class AppStore {
     package func clearFilter() {
         filterText = ""
         isFiltering = false
+        isWindowFiltering = false
     }
 
     package func togglePinned() {
@@ -314,23 +359,9 @@ package final class AppStore {
         diffHunkNonce &+= 1
     }
 
-    package func scrollToDiffFile(_ path: String) {
-        selectedDiffFile = path
-        diffScrollToFilePath = path
-        diffScrollToFileNonce &+= 1
-    }
-
-    package func searchHistory(_ query: String) {
-        historySearchQuery = query
-        guard let db else { return }
-        let q = query
-        ioQueue.async {
-            let results = (try? db.searchReviewedTurns(query: q, limit: 150)) ?? []
-            Task { @MainActor [weak self] in
-                guard let self, self.historySearchQuery == q else { return }
-                self.historyTurns = results
-            }
-        }
+    /// History, or what the search finds in it.
+    private func loadHistory() {
+        changeHistory { _ in }
     }
 
     // MARK: - What a Turn Changed
@@ -352,6 +383,8 @@ package final class AppStore {
         /// Pulse never saw it start, so it cannot tell which changes are its own.
         case startUnknown
         case unreadable
+        /// It was measured, but the text of so old a change is no longer kept.
+        case textNotKept
     }
 
     package var changesState: ChangesState {
@@ -361,6 +394,7 @@ package final class AppStore {
         if let selectedDiff, loadedTurn == turn { return .measured(selectedDiff) }
         if readingTurns.contains(turn) || loadingRecord { return .reading }
         if unreadableTurns.contains(turn) { return .unreadable }
+        if (selectedReviewed?.outcome ?? selectedItem?.record.status.outcome)?.diffSummary != nil { return .textNotKept }
         if selectedReviewed != nil { return .notMeasured(canReadNow: false) }
         guard let item = selectedItem, case .ready(let outcome) = item.record.status else { return .notMeasured(canReadNow: false) }
         return outcome.startedAtMs == nil ? .startUnknown : .notMeasured(canReadNow: true)
@@ -479,22 +513,16 @@ package final class AppStore {
                 return
             case .copiedAttach:
                 showToast(l10n.copiedAttachToast)
-            case .exact:
+            case .exact, .window:
                 if isReady { markSeen(key) }
-                if !isPinned { onClosePanel?() }
-            case .window:
-                if isReady { markSeen(key) }
-                showRowNotice(key: key, text: l10n.isZh ? "已定位项目窗口" : "Focused project window")
-                if !isPinned { onClosePanel?() }
+                if !isPinned { onClosePanel?(false) }
             case .appOnly(let triedAutomation):
-                // Do NOT auto-mark-seen on coarse app-only activation; user may still need to locate the tab.
-                let msg = triedAutomation
-                    ? (l10n.isZh ? "已打开应用——可在系统设置「自动化 / 辅助功能」允许 Pulse 精准定位" : "Opened app — allow Automation/Accessibility in System Settings for exact focus")
-                    : (l10n.isZh ? "已打开应用" : "Opened app")
-                showRowNotice(key: key, text: msg)
-                if !isPinned { onClosePanel?() }
+                // The right app, perhaps not the right tab: the result is not taken as seen.
+                showToast(l10n.openedAppOnly(needsPermission: triedAutomation || !TerminalFocus.isAccessibilityTrusted()),
+                          untilSeen: true)
+                if !isPinned { onClosePanel?(false) }
             case .failed:
-                showRowNotice(key: key, text: l10n.isZh ? "未能定位窗口，正在重新扫描" : "Could not reach window — rescanning")
+                showToast(l10n.terminalNotFound, untilSeen: true)
                 scanProcesses()
             }
         }
@@ -568,11 +596,12 @@ package final class AppStore {
         showToast(l10n.markedSeenToast, allowUndo: true)
     }
 
+    /// A session only seen as a running process is not Pulse's to put away: it would be back at the next look.
+    package func canArchive(_ key: SessionKey) -> Bool { book.sessions[key] != nil }
+
     package func archiveSession(_ key: SessionKey) {
-        guard let item = projection.items.first(where: { $0.record.key == key }) else { return }
-        if let preSnapshot = book.sessions[key] {
-            pushUndo(UndoEntry(snapshots: [preSnapshot], reviewedIDs: []))
-        }
+        guard let item = projection.items.first(where: { $0.record.key == key }), let before = book.sessions[key] else { return }
+        pushUndo(UndoEntry(snapshots: [before], reviewedIDs: []))
         let now = nowMs()
         let ev = PulseEvent(
             tsMs: now,
@@ -587,7 +616,7 @@ package final class AppStore {
         advanceSelectionAfterAction(actedOn: key)
         reproject(nowMs: now)
         saveSnapshotAsync()
-        showToast(l10n.isZh ? "已归档会话" : "Session archived", allowUndo: true)
+        showToast(l10n.isZh ? "已收起" : "Put away", allowUndo: true)
     }
 
     package func undoLastAction() {
@@ -654,7 +683,11 @@ package final class AppStore {
         guard let diff = selectedDiff else { return }
         let rootURL = URL(fileURLWithPath: diff.repoRoot, isDirectory: true).standardizedFileURL
         let fileURL = rootURL.appendingPathComponent(relativePath).standardizedFileURL
-        guard fileURL.path.hasPrefix(rootURL.path + "/") || fileURL.path == rootURL.path else { return }
+        guard fileURL.path.hasPrefix(rootURL.path + "/") else { return }
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            showToast(l10n.fileGoneToast)
+            return
+        }
         let hostBundle = selectedItem?.record.landing.hostBundleID
         let prefBundle = settings.preferredEditorBundle
         Task {
@@ -664,11 +697,7 @@ package final class AppStore {
                 preferredHostBundle: hostBundle,
                 settingsPreferredBundle: prefBundle
             )
-            if opened {
-                if !isPinned { onClosePanel?() }
-            } else {
-                showToast(l10n.noRunningEditorToast)
-            }
+            if !opened { showToast(l10n.noRunningEditorToast) }
         }
     }
 
@@ -692,8 +721,8 @@ package final class AppStore {
         }
     }
 
-    package func copySelectedText() {
-        if let reviewed = selectedReviewed {
+    package func copyText(inWorkbench: Bool = true) {
+        if inWorkbench, let reviewed = selectedReviewed {
             let text: String
             if activeTab == .diff, let diff = selectedDiff, !diff.unifiedPatch.isEmpty {
                 text = diff.unifiedPatch
@@ -705,13 +734,13 @@ package final class AppStore {
             showToast(l10n.copiedToast)
             return
         }
-        guard let item = selectedItem else { return }
+        guard let item = inWorkbench ? selectedItem : popoverItem else { return }
         let text: String
         switch item.record.status {
         case .waiting(let w):
             text = w.prompt.isEmpty ? l10n.waitLabel(w.kind) : w.prompt
         case .ready(let o):
-            if activeTab == .diff, let diff = selectedDiff, !diff.unifiedPatch.isEmpty {
+            if inWorkbench, activeTab == .diff, let diff = selectedDiff, !diff.unifiedPatch.isEmpty {
                 text = diff.unifiedPatch
             } else {
                 text = o.summary.isEmpty ? item.record.displayTitle : o.summary
@@ -731,113 +760,89 @@ package final class AppStore {
         }
     }
 
-    // MARK: - Keyboard Navigation (Scoped to Active Surface)
+    // MARK: - Keyboard (each window its own)
 
     package func handleKeyDown(_ event: NSEvent, inWorkbench: Bool) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let keyCode = event.keyCode
-        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        // Arrows carry .function and .numericPad, and Caps Lock its own flag: only these four mean a shortcut.
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let text = event.window?.firstResponder as? NSTextView
+        // An input method has the keyboard until its word is chosen.
+        if text?.hasMarkedText() == true { return false }
+        let editing = text?.isEditable == true
+        let item = inWorkbench ? selectedItem : popoverItem
 
-        let editingTextField = (NSApp.keyWindow?.firstResponder as? NSTextView)?.isEditable == true
-
-        if keyCode == 53 { // Esc
-            if isFiltering || !filterText.isEmpty {
-                clearFilter()
-                return true
-            }
-            if inWorkbench {
-                return false
-            } else {
-                onClosePanel?()
-                return true
-            }
-        }
-        if flags == .command && chars == "w" {
-            if inWorkbench { onCloseWorkbench?() } else { onClosePanel?() }
-            return true
-        }
-        if flags == .command && chars == "," {
-            if !inWorkbench { onClosePanel?() }
-            onOpenSettings?(nil)
-            return true
-        }
-        if flags == .command && chars == "z" && !editingTextField {
-            if canUndo {
+        if flags == .command {
+            switch event.charactersIgnoringModifiers?.lowercased() ?? "" {
+            case "w":
+                if inWorkbench { onCloseWorkbench?() } else { onClosePanel?(true) }
+            case ",":
+                if !inWorkbench { onClosePanel?(false) }
+                onOpenSettings?(nil)
+            case "z":
+                guard !editing, canUndo else { return false }
                 undoLastAction()
-                return true
-            }
-        }
-        if flags == .command && chars == "p" {
-            if inWorkbench { toggleWorkbenchPinned() } else { togglePinned() }
-            return true
-        }
-        if flags == .command && chars == "r" {
-            refreshAll()
-            return true
-        }
-        if flags == .command && (chars == "d" || keyCode == 51) && !editingTextField {
-            if let key = selectedItem?.record.key {
-                dismissOrMarkSeen(key)
-            }
-            return true
-        }
-        if flags == .command && chars == "y" {
-            openInWorkbench(key: selectedKey, tab: .diff)
-            return true
-        }
-        if flags == .command && chars == "c" {
-            if let tv = NSApp.keyWindow?.firstResponder as? NSTextView, tv.selectedRange().length > 0 {
+            case "p":
+                if inWorkbench { toggleWorkbenchPinned() } else { togglePinned() }
+            case "r":
+                refreshAll()
+            case "f":
+                // In the code, ⌘F finds in the code.
+                if text?.usesFindBar == true { return false }
+                if inWorkbench { isWindowFiltering = true } else { isFiltering = true }
+            case "d":
+                if let item, !inWorkbench || selectedReviewed == nil { dismissOrMarkSeen(item.record.key) }
+            case "y":
+                openInWorkbench(key: item?.record.key, tab: .diff)
+            case "c":
+                // Text the person selected goes first, whatever view holds it.
+                let before = NSPasteboard.general.changeCount
+                NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+                if NSPasteboard.general.changeCount == before { copyText(inWorkbench: inWorkbench) }
+            default:
                 return false
             }
-            copySelectedText()
             return true
         }
+        guard flags.isEmpty else { return false }
 
-        if editingTextField {
-            if !inWorkbench && flags.isEmpty && (keyCode == 126 || keyCode == 125) {
-                moveSelection(delta: keyCode == 126 ? -1 : 1)
+        switch event.keyCode {
+        case 53: // Esc
+            if (inWorkbench ? isWindowFiltering : isFiltering) || !filterText.isEmpty {
+                clearFilter()
+                event.window?.makeFirstResponder(nil)
                 return true
             }
+            guard !inWorkbench else { return false }
+            onClosePanel?(true)
+            return true
+        case 125, 126: // Down, up
+            moveSelection(delta: event.keyCode == 125 ? 1 : -1, inWorkbench: inWorkbench)
+            return true
+        case 36, 76: // Return: to the terminal
+            guard let item, !inWorkbench || selectedReviewed == nil else { return false }
+            jumpToSession(item)
+            return true
+        case 49 where !editing && !inWorkbench: // Space: read it
+            openInWorkbench(key: item?.record.key)
+            return true
+        default:
+            break
+        }
+        guard !editing else { return false }
+        // Chinese input types its own marks on the same keys.
+        switch event.characters {
+        case "/", "、":
+            if inWorkbench { isWindowFiltering = true } else { isFiltering = true }
+        case "]", "】", "」":
+            guard inWorkbench, activeTab == .diff else { return false }
+            jumpDiffHunk(delta: 1)
+        case "[", "【", "「":
+            guard inWorkbench, activeTab == .diff else { return false }
+            jumpDiffHunk(delta: -1)
+        default:
             return false
         }
-
-        if flags.isEmpty {
-            if chars == "/" {
-                isFiltering = true
-                return true
-            }
-            if inWorkbench && activeTab == .diff {
-                if chars == "]" {
-                    jumpDiffHunk(delta: 1)
-                    return true
-                }
-                if chars == "[" {
-                    jumpDiffHunk(delta: -1)
-                    return true
-                }
-            }
-            switch keyCode {
-            case 126: // Up
-                moveSelection(delta: -1)
-                return true
-            case 125: // Down
-                moveSelection(delta: 1)
-                return true
-            case 49: // Space -> open Workbench for current item
-                if !inWorkbench {
-                    openInWorkbench(key: selectedItem?.record.key, tab: nil)
-                    return true
-                }
-            case 36, 76: // Return -> jump to terminal
-                if let item = selectedItem {
-                    jumpToSession(item)
-                    return true
-                }
-            default:
-                break
-            }
-        }
-        return false
+        return true
     }
 
     // MARK: - Settings & Hook Management
@@ -865,7 +870,6 @@ package final class AppStore {
 
     package func setLaunchAtLogin(_ enabled: Bool) {
         loginItemStatus = LoginItemManager.setEnabled(enabled)
-        updateSetting { $0.launchAtLogin = (loginItemStatus == .enabled || loginItemStatus == .requiresApproval) }
     }
 
     package func muteNotifications(minutes: Int) {
@@ -880,24 +884,22 @@ package final class AppStore {
 
     package func requestNotificationPermission() {
         notifications.requestAuthorization()
-        Task {
-            try? await Task.sleep(for: .milliseconds(400))
-            notifications.refreshAuthorization()
-            notificationAuth = notifications.authState
-        }
     }
 
     package func toggleAgentConnection(_ agent: AgentID, install: Bool) {
         guard !isInstallingHooks else { return }
         isInstallingHooks = true
-        ioQueue.async { [installer, db] in
-            let _ = install ? installer.install(agent) : installer.uninstall(agent)
+        ioQueue.async { [installer, db, l10n] in
+            var errors: [AgentID: Error] = [:]
+            if case .failure(let error) = install ? installer.install(agent) : installer.uninstall(agent) { errors[agent] = error }
+            let failures = errors.mapValues { l10n.reason($0) }
             let diag = db?.diagnostics() ?? StoreDiagnostics()
             let conns = installer.inspectAll(diagnostics: diag)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.connections = conns
                 self.isInstallingHooks = false
+                self.report(failures)
                 if install && self.notificationAuth == .notDetermined {
                     self.requestNotificationPermission()
                 }
@@ -908,14 +910,15 @@ package final class AppStore {
     package func connectAllPresent() {
         guard !isInstallingHooks else { return }
         isInstallingHooks = true
-        ioQueue.async { [installer, db] in
-            _ = installer.installAllPresent()
+        ioQueue.async { [installer, db, l10n] in
+            let failures = installer.installAllPresent().mapValues { l10n.reason($0) }
             let diag = db?.diagnostics() ?? StoreDiagnostics()
             let conns = installer.inspectAll(diagnostics: diag)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.connections = conns
                 self.isInstallingHooks = false
+                self.report(failures)
                 self.updateSetting { $0.dismissedSetup = false }
                 if self.notificationAuth == .notDetermined {
                     self.requestNotificationPermission()
@@ -927,14 +930,15 @@ package final class AppStore {
     package func disconnectAll() {
         guard !isInstallingHooks else { return }
         isInstallingHooks = true
-        ioQueue.async { [installer, db] in
-            _ = installer.uninstallAll()
+        ioQueue.async { [installer, db, l10n] in
+            let failures = installer.uninstallAll().mapValues { l10n.reason($0) }
             let diag = db?.diagnostics() ?? StoreDiagnostics()
             let conns = installer.inspectAll(diagnostics: diag)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.connections = conns
                 self.isInstallingHooks = false
+                self.report(failures)
                 self.updateSetting { $0.dismissedSetup = true }
             }
         }
@@ -945,15 +949,15 @@ package final class AppStore {
         let dir = directory
         Task {
             guard FileManager.default.isExecutableFile(atPath: launcher.path) else {
-                connectionTestResult = l10n.isZh ? "尚未安装启动器，请先连接任意 Agent" : "Launcher not installed yet — connect an agent first"
+                connectionTestResult = l10n.isZh ? "还没有连接任何 Agent" : "No agent is connected yet"
                 return
             }
             let out = await AsyncProcess.run(executableURL: launcher, arguments: ["--ping"], timeoutSeconds: 3.0)
             let pingFile = dir.appendingPathComponent("hook-ping")
             if out.status == 0 && FileManager.default.fileExists(atPath: pingFile.path) {
-                connectionTestResult = l10n.isZh ? "连接正常——Hook 可到达 Pulse" : "Connected — hook reaches Pulse"
+                connectionTestResult = l10n.isZh ? "正常，Pulse 收得到消息" : "Working: Pulse gets their messages"
             } else {
-                connectionTestResult = l10n.isZh ? "Hook 无法到达 Pulse，请把 Pulse 放入「应用程序」" : "Hook could not reach Pulse — move Pulse to Applications"
+                connectionTestResult = l10n.isZh ? "收不到消息，请把 Pulse 放进「应用程序」文件夹再试" : "No message arrived. Move Pulse to Applications and try again"
             }
         }
     }
@@ -998,8 +1002,14 @@ package final class AppStore {
                     _ = book.tick(nowMs: now)
                 }
                 self.lastAppliedSeq = max(self.lastAppliedSeq, tail.last?.seq ?? 0)
+                self.isLoaded = true
+                self.tellOfRecovery()
                 self.reproject(nowMs: now)
                 self.scanProcesses()
+                if let (action, key) = self.waitingBannerAction {
+                    self.waitingBannerAction = nil
+                    self.handleNotificationAction(action, key: key)
+                }
             }
         }
     }
@@ -1013,7 +1023,7 @@ package final class AppStore {
                 guard let self else { return }
                 let fresh = events.filter { $0.seq > self.lastAppliedSeq }
                 guard let last = fresh.last else { return }
-                let working = Set(self.book.allSessions.filter(\.status.isWorking).map(\.key))
+                let running = self.runningTurns
                 let now = self.nowMs()
                 self.updateBook { book in
                     // Pulse's own events were applied as the person acted; the log keeps them for a restart.
@@ -1023,23 +1033,36 @@ package final class AppStore {
                 self.lastAppliedSeq = last.seq
                 self.reproject(nowMs: now)
                 self.saveSnapshotAsync()
-                for session in self.book.allSessions where session.status.isWorking && !working.contains(session.key) {
-                    self.readBranch(of: session)
+                for (key, startedAtMs) in self.runningTurns where running[key] != startedAtMs {
+                    self.lookAtStart(of: key, startedAtMs: startedAtMs)
                 }
             }
         }
     }
 
-    private func readBranch(of session: SessionRecord) {
-        let key = session.key, cwd = session.cwd
-        guard !cwd.isEmpty else { return }
-        ioQueue.async {
-            guard let branch = GitDiffEngine.quickBranch(cwd: cwd) else { return }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.book.setBranch(branch, forKey: key)
-                self.reproject(nowMs: self.nowMs())
+    /// The log was damaged and started over, here or by a hook: the person hears of it once.
+    private func tellOfRecovery() {
+        guard let db, let damaged = db.recoveredFrom else { return }
+        showToast(l10n.recoveredData(damaged.lastPathComponent), untilSeen: true) { db.acknowledgeRecovery() }
+    }
+
+    private var runningTurns: [SessionKey: Int64] {
+        Dictionary(uniqueKeysWithValues: book.allSessions.compactMap { session in
+            guard session.status.isWorking, let startedAtMs = session.turnStartMs else { return nil }
+            return (session.key, startedAtMs)
+        })
+    }
+
+    /// As a turn begins: its branch, and what was already changed in its folder, which is not its work.
+    private func lookAtStart(of key: SessionKey, startedAtMs: Int64) {
+        guard let cwd = book.sessions[key]?.cwd, !cwd.isEmpty else { return }
+        Task {
+            async let branch = Task.detached { GitDiffEngine.quickBranch(cwd: cwd) }.value
+            if let state = await GitDiffEngine.dirtyState(cwd: cwd) {
+                book.attachStart(state, forKey: key, startedAtMs: startedAtMs)
             }
+            if let branch = await branch { book.setBranch(branch, forKey: key) }
+            reproject(nowMs: nowMs())
         }
     }
 
@@ -1067,6 +1090,7 @@ package final class AppStore {
             }
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                if Set(live.map(\.pid)) != Set(self.discoveredProcesses.map(\.pid)) { self.scanIntervalSec = 25 }
                 self.discoveredProcesses = live
                 let now = self.nowMs()
                 self.updateBook { book in
@@ -1264,7 +1288,7 @@ package final class AppStore {
             projection: next,
             settings: settings,
             frontmostSessionKey: frontKey,
-            panelOpen: panelOpen || workbenchOpen,
+            resultsOnScreen: resultsOnScreen,
             nowMs: nowMs
         )
         notifications.deliver(
@@ -1273,6 +1297,11 @@ package final class AppStore {
             settings: settings,
             nowMs: nowMs
         )
+    }
+
+    /// A window behind another app, or on a screen nobody looks at, tells nobody anything.
+    package var resultsOnScreen: Bool {
+        NSApp.isActive && (panelOpen || isWorkbenchOnScreen?() == true)
     }
 
     private func frontmostMatchingSessionKey(in proj: InboxProjection) -> SessionKey? {
@@ -1293,24 +1322,23 @@ package final class AppStore {
                 let now = self.nowMs()
                 self.updateBook { _ = $0.tick(nowMs: now) }
                 self.reproject(nowMs: now)
-                if let db = self.db {
+                if let db = self.db, now - self.lastPruneMs > 3_600_000 {
+                    self.lastPruneMs = now
+                    self.tellOfRecovery()
                     self.ioQueue.async { db.prune(nowMs: now) }
                 }
             }
         }
 
         processScanTask = Task { [weak self] in
-            var intervalSec: UInt64 = 25
             while !Task.isCancelled {
                 guard let self else { break }
-                let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-                try? await Task.sleep(for: .seconds(lowPower ? intervalSec * 2 : intervalSec))
+                let seconds = self.scanIntervalSec * (ProcessInfo.processInfo.isLowPowerModeEnabled ? 2 : 1)
+                // Less often while nothing starts or stops; a scan that finds a difference sets it back.
+                self.scanIntervalSec = min(60, self.scanIntervalSec + 10)
+                try? await Task.sleep(for: .seconds(seconds))
                 guard !Task.isCancelled, !self.displayAsleep else { continue }
-                let prevCount = self.discoveredProcesses.count
                 self.scanProcesses()
-                intervalSec = (self.discoveredProcesses.count == prevCount)
-                    ? min(180, intervalSec * 2)
-                    : 25
             }
         }
 
@@ -1325,47 +1353,57 @@ package final class AppStore {
         }
     }
 
-    private func moveSelection(delta: Int) {
-        let list = visibleItems
-        guard !list.isEmpty else { return }
-        if let current = selectedKey, let idx = list.firstIndex(where: { $0.record.key == current }) {
-            let nextIdx = max(0, min(list.count - 1, idx + delta))
-            select(list[nextIdx].record.key)
+    private func moveSelection(delta: Int, inWorkbench: Bool) {
+        func next<T: Equatable>(_ list: [T], after current: T?) -> T? {
+            guard let index = current.flatMap(list.firstIndex(of:)) else { return list.first }
+            return list[max(0, min(list.count - 1, index + delta))]
+        }
+        if inWorkbench {
+            if let entry = next(windowEntries, after: selectedEntry) { select(entry) }
         } else {
-            select(list[0].record.key)
+            popoverKey = next(visibleItems.map(\.record.key), after: popoverItem?.record.key)
         }
     }
 
+    /// Acting on the selected session moves to the next one; acting on any other leaves the selection alone.
     private func advanceSelectionAfterAction(actedOn key: SessionKey) {
-        let list = visibleItems
-        if let idx = list.firstIndex(where: { $0.record.key == key }) {
-            if idx + 1 < list.count {
-                selectedKey = list[idx + 1].record.key
-            } else if idx > 0 {
-                selectedKey = list[idx - 1].record.key
-            } else {
-                selectedKey = nil
-            }
-        }
+        let keys = visibleItems.map(\.record.key)
+        guard let index = keys.firstIndex(of: key) else { return }
+        let next = index + 1 < keys.count ? keys[index + 1] : (index > 0 ? keys[index - 1] : nil)
+        if selectedKey == key { selectedKey = next }
+        if popoverKey == key { popoverKey = next }
     }
 
     private func handleNotificationAction(_ action: NotificationManager.BannerAction, key: SessionKey?) {
+        guard isLoaded else {
+            waitingBannerAction = (action, key)
+            return
+        }
+        let item = projection.items.first { $0.record.key == key }
         switch action {
         case .dismissWait, .markSeen:
             if let key { dismissOrMarkSeen(key) }
         case .markAllSeen:
             markAllSeen()
-        case .openOrJump:
-            if let key, let item = projection.items.first(where: { $0.record.key == key }) {
-                if item.record.status.isWaiting && item.landingPlan.precision == .exact {
-                    jumpToSession(item)
-                } else {
-                    openInWorkbench(key: key, tab: .summary)
-                }
+        case .goToTerminal:
+            guard let item, item.landingPlan.canJump else {
+                openInWorkbench(key: item?.record.key, tab: .summary)
+                return
+            }
+            jumpToSession(item)
+        case .open:
+            if let item, item.record.status.isWaiting, item.landingPlan.canJump {
+                jumpToSession(item)
+            } else if item == nil, let turn = historyTurns.first(where: { $0.key == key }) {
+                openReviewedInWorkbench(turn)
             } else {
-                openInWorkbench(key: nil, tab: .summary)
+                openInWorkbench(key: item?.record.key, tab: .summary)
             }
         }
+    }
+
+    private func report(_ failures: [AgentID: String]) {
+        connectionProblem = failures.isEmpty ? nil : failures.map { l10n.connectionFailed($0.key.displayName, $0.value) }.sorted().joined(separator: "\n")
     }
 
     private func applyShortcut() {
@@ -1379,25 +1417,19 @@ package final class AppStore {
         shortcutConflict = shortcut.registrationFailed
     }
 
-    package func showToast(_ text: String, allowUndo: Bool = false) {
+    /// `untilSeen`: the popover may be gone by now, so the message waits for the next time it is open.
+    package func showToast(_ text: String, allowUndo: Bool = false, untilSeen: Bool = false, onSeen: (@MainActor @Sendable () -> Void)? = nil) {
         toastMessage = text
         toastAllowsUndo = allowUndo
         toastTask?.cancel()
         toastTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(allowUndo ? 4.0 : 2.5))
-            guard !Task.isCancelled else { return }
+            repeat {
+                try? await Task.sleep(for: .seconds(allowUndo || untilSeen ? 4.0 : 2.5))
+                guard !Task.isCancelled else { return }
+            } while untilSeen && self?.resultsOnScreen == false
             self?.toastMessage = nil
             self?.toastAllowsUndo = false
-        }
-    }
-
-    private func showRowNotice(key: SessionKey, text: String) {
-        rowNotice = (key, text)
-        noticeTask?.cancel()
-        noticeTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(6))
-            guard !Task.isCancelled else { return }
-            self?.rowNotice = nil
+            onSeen?()
         }
     }
 
@@ -1420,12 +1452,12 @@ package final class AppStore {
 
     private func changeHistory(_ change: @escaping @Sendable (SQLiteStore) -> Void) {
         guard let db else { return }
-        let query = historySearchQuery
+        let query = searchQuery
         ioQueue.async {
             change(db)
             let updated = (try? db.searchReviewedTurns(query: query, limit: 150)) ?? []
             Task { @MainActor [weak self] in
-                guard let self, self.historySearchQuery == query else { return }
+                guard let self, self.searchQuery == query else { return }
                 self.historyTurns = updated
                 // An open history entry follows its saved self (its changes may have arrived since).
                 if let open = self.selectedReviewed, let fresh = updated.first(where: { $0.id == open.id }) {

@@ -296,6 +296,9 @@ package struct DiffSummary: Equatable, Hashable, Codable, Sendable {
     package var commitState: CommitState
     package var commitCount: Int
     package var sharedWith: [String]
+    /// Something moved that these numbers do not hold (a submodule, another worktree, a hand-resolved merge):
+    /// never to be read as "nothing else changed".
+    package var incomplete: Bool
 
     package init(
         fileCount: Int,
@@ -303,7 +306,8 @@ package struct DiffSummary: Equatable, Hashable, Codable, Sendable {
         deletions: Int,
         commitState: CommitState,
         commitCount: Int = 0,
-        sharedWith: [String] = []
+        sharedWith: [String] = [],
+        incomplete: Bool = false
     ) {
         self.fileCount = fileCount
         self.additions = additions
@@ -311,6 +315,22 @@ package struct DiffSummary: Equatable, Hashable, Codable, Sendable {
         self.commitState = commitState
         self.commitCount = commitCount
         self.sharedWith = sharedWith
+        self.incomplete = incomplete
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case fileCount, additions, deletions, commitState, commitCount, sharedWith, incomplete
+    }
+
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fileCount = try c.decode(Int.self, forKey: .fileCount)
+        additions = try c.decode(Int.self, forKey: .additions)
+        deletions = try c.decode(Int.self, forKey: .deletions)
+        commitState = try c.decode(CommitState.self, forKey: .commitState)
+        commitCount = try c.decode(Int.self, forKey: .commitCount)
+        sharedWith = try c.decode([String].self, forKey: .sharedWith)
+        incomplete = try c.decodeIfPresent(Bool.self, forKey: .incomplete) ?? false
     }
 
     package var hasChanges: Bool {
@@ -326,6 +346,8 @@ package struct DiffFile: Equatable, Hashable, Codable, Sendable, Identifiable {
     package var isBinary: Bool
     package var isUntracked: Bool
     package var isDeleted: Bool
+    /// It was already changed when the turn began: its numbers and text hold that as well.
+    package var hadEarlierEdits: Bool
 
     package init(
         path: String,
@@ -333,7 +355,8 @@ package struct DiffFile: Equatable, Hashable, Codable, Sendable, Identifiable {
         deletions: Int,
         isBinary: Bool = false,
         isUntracked: Bool = false,
-        isDeleted: Bool = false
+        isDeleted: Bool = false,
+        hadEarlierEdits: Bool = false
     ) {
         self.path = path
         self.additions = additions
@@ -341,6 +364,36 @@ package struct DiffFile: Equatable, Hashable, Codable, Sendable, Identifiable {
         self.isBinary = isBinary
         self.isUntracked = isUntracked
         self.isDeleted = isDeleted
+        self.hadEarlierEdits = hadEarlierEdits
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path, additions, deletions, isBinary, isUntracked, isDeleted, hadEarlierEdits
+    }
+
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        additions = try c.decode(Int.self, forKey: .additions)
+        deletions = try c.decode(Int.self, forKey: .deletions)
+        isBinary = try c.decode(Bool.self, forKey: .isBinary)
+        isUntracked = try c.decode(Bool.self, forKey: .isUntracked)
+        isDeleted = try c.decode(Bool.self, forKey: .isDeleted)
+        hadEarlierEdits = try c.decodeIfPresent(Bool.self, forKey: .hadEarlierEdits) ?? false
+    }
+}
+
+/// What was already changed in a folder as a turn began.
+package struct DirtyState: Equatable, Hashable, Codable, Sendable {
+    package static let maxFiles = 1_000
+
+    package var takenAtMs: Int64
+    /// Path in the repository → what the file held ("" when it was deleted).
+    package var files: [String: String]
+
+    package init(takenAtMs: Int64, files: [String: String]) {
+        self.takenAtMs = takenAtMs
+        self.files = files
     }
 }
 
@@ -429,8 +482,6 @@ package struct TurnOutcome: Equatable, Hashable, Codable, Sendable {
     package var prompt: String?
     package var verification: VerificationSignal?
     package var diffSummary: DiffSummary?
-    package var deniedCount: Int
-    package var hasBackgroundWork: Bool
     package var steps: [TurnStep]
 
     package init(
@@ -441,8 +492,6 @@ package struct TurnOutcome: Equatable, Hashable, Codable, Sendable {
         prompt: String? = nil,
         verification: VerificationSignal? = nil,
         diffSummary: DiffSummary? = nil,
-        deniedCount: Int = 0,
-        hasBackgroundWork: Bool = false,
         steps: [TurnStep] = []
     ) {
         self.failed = failed
@@ -452,13 +501,11 @@ package struct TurnOutcome: Equatable, Hashable, Codable, Sendable {
         self.prompt = prompt
         self.verification = verification
         self.diffSummary = diffSummary
-        self.deniedCount = deniedCount
-        self.hasBackgroundWork = hasBackgroundWork
         self.steps = steps
     }
 
     private enum CodingKeys: String, CodingKey {
-        case failed, endedAtMs, durationMs, summary, prompt, verification, diffSummary, deniedCount, hasBackgroundWork, steps
+        case failed, endedAtMs, durationMs, summary, prompt, verification, diffSummary, steps
     }
 
     package init(from decoder: Decoder) throws {
@@ -470,8 +517,6 @@ package struct TurnOutcome: Equatable, Hashable, Codable, Sendable {
         prompt = try c.decodeIfPresent(String.self, forKey: .prompt)
         verification = try c.decodeIfPresent(VerificationSignal.self, forKey: .verification)
         diffSummary = try c.decodeIfPresent(DiffSummary.self, forKey: .diffSummary)
-        deniedCount = try c.decodeIfPresent(Int.self, forKey: .deniedCount) ?? 0
-        hasBackgroundWork = try c.decodeIfPresent(Bool.self, forKey: .hasBackgroundWork) ?? false
         steps = try c.decodeIfPresent([TurnStep].self, forKey: .steps) ?? []
     }
 }
@@ -490,14 +535,20 @@ package struct WorkStretch: Equatable, Sendable {
     package var endMs: Int64?
     /// A result nobody has looked at.
     package var unseen: Bool
+    /// What was already changed in its folder as it began; nil when nobody looked in time.
+    package var start: DirtyState?
 
-    package init(key: SessionKey, agent: AgentID, cwd: String, startMs: Int64, endMs: Int64? = nil, unseen: Bool = false) {
+    package init(
+        key: SessionKey, agent: AgentID, cwd: String, startMs: Int64, endMs: Int64? = nil, unseen: Bool = false,
+        start: DirtyState? = nil
+    ) {
         self.key = key
         self.agent = agent
         self.cwd = cwd
         self.startMs = startMs
         self.endMs = endMs
         self.unseen = unseen
+        self.start = start
     }
 
     /// The two stretches share a moment.
@@ -903,8 +954,6 @@ package struct EventMeta: Equatable, Hashable, Codable, Sendable {
     package var plan: PlanProgress?
     package var taskID: String?
     package var taskStatus: String?
-    package var hasBackgroundWork: Bool
-    package var autoDenied: Bool
     package var endReason: EndReason?
     package var sessionName: String?
     package var callerSessionID: String?
@@ -916,8 +965,6 @@ package struct EventMeta: Equatable, Hashable, Codable, Sendable {
         plan: PlanProgress? = nil,
         taskID: String? = nil,
         taskStatus: String? = nil,
-        hasBackgroundWork: Bool = false,
-        autoDenied: Bool = false,
         endReason: EndReason? = nil,
         sessionName: String? = nil,
         callerSessionID: String? = nil,
@@ -928,8 +975,6 @@ package struct EventMeta: Equatable, Hashable, Codable, Sendable {
         self.plan = plan
         self.taskID = taskID
         self.taskStatus = taskStatus
-        self.hasBackgroundWork = hasBackgroundWork
-        self.autoDenied = autoDenied
         self.endReason = endReason
         self.sessionName = sessionName
         self.callerSessionID = callerSessionID
@@ -939,7 +984,7 @@ package struct EventMeta: Equatable, Hashable, Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case plan, taskID, taskStatus, hasBackgroundWork, autoDenied, endReason, sessionName, callerSessionID, durationMs, errorDetail, exitCodeKnown
+        case plan, taskID, taskStatus, endReason, sessionName, callerSessionID, durationMs, errorDetail, exitCodeKnown
     }
 
     package init(from decoder: Decoder) throws {
@@ -947,8 +992,6 @@ package struct EventMeta: Equatable, Hashable, Codable, Sendable {
         plan = try c.decodeIfPresent(PlanProgress.self, forKey: .plan)
         taskID = try c.decodeIfPresent(String.self, forKey: .taskID)
         taskStatus = try c.decodeIfPresent(String.self, forKey: .taskStatus)
-        hasBackgroundWork = try c.decodeIfPresent(Bool.self, forKey: .hasBackgroundWork) ?? false
-        autoDenied = try c.decodeIfPresent(Bool.self, forKey: .autoDenied) ?? false
         endReason = try c.decodeIfPresent(EndReason.self, forKey: .endReason)
         sessionName = try c.decodeIfPresent(String.self, forKey: .sessionName)
         callerSessionID = try c.decodeIfPresent(String.self, forKey: .callerSessionID)
@@ -958,8 +1001,7 @@ package struct EventMeta: Equatable, Hashable, Codable, Sendable {
     }
 
     package var isEmpty: Bool {
-        plan == nil && taskID == nil && taskStatus == nil && !hasBackgroundWork
-            && !autoDenied && endReason == nil && sessionName == nil && callerSessionID == nil
+        plan == nil && taskID == nil && taskStatus == nil && endReason == nil && sessionName == nil && callerSessionID == nil
             && durationMs == nil && errorDetail == nil && exitCodeKnown == nil
     }
 }
@@ -1046,7 +1088,6 @@ package struct CustomShortcut: Equatable, Hashable, Codable, Sendable {
 }
 
 package struct PulseSettings: Equatable, Codable, Sendable {
-    package var launchAtLogin: Bool
     package var shortcutEnabled: Bool
     package var shortcut: ShortcutPreset
     package var customShortcut: CustomShortcut?
@@ -1063,7 +1104,6 @@ package struct PulseSettings: Equatable, Codable, Sendable {
     package var groupByProject: Bool
 
     package init(
-        launchAtLogin: Bool = false,
         shortcutEnabled: Bool = true,
         shortcut: ShortcutPreset = .ctrlOptCmdP,
         customShortcut: CustomShortcut? = nil,
@@ -1079,7 +1119,6 @@ package struct PulseSettings: Equatable, Codable, Sendable {
         preferredEditorBundle: String = "",
         groupByProject: Bool = false
     ) {
-        self.launchAtLogin = launchAtLogin
         self.shortcutEnabled = shortcutEnabled
         self.shortcut = shortcut
         self.customShortcut = customShortcut
@@ -1097,14 +1136,13 @@ package struct PulseSettings: Equatable, Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case launchAtLogin, shortcutEnabled, shortcut, customShortcut, notifyLongTurns, longTurnThresholdSec,
+        case shortcutEnabled, shortcut, customShortcut, notifyLongTurns, longTurnThresholdSec,
              notifySound, notifyFailureSound, quietUntilMs, dismissedSetup, transcriptEnrichment,
              panelPinned, workbenchPinned, preferredEditorBundle, groupByProject
     }
 
     package init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
         shortcutEnabled = try c.decodeIfPresent(Bool.self, forKey: .shortcutEnabled) ?? true
         shortcut = try c.decodeIfPresent(ShortcutPreset.self, forKey: .shortcut) ?? .ctrlOptCmdP
         customShortcut = try c.decodeIfPresent(CustomShortcut.self, forKey: .customShortcut)

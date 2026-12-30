@@ -397,10 +397,8 @@ package enum AgentRegistry {
             return .emit(kind: .permission, tool: formatMCPTool(rawTool), message: ask)
 
         case "PermissionDenied":
-            var meta = EventMeta()
-            meta.autoDenied = true
             let tool = formatMCPTool(str(payload, "tool_name"))
-            return .emit(kind: .status, meta: meta, message: tool.isEmpty ? "auto mode denied" : "auto mode denied \(tool)")
+            return .emit(kind: .status, message: tool.isEmpty ? "auto mode denied" : "auto mode denied \(tool)")
 
         case "Notification":
             let ntype = str(payload, "notification_type")
@@ -439,9 +437,7 @@ package enum AgentRegistry {
             if waking {
                 return .emit(kind: .status, message: "background tasks running")
             }
-            var meta = EventMeta()
-            meta.hasBackgroundWork = !bgTasks.isEmpty || !(payload["session_crons"] as? [Any] ?? []).isEmpty
-            return .emit(kind: .turn, meta: meta, message: str(payload, "last_assistant_message"))
+            return .emit(kind: .turn, message: str(payload, "last_assistant_message"))
         case "StopFailure":
             let err = optStr(payload, "last_assistant_message")
                 ?? optStr(payload, "error_details")
@@ -671,9 +667,7 @@ package enum AgentRegistry {
             }
             return .emit(kind: .permission, tool: formatMCPTool(rawTool), message: describeToolAsk(tool: formatMCPTool(rawTool), input: input))
         case "PermissionDenied":
-            var meta = EventMeta()
-            meta.autoDenied = true
-            return .emit(kind: .status, meta: meta, message: "auto mode denied")
+            return .emit(kind: .status, message: "auto mode denied")
         case "Notification":
             let ntype = str(payload, "notification_type")
             if ntype == "permission_prompt" { return .emit(kind: .permission, message: str(payload, "message")) }

@@ -19,6 +19,10 @@ trap 'rm -rf "$HOME_DIR"' EXIT
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
+# Keys pressed in the real windows first: a picture cannot tell whether ↓ works.
+echo "--- keys ---"
+HOME="$HOME_DIR" CFFIXED_USER_HOME="$HOME_DIR" "$PULSE_QA" --interact && KEYS=ok || KEYS=failed
+
 for language in zh-Hans en; do
   for appearance in "" --dark; do
     echo "--- $language ${appearance:---light} ---"
@@ -28,4 +32,6 @@ for language in zh-Hans en; do
   done
 done
 COUNT="$(find "$OUT" -name '*.png' | wc -l | tr -d ' ')"
-[[ "$COUNT" == 36 ]] || { echo "error: $COUNT of 36 pictures" >&2; exit 1; }
+[[ "$COUNT" == 64 ]] || { echo "error: $COUNT of 64 pictures" >&2; exit 1; }
+# Reported last, so the pictures are there to look at either way.
+[[ "$KEYS" == ok ]] || { echo "error: the keys above did not all work" >&2; exit 1; }
