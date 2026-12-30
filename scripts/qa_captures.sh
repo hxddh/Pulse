@@ -25,6 +25,7 @@ FAILED=0
 echo "--- keys ---"
 HOME="$HOME_DIR" CFFIXED_USER_HOME="$HOME_DIR" "$PULSE_QA" --interact && KEYS=ok || KEYS=failed
 
+export PULSE_QA_ICON="$ROOT/PulseBar/Packaging/AppIcon.icns"
 for language in zh-Hans en; do
   for appearance in "" --dark; do
     echo "--- $language ${appearance:---light} ---"

@@ -18,7 +18,11 @@ package struct InboxView: View {
             if store.isFiltering || store.isSearching { searchField }
             if offersSetup { setupBanner }
             if store.projection.items.isEmpty && store.historyTurns.isEmpty && !store.isSearching {
-                ContentUnavailableView(store.l10n.emptyTitle, systemImage: "moon.zzz", description: Text(store.l10n.emptySubtitle))
+                ContentUnavailableView {
+                    Label { Text(store.l10n.emptyTitle).font(.headline) } icon: { Image(systemName: "moon.zzz") }
+                } description: {
+                    Text(store.l10n.emptySubtitle)
+                }
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 12)
                     .padding(.bottom, 36)

@@ -527,7 +527,7 @@ package struct NativeDiffView: NSViewRepresentable {
         textView.backgroundColor = NSColor.textBackgroundColor
         textView.isHorizontallyResizable = true
         textView.isVerticallyResizable = true
-        textView.textContainerInset = NSSize(width: 10, height: 0)
+        textView.textContainerInset = NSSize(width: 6, height: 0)
         textView.textContainer?.widthTracksTextView = false
         textView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -827,7 +827,7 @@ private final class DiffLineNumberRulerView: NSRulerView {
         self.textView = textView
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         self.clientView = textView
-        self.ruleThickness = 52
+        self.ruleThickness = 42
         // Views do not clip by default since macOS 14, and the ruler is asked to draw past its own edge:
         // unclipped, its background would cover the code beside it.
         self.clipsToBounds = true

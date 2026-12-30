@@ -60,15 +60,6 @@ package struct WorkbenchView: View {
                 .fixedSize()
             }
         }
-        if store.activeTab == .diff, store.diffHunkTotal > 1 {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button(l.prevHunkHelp, systemImage: "chevron.up") { store.jumpDiffHunk(delta: -1) }
-                    .help(l.prevHunkHelp)
-                Button(l.nextHunkHelp, systemImage: "chevron.down") { store.jumpDiffHunk(delta: 1) }
-                    .help(l.nextHunkHelp)
-            }
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-        }
         ToolbarItemGroup(placement: .primaryAction) {
             if let turn = page?.reviewed {
                 Button(l.restoreToInbox) { store.restoreReviewedTurn(turn) }
@@ -628,7 +619,7 @@ private struct FileLine: View {
             }
             .lineLimit(1)
             .truncationMode(.middle)
-            Spacer(minLength: 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
             if file.hadEarlierEdits {
                 Image(systemName: "clock.arrow.circlepath")
                     .foregroundStyle(.secondary)
@@ -740,8 +731,25 @@ private struct ChangesView: View {
                     onHunkCount: { store.diffHunkTotal = $0 },
                     onOpenLine: { store.openDiffFileInEditor($0, line: $1) }
                 )
+                // Not in the toolbar: at the window's smallest it would push out what matters more.
+                .overlay(alignment: .bottomTrailing) { if store.diffHunkTotal > 1 { hunkButtons } }
             }
         }
+    }
+
+    private var hunkButtons: some View {
+        let l = store.l10n
+        return HStack(spacing: 0) {
+            Button(l.prevHunkHelp, systemImage: "chevron.up") { store.jumpDiffHunk(delta: -1) }
+                .help(l.prevHunkHelp)
+            Button(l.nextHunkHelp, systemImage: "chevron.down") { store.jumpDiffHunk(delta: 1) }
+                .help(l.nextHunkHelp)
+        }
+        .buttonStyle(QuietButtonStyle(size: 30))
+        .padding(3)
+        .glassEffect(.regular, in: Capsule())
+        .padding(.trailing, 20)
+        .padding(.bottom, 24)
     }
 
     private func files(_ diff: TurnDiff) -> some View {

@@ -1255,7 +1255,7 @@ package final class AppStore {
         }
     }
 
-    private func refreshConnections() {
+    package func refreshConnections() {
         ioQueue.async { [installer, db] in
             let diag = db?.diagnostics() ?? StoreDiagnostics()
             let conns = installer.inspectAll(diagnostics: diag)

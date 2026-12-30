@@ -234,8 +234,15 @@ private struct SettingsRootView: View {
 
                 if !store.connections.allSatisfy(isHere) {
                     Section(l.agentsElsewhere) {
-                        Text(store.connections.filter { !isHere($0) }.map(\.agent.displayName).joined(separator: " · "))
-                            .foregroundStyle(.secondary)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), alignment: .leading)], alignment: .leading, spacing: 10) {
+                            ForEach(store.connections.filter { !isHere($0) }) { other in
+                                HStack(spacing: 8) {
+                                    AgentTile(agent: other.agent, size: 24, l10n: l).accessibilityHidden(true)
+                                    Text(other.agent.displayName).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
                     }
                 }
 

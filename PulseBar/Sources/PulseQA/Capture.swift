@@ -18,6 +18,12 @@ enum Capture {
     private static var readsScreen = CGPreflightScreenCaptureAccess()
         || ProcessInfo.processInfo.environment["PULSE_QA_SCREEN"] == "1"
 
+    /// Drawn as the window a person is working in: CI cannot bring an app to the front, and one behind is all gray.
+    private final class FrontWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+        override var isMainWindow: Bool { true }
+    }
+
     static func start(to directory: URL, dark: Bool) -> Never {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
@@ -77,7 +83,15 @@ enum Capture {
         try await draw(NSHostingController(rootView: WorkbenchSidebar(store: store)), NSSize(width: 295, height: 720),
                        to: directory, "sidebar-history-\(suffix)")
 
+        // Some agents are on this Mac, none is connected yet.
+        for folder in [".claude", ".codex", ".cursor"] {
+            try FileManager.default.createDirectory(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        store.refreshConnections()
+        let icon = ProcessInfo.processInfo.environment["PULSE_QA_ICON"].flatMap(NSImage.init(contentsOfFile:))
         for tab in 0...2 {
+            // Not a bundle, so it has no icon of its own: the app's.
+            if let icon { NSApp.applicationIconImage = icon }
             SettingsWindowController.shared.show(store: store, tab: tab)
             try await Task.sleep(for: .milliseconds(500))
             guard let window = NSApp.windows.first(where: { $0.isVisible && $0.delegate === SettingsWindowController.shared })
@@ -173,7 +187,7 @@ enum Capture {
                  tool: String? = nil, isError: Bool = false, meta: EventMeta = EventMeta(), _ message: String = "") throws {
             _ = try db.appendEvent(PulseEvent(
                 tsMs: now - secondsAgo * 1000, agent: agent, kind: kind, eventName: name, sessionID: id, cwd: cwd,
-                tool: tool, isError: isError, meta: meta, message: message
+                landing: LandingHandle(detached: false, itermSessionID: "5A1C0F3E"), tool: tool, isError: isError, meta: meta, message: message
             ))
         }
         let agents: [AgentID] = [.codex, .cursor, .opencode, .claude]
@@ -247,7 +261,7 @@ enum Capture {
                  tool: String? = nil, isError: Bool = false, meta: EventMeta = EventMeta(), _ message: String = "") throws {
             _ = try db.appendEvent(PulseEvent(
                 tsMs: now - secondsAgo * 1000, agent: agent, kind: kind, eventName: name, sessionID: id, cwd: cwd,
-                tool: tool, isError: isError, meta: meta, message: message
+                landing: LandingHandle(detached: false, itermSessionID: "5A1C0F3E"), tool: tool, isError: isError, meta: meta, message: message
             ))
         }
         let shop = repo.path, blog = "/Users/me/Code/blog", api = "/Users/me/Code/api"
@@ -309,7 +323,7 @@ enum Capture {
     }
 
     private static func draw(_ content: NSViewController, _ size: NSSize, to directory: URL, _ name: String) async throws {
-        let window = NSWindow(
+        let window = FrontWindow(
             contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
@@ -326,6 +340,8 @@ enum Capture {
         window.contentViewController = content
         window.setContentSize(size)
         window.makeKeyAndOrderFront(nil)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        NotificationCenter.default.post(name: NSWindow.didBecomeMainNotification, object: window)
         try await Task.sleep(for: .milliseconds(700))
         try write(window, to: directory, name)
         window.orderOut(nil)

@@ -28,6 +28,18 @@ struct FactsLine: View {
     let l10n: L10n
 
     var body: some View {
+        // Where there is no room for all of it, the branch goes first, then the numbers; never half a word of each.
+        ViewThatFits(in: .horizontal) {
+            line(branch: branch, counts: true)
+            line(branch: nil, counts: true)
+            line(branch: nil, counts: false)
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+    }
+
+    private func line(branch: String?, counts: Bool) -> some View {
         HStack(spacing: 5) {
             if let lead {
                 Text(lead)
@@ -36,7 +48,6 @@ struct FactsLine: View {
                 Text("·").accessibilityHidden(true)
             }
             Text([project ?? agent.displayName, branch].compactMap(\.self).joined(separator: " · "))
-                .truncationMode(.middle)
             Spacer(minLength: 6)
             if let check = outcome?.verification, check.status == .failed {
                 Text(l10n.verificationLabel(check))
@@ -44,16 +55,13 @@ struct FactsLine: View {
                     .truncationMode(.middle)
                     .layoutPriority(1)
             }
-            if let diff = outcome?.diffSummary, diff.hasChanges {
+            if counts, let diff = outcome?.diffSummary, diff.hasChanges {
                 LineCounts(added: diff.additions, removed: diff.deletions)
                     .layoutPriority(2)
                     .accessibilityElement()
                     .accessibilityLabel(l10n.diffSummaryText(diff))
             }
         }
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
     }
 }
 
