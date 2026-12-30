@@ -18,12 +18,6 @@ enum Capture {
     private static var readsScreen = CGPreflightScreenCaptureAccess()
         || ProcessInfo.processInfo.environment["PULSE_QA_SCREEN"] == "1"
 
-    /// Drawn as the window a person is working in: CI cannot bring an app to the front, and one behind is all gray.
-    private final class FrontWindow: NSWindow {
-        override var isKeyWindow: Bool { true }
-        override var isMainWindow: Bool { true }
-    }
-
     static func start(to directory: URL, dark: Bool) -> Never {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
@@ -323,7 +317,7 @@ enum Capture {
     }
 
     private static func draw(_ content: NSViewController, _ size: NSSize, to directory: URL, _ name: String) async throws {
-        let window = FrontWindow(
+        let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
@@ -340,8 +334,6 @@ enum Capture {
         window.contentViewController = content
         window.setContentSize(size)
         window.makeKeyAndOrderFront(nil)
-        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
-        NotificationCenter.default.post(name: NSWindow.didBecomeMainNotification, object: window)
         try await Task.sleep(for: .milliseconds(700))
         try write(window, to: directory, name)
         window.orderOut(nil)

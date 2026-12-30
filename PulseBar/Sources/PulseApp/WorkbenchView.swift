@@ -71,25 +71,28 @@ package struct WorkbenchView: View {
         ToolbarItem(placement: .primaryAction) { more(page) }
     }
 
-    /// The one that ends this page is the prominent one: answering a wait, or having seen a result.
+    /// The one that ends this page is said in words and stands out: answering a wait, or having seen a result.
+    /// The other is a symbol, so both stay in sight in the smallest window.
     @ViewBuilder
     private func actions(_ page: TurnPage, _ item: InboxItem) -> some View {
-        let l = store.l10n
-        let terminal = item.landingPlan.canJump
-            ? Button(item.landingPlan.attachCommand == nil ? l.goToTerminal : l.copyAttach) { store.jumpToSession(item) }
-                .help(item.landingPlan.attachCommand == nil ? l.goToTerminalHelp : l.copyAttach) : nil
-        if page.status.isReady {
-            terminal
-            Button(l.markSeen) { store.dismissOrMarkSeen(item.record.key) }
-                .buttonStyle(.borderedProminent)
-                .help(l.markSeenHelp)
+        let l = store.l10n, attaches = item.landingPlan.attachCommand != nil
+        if page.status.isWaiting {
+            Button(l.dismissWait, systemImage: "xmark") { store.dismissOrMarkSeen(item.record.key) }
+                .help(l.dismissHelp)
+            if item.landingPlan.canJump {
+                Button(attaches ? l.copyAttach : l.goToTerminal) { store.jumpToSession(item) }
+                    .buttonStyle(.borderedProminent)
+                    .help(attaches ? l.copyAttach : l.goToTerminalHelp)
+            }
         } else {
-            if page.status.isWaiting {
-                Button(l.dismissWait) { store.dismissOrMarkSeen(item.record.key) }
-                    .help(l.dismissHelp)
-                terminal.buttonStyle(.borderedProminent)
-            } else {
-                terminal
+            if item.landingPlan.canJump {
+                Button(attaches ? l.copyAttach : l.goToTerminal, systemImage: "terminal") { store.jumpToSession(item) }
+                    .help(attaches ? l.copyAttach : l.goToTerminalHelp)
+            }
+            if page.status.isReady {
+                Button(l.markSeen) { store.dismissOrMarkSeen(item.record.key) }
+                    .buttonStyle(.borderedProminent)
+                    .help(l.markSeenHelp)
             }
         }
     }
@@ -229,8 +232,10 @@ package struct WorkbenchSidebar: View {
 
     private func rowTitle(_ title: String, ms: Int64) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
+            // A color of its own: a sidebar fades its text when the window is behind, below the facts under it.
             Text(title)
                 .fontWeight(.medium)
+                .foregroundStyle(Color.primary)
                 .lineLimit(1)
             Spacer(minLength: 0)
             TimeAgo(sinceMs: ms, l10n: store.l10n)
