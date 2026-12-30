@@ -208,7 +208,7 @@ package struct InboxView: View {
 
 // MARK: - Rows
 
-/// Title, what it came to, then the facts. The dot alone says the state.
+/// Title, what it came to, then the facts. The badge on the icon alone says the state.
 private struct SessionRow: View {
     let store: AppStore
     let item: InboxItem
