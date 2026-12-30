@@ -174,12 +174,121 @@ struct AgentHooksTests {
         #expect(mode(kept) == 0o600)
     }
 
+    /// Hand-written settings: comments, an order of their own, a trailing comma, a hook of the person's.
+    private static let handWritten = """
+        // my settings
+        {
+            "zeta": 1.50, // keep this one
+            /* the model
+               I like */
+            "alpha": [1, 2],
+            "hooks": {
+                // tells me when it stops
+                "Stop": [{ "hooks": [{ "type": "command", "command": "say done" }] }],
+            },
+        }
+
+        """
+
+    @Test("Connecting changes nothing but Pulse's own lines", arguments: [handWritten, "{\"theme\":\"dark\"}", "{}", "// empty\n", "{\r\n\t\"a\": 1 // x\r\n}\r\n"])
+    func connectingKeepsTheRest(_ before: String) throws {
+        let (root, file, installer) = try home(before)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try installer.install(.claude).get()
+        let written = try String(contentsOf: file, encoding: .utf8)
+        let known = try JSONPatcher.parseObject(before), now = try JSONPatcher.parseObject(written)
+        for key in known.keys { #expect(now[key] != nil) }
+        for line in before.split(whereSeparator: \.isNewline) where line.contains("//") || line.contains("*") || line.contains("zeta") {
+            let kept = line.range(of: "//").map { line[$0.lowerBound...] } ?? line
+            #expect(written.contains(kept.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        #expect(installer.inspectAll(diagnostics: StoreDiagnostics()).first { $0.agent == .claude }?.state == .installed)
+        // Written the same way again, and one edit later still taken out without touching the rest.
+        try installer.install(.claude).get()
+        #expect(try String(contentsOf: file, encoding: .utf8) == written)
+        try written.replacingOccurrences(of: "1.50", with: "2.50").write(to: file, atomically: true, encoding: .utf8)
+        try installer.uninstall(.claude).get()
+        let left = try String(contentsOf: file, encoding: .utf8)
+        #expect(!left.contains("pulse-hook"))
+        if before == Self.handWritten { #expect(left == before.replacingOccurrences(of: "1.50", with: "2.50")) }
+    }
+
+    @Test("Taking Pulse out of a file leaves every other byte", arguments: [handWritten, "{\n  \"a\": 1,\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"command\": \"x\"\n      }\n    ]\n  },\n  \"b\": 2\n}\n"])
+    func removingIsTheOppositeOfAdding(_ before: String) throws {
+        let entry = JSONSplice.Value.object([("command", .string("'/A b/pulse-hook' claude Stop"))])
+        let written = try JSONSplice.adding([("Stop", entry), ("SessionStart", entry)], version: false, to: before)
+        #expect(written != before)
+        #expect(try JSONSplice.removingPulse(from: written) == before)
+    }
+
+    @Test("A Pulse hook beside the person's own in one group goes alone, wherever it stands")
+    func sharedGroups() throws {
+        let own = #"{"command": "mine"}"#, pulse = #"{"command": "/x/pulse-hook claude Stop"}"#
+        for handlers in ["[\(pulse), \(own)]", "[\(own), \(pulse)]", "[\(pulse), \(own), \(pulse)]"] {
+            let left = try JSONSplice.removingPulse(from: #"{"hooks": {"Stop": [{"hooks": \#(handlers)}]}, "z": 1}"#)
+            #expect(left == #"{"hooks": {"Stop": [{"hooks": [\#(own)]}]}, "z": 1}"#)
+        }
+    }
+
+    @Test("A file that cannot be read is left alone", arguments: ["{ \"a\": ", "[1]", "{ \"hooks\": [] }", "{ \"a\" 1 }"])
+    func unreadableSettingsAreRefused(_ before: String) throws {
+        let (root, file, installer) = try home(before)
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(throws: (any Error).self) { try installer.install(.claude).get() }
+        #expect(try String(contentsOf: file, encoding: .utf8) == before)
+    }
+
+    @Test("Antigravity's hooks, which 47 left behind, go; the rest of that file stays")
+    func antigravityIsCleanedUp() throws {
+        let (root, _, installer) = try home(nil)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent(".gemini/config/hooks.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let pulse = #""pulse": {"Stop": [{"hooks": [{"type": "command", "command": "'/a b/pulse-hook' antigravity Stop"}]}]}"#
+        try "{\n  // mine\n  \"lint\": {},\n  \(pulse)\n}\n".write(to: file, atomically: true, encoding: .utf8)
+        installer.tidyEarlierVersions()
+        #expect(try String(contentsOf: file, encoding: .utf8) == "{\n  // mine\n  \"lint\": {}\n}\n")
+        try "{\n  \(pulse)\n}\n".write(to: file, atomically: true, encoding: .utf8)
+        installer.tidyEarlierVersions()
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        let theirs = #"{"pulse": {"Stop": [{"command": "my-pulse-hook-runner"}]}}"#
+        try theirs.write(to: file, atomically: true, encoding: .utf8)
+        installer.tidyEarlierVersions()
+        #expect(try String(contentsOf: file, encoding: .utf8) == theirs)
+    }
+
+    @Test("Comments an earlier version wrote away come back, unless the file was edited since", arguments: [false, true])
+    func commentsComeBack(edited: Bool) throws {
+        let (root, file, installer) = try home(Self.handWritten)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try installer.install(.claude).get()
+        // As 51 left it: the same settings, written anew.
+        let old = try JSONPatcher.serialize(JSONPatcher.parseObject(String(contentsOf: file, encoding: .utf8)))
+        let ledger = root.appendingPathComponent("PulseSupport/hook-installs.json")
+        var entries = try JSONSerialization.jsonObject(with: Data(contentsOf: ledger)) as? [String: Any] ?? [:]
+        var all = entries["entries"] as? [String: Any] ?? [:], claude = all["claude"] as? [String: Any] ?? [:]
+        claude["writtenContent"] = old
+        all["claude"] = claude
+        entries["entries"] = all
+        try JSONSerialization.data(withJSONObject: entries).write(to: ledger)
+        let now = edited ? old.replacingOccurrences(of: "say done", with: "say bye") : old
+        try now.write(to: file, atomically: true, encoding: .utf8)
+        installer.tidyEarlierVersions()
+        let after = try String(contentsOf: file, encoding: .utf8)
+        #expect(after.contains("keep this one") == !edited)
+        #expect(edited ? after == now : after.contains("pulse-hook"))
+    }
+
     @Test("Secrets are taken out, whatever they are written in", arguments: [
         "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI~", "STRIPE_SECRET_KEY=abc123~", "MY_API_KEY=zz9~", "DB_PASSWORD=hunter2~",
         "GITHUB_TOKEN='abcdef1~'", "postgres://bob:hunter2~@db/x", "redis://:hunter2~@h:6379", "{\"api_key\": \"abc123def~\"}",
         "x-api-key: abc123def~", "mysql -u root -phunter2~ db", "deploy --token abc123def~", "curl -u bob:hunter2~ https://x",
         "sk_live_0123456789abcdef", "npm_0123456789abcdefghijABCDEFGHIJ012345", "AIzaSyA0123456789abcdefghijklmnopqrstu",
         "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abc", "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----",
+        "client_secret=abcd1234efgh~", "API_KEY = abcd1234efgh5678~", "password: hunter2hunter~", "password=\"correcthorsebattery~\"",
+        "Server=db;User=sa;Password=Pa55word1~;", "https://x.io/v1?api_key=abcd1234~&page=2", "Cookie: theme=dark; session=abcd1234~",
+        "https://hooks.slack.com/services/T0123456789/B0/abc", "ASIA0123456789ABCDEF", "sbp_0123456789abcdef0123456789",
+        "pypi-AgEIcHlwaS5vcmcCJD0123456789", "mysqldump --password hunterhunter~",
     ])
     func secretsAreTakenOut(_ text: String) {
         let clean = ContentSanitizer.redact(text)
@@ -191,6 +300,8 @@ struct AgentHooksTests {
         "docker run -u 1000:1000 app", "sort -u a:b", "rsync --user=www:www x", "sk-loading-spinner-container", "sk-learn-pipeline-refactor",
         "Bearer authentication-middleware", "API_KEY = os.environ[\"X\"]", "ACCESS_TOKEN=<your token>", "git log -u HEAD:src/main.c",
         "MAX_TOKENS=4096", "export TOKEN=$(cat file)", "password: ask me", "http://localhost:3000/a@b",
+        "token = parser2", "max_token=100000", "token: string", "/page?key=overview", "use --password instead of a file", "secret = makeSecret(key1)",
+        "password: string // at least 8", "https://docs.slack.com/services/list-of-things", "tokens: 1234567890123", "pypi-package-uploader-tool",
     ])
     func ordinaryTextIsKept(_ text: String) {
         #expect(ContentSanitizer.redact(text) == text)

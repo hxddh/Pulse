@@ -179,6 +179,10 @@ package struct L10n: Sendable {
     // MARK: - Actions & Labels
 
     package var goToTerminal: String { isZh ? "去终端" : "Go to Terminal" }
+    package var goToTerminalHelp: String { isZh ? "去终端（↩）" : "Go to Terminal (↩)" }
+    package var markSeenHelp: String { isZh ? "验收（⌘D）" : "Mark Seen (⌘D)" }
+    package var dismissHelp: String { isZh ? "忽略（⌘D）" : "Dismiss (⌘D)" }
+    package var moreMenu: String { isZh ? "更多" : "More" }
     package var copyAttach: String { isZh ? "复制接入命令" : "Copy Attach Command" }
     package var markSeen: String { isZh ? "验收" : "Mark Seen" }
     package var markAllSeen: String { isZh ? "全部验收" : "Mark All Seen" }
@@ -189,7 +193,6 @@ package struct L10n: Sendable {
     package var summaryTab: String { isZh ? "简报" : "Brief" }
     package var diffTab: String { isZh ? "改动" : "Changes" }
     package var pinPanel: String { isZh ? "保持在最前" : "Keep on Top" }
-    package var unpinPanel: String { isZh ? "不再保持在最前" : "Stop Keeping on Top" }
     package var settingsMenu: String { isZh ? "Pulse 设置…" : "Pulse Settings…" }
     package var quitMenu: String { isZh ? "退出 Pulse" : "Quit Pulse" }
     package var openPulse: String { isZh ? "打开 Pulse" : "Open Pulse" }
@@ -224,7 +227,6 @@ package struct L10n: Sendable {
     package var disconnectAll: String { isZh ? "全部断开" : "Disconnect All" }
     package var testConnection: String { isZh ? "测试" : "Test" }
     package var releasesLink: String { isZh ? "版本发布…" : "Releases…" }
-    package func hunkCount(_ n: Int) -> String { isZh ? "\(n) 处改动" : (n == 1 ? "1 change" : "\(n) changes") }
 
     // Results & history
     package var undoAction: String { isZh ? "撤销" : "Undo" }
@@ -316,7 +318,6 @@ package struct L10n: Sendable {
     package var historyTitle: String { isZh ? "看过的" : "Seen" }
     package var noMatches: String { isZh ? "没有找到" : "No matches" }
     package var searchHelp: String { isZh ? "搜索（/）" : "Search (/)" }
-    package var popoverKeys: String { isZh ? "空格 查看　↩ 去终端　⌘D 验收" : "Space Review   ↩ Terminal   ⌘D Seen" }
     package var expanded: String { isZh ? "已展开" : "Expanded" }
     package var collapsed: String { isZh ? "已收起" : "Collapsed" }
     package var setupTitle: String { isZh ? "找到这些 Agent，要连接吗？" : "Connect the agents on this Mac?" }
@@ -421,7 +422,8 @@ package struct L10n: Sendable {
         isZh ? "\(agent) 没有连接成功：\(reason)" : "\(agent) was not changed: \(reason)"
     }
     package func reason(_ error: Error) -> String {
-        switch error as? InstallError {
+        if error is JSONPatcher.PatchError { return isZh ? "它的设置文件读不懂，没有改动" : "its settings file could not be read, and was left as it is" }
+        return switch error as? InstallError {
         case .foreignModuleFile: isZh ? "那里已经有一个不是 Pulse 装的插件" : "a plugin Pulse did not install is already there"
         case .ioFailed(let code): String(cString: strerror(code))
         case nil: error.localizedDescription

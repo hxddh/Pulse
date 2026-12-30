@@ -104,6 +104,61 @@ package final class HookInstaller: @unchecked Sendable {
         }
     }
 
+    /// Puts right what earlier versions left in the agents' settings. Nothing is connected or disconnected.
+    /// 47 stopped supporting Antigravity but left its hooks running; 47 to 51 wrote settings files anew, without
+    /// their comments and in another order.
+    package func tidyEarlierVersions() {
+        queue.sync {
+            try? removeAntigravityUnlocked()
+            for agent in AgentID.allCases { try? restoreLayoutUnlocked(agent) }
+        }
+    }
+
+    private func removeAntigravityUnlocked() throws {
+        let url = Self.target(of: homeDirectory.appendingPathComponent(".gemini/config/hooks.json"))
+        guard let text = try? String(contentsOf: url, encoding: .utf8), text.contains("pulse-hook"),
+              let own = try JSONPatcher.parseObject(text)["pulse"] as? [String: Any], Self.isOnlyPulse(own)
+        else { return }
+        let left = try JSONSplice.removing("pulse", from: text)
+        if try JSONPatcher.parseObject(left).isEmpty, !left.contains("/") {
+            try FileManager.default.removeItem(at: url)
+        } else {
+            try writeAtomic(left, to: url, mode: Self.mode(of: url))
+        }
+    }
+
+    /// Whether every command in here is Pulse's.
+    private static func isOnlyPulse(_ value: Any) -> Bool {
+        func commands(_ value: Any) -> [String] {
+            if let list = value as? [Any] { return list.flatMap(commands) }
+            guard let object = value as? [String: Any] else { return [] }
+            return object.flatMap { key, value in key == "command" ? [value as? String ?? ""] : commands(value) }
+        }
+        let all = commands(value)
+        return !all.isEmpty && all.allSatisfy(JSONPatcher.isPulseCommand)
+    }
+
+    private func restoreLayoutUnlocked(_ agent: AgentID) throws {
+        let contract = AgentRegistry.contract(for: agent)
+        switch contract.format {
+        case .jsModule, .ownedExecJSON: return
+        case .versionedJSON, .nestedJSON: break
+        }
+        var ledger = loadLedgerUnlocked()
+        let url = Self.target(of: homeDirectory.appendingPathComponent(contract.configPath))
+        guard var entry = ledger.entries[agent.rawValue], let original = entry.originalContent,
+              let current = try? String(contentsOf: url, encoding: .utf8), current == entry.writtenContent
+        else { return }
+        let better = try withPulse(original, agent: agent, contract: contract)
+        guard better != current, NSDictionary(dictionary: try JSONPatcher.parseObject(better))
+            .isEqual(NSDictionary(dictionary: try JSONPatcher.parseObject(current)))
+        else { return }
+        try writeAtomic(better, to: url, mode: Self.mode(of: url))
+        entry.writtenContent = better
+        ledger.entries[agent.rawValue] = entry
+        try saveLedgerUnlocked(ledger)
+    }
+
     package func inspectAll(diagnostics: StoreDiagnostics) -> [AgentConnection] {
         queue.sync {
             AgentID.allCases.map { inspectUnlocked($0, diagnostic: diagnostics.agents[$0] ?? AgentDiagnostic()) }
@@ -458,6 +513,9 @@ package final class HookInstaller: @unchecked Sendable {
         let (bom, _) = JSONPatcher.splitBOM(original ?? "")
         let crlf = (original ?? "").contains("\r\n")
 
+        var ledger = loadLedgerUnlocked()
+        let baseline = try beforePulse(original, contract: contract, entry: ledger.entries[agent.rawValue])
+
         let newContent: String
         switch contract.format {
         case .jsModule(let templateName):
@@ -480,48 +538,9 @@ package final class HookInstaller: @unchecked Sendable {
             }
             newContent = try JSONPatcher.serialize(["version": 1, "hooks": hooks], bom: bom, crlf: crlf)
 
-        case .versionedJSON:
-            var root = try original.map(JSONPatcher.parseObject) ?? [:]
-            root["version"] = root["version"] ?? 1
-            var hooks = stripPulseHooks(try Self.hooks(in: root, for: contract))
-            for ev in contract.events {
-                var arr = (hooks[ev.name] as? [[String: Any]]) ?? []
-                let cmd = "\(JSONPatcher.shellQuote(launcherURL.path)) \(agent.rawValue) \(ev.name)"
-                arr.append(["command": cmd])
-                hooks[ev.name] = arr
-            }
-            root["hooks"] = hooks
-            newContent = try JSONPatcher.serialize(root, bom: bom, crlf: crlf)
-
-        case .nestedJSON(let asyncEntries, let syncEvents, let timeouts):
-            var root = try original.map(JSONPatcher.parseObject) ?? [:]
-            // Strip any previous Pulse entries cleanly (keeping user hooks in shared groups intact!).
-            var hooks = stripPulseHooks(try Self.hooks(in: root, for: contract))
-
-            for ev in contract.events {
-                var arr = (hooks[ev.name] as? [[String: Any]]) ?? []
-                let cmd = "\(JSONPatcher.shellQuote(launcherURL.path)) \(agent.rawValue) \(ev.name)"
-                var handler: [String: Any] = [
-                    "type": "command",
-                    "command": cmd,
-                ]
-                if asyncEntries && !syncEvents.contains(ev.name) {
-                    handler["async"] = true
-                }
-                if let timeout = timeouts[ev.name] {
-                    handler["timeout"] = timeout
-                }
-                var group: [String: Any] = ["hooks": [handler]]
-                if let matcher = ev.matcher { group["matcher"] = matcher }
-                arr.append(group)
-                hooks[ev.name] = arr
-            }
-            root["hooks"] = hooks
-            newContent = try JSONPatcher.serialize(root, bom: bom, crlf: crlf)
+        case .versionedJSON, .nestedJSON:
+            newContent = try withPulse(baseline ?? "", agent: agent, contract: contract)
         }
-
-        var ledger = loadLedgerUnlocked()
-        let baseline = try beforePulse(original, contract: contract, entry: ledger.entries[agent.rawValue])
 
         try writeAtomic(newContent, to: configURL, mode: Self.mode(of: configURL))
         ledger.entries[agent.rawValue] = InstallLedgerEntry(
@@ -566,13 +585,48 @@ package final class HookInstaller: @unchecked Sendable {
             return text.contains("pulse-hook") ? nil : text
         case .versionedJSON, .nestedJSON:
             guard text.contains("pulse-hook") else { return text }
-            var root = try JSONPatcher.parseObject(text)
-            let hooks = stripPulseHooks((root["hooks"] as? [String: Any]) ?? [:])
-            root["hooks"] = hooks.isEmpty ? nil : hooks
+            let left = try JSONSplice.removingPulse(from: text)
+            let root = try JSONPatcher.parseObject(left)
+            guard Self.same(root, try JSONPatcher.parseObject(text)) else { throw JSONPatcher.PatchError.invalidJSON }
             // A file Pulse made goes with it, unless the person has put something in it.
             if prior?.existedBefore == false, root.keys.allSatisfy({ $0 == "version" }) { return nil }
-            return try JSONPatcher.serialize(root, bom: JSONPatcher.splitBOM(text).bom, crlf: text.contains("\r\n"))
+            return left
         }
+    }
+
+    /// The person's file with Pulse's hooks after their own.
+    private func withPulse(_ text: String, agent: AgentID, contract: AgentContract) throws -> String {
+        let before = try JSONPatcher.parseObject(text)
+        _ = try Self.hooks(in: before, for: contract)
+        var versioned = false
+        let entries = contract.events.map { event -> (event: String, entry: JSONSplice.Value) in
+            let command = JSONSplice.Value.string("\(JSONPatcher.shellQuote(launcherURL.path)) \(agent.rawValue) \(event.name)")
+            guard case .nestedJSON(let asyncEntries, let syncEvents, let timeouts) = contract.format else {
+                versioned = true
+                return (event.name, .object([("command", command)]))
+            }
+            var handler: [(String, JSONSplice.Value)] = [("type", .string("command")), ("command", command)]
+            if asyncEntries && !syncEvents.contains(event.name) { handler.append(("async", .bool(true))) }
+            if let timeout = timeouts[event.name] { handler.append(("timeout", .int(timeout))) }
+            var group: [(String, JSONSplice.Value)] = [("hooks", .array([.object(handler)]))]
+            if let matcher = event.matcher { group.insert(("matcher", .string(matcher)), at: 0) }
+            return (event.name, .object(group))
+        }
+        let written = try JSONSplice.adding(entries, version: versioned, to: text)
+        guard Self.same(try JSONPatcher.parseObject(written), before) else { throw JSONPatcher.PatchError.invalidJSON }
+        return written
+    }
+
+    /// Whether two settings files say the same but for Pulse's hooks. Checked before anything is written.
+    private static func same(_ a: [String: Any], _ b: [String: Any]) -> Bool {
+        func own(_ root: [String: Any]) -> NSDictionary {
+            var root = root
+            let hooks = stripPulseHooks((root["hooks"] as? [String: Any]) ?? [:])
+            root["hooks"] = hooks.isEmpty ? nil : hooks
+            if (root["version"] as? Int) == 1 { root["version"] = nil }
+            return NSDictionary(dictionary: root)
+        }
+        return own(a).isEqual(own(b))
     }
 
     /// The person's hooks. Throws rather than write over something there that is not a list of hooks.
@@ -600,7 +654,7 @@ package final class HookInstaller: @unchecked Sendable {
         return Darwin.lstat(url.path, &info) == 0 ? info.st_mode & 0o777 : 0o600
     }
 
-    private func stripPulseHooks(_ hooks: [String: Any]) -> [String: Any] {
+    private static func stripPulseHooks(_ hooks: [String: Any]) -> [String: Any] {
         var result: [String: Any] = [:]
         for (eventName, value) in hooks {
             guard let groups = value as? [[String: Any]] else {

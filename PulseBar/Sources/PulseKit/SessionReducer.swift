@@ -51,6 +51,8 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
     package var settledAtMs: Int64?
     /// What was already changed in the folder as this turn, or the one just finished, began.
     package var startState: DirtyState?
+    /// A result nobody has seen, from which work went on: it comes back unless that work ends in one of its own.
+    package var unseenResult: TurnOutcome?
 
     package init(
         key: SessionKey,
@@ -104,7 +106,7 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
         case key, agent, sessionID, cwd, branch, pid, pidStartMs, landing, status,
              explicitName, firstPrompt, currentPrompt, lastWords,
              lastEventMs, turnStartMs, latestVerification, tasks,
-             waitingQueue, dismissedWait, heldTurn, preWait, closed, settledAtMs, startState
+             waitingQueue, dismissedWait, heldTurn, preWait, closed, settledAtMs, startState, unseenResult
     }
 
     package init(from decoder: Decoder) throws {
@@ -133,6 +135,7 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
         closed = try c.decodeIfPresent(Bool.self, forKey: .closed) ?? false
         settledAtMs = try c.decodeIfPresent(Int64.self, forKey: .settledAtMs)
         startState = try c.decodeIfPresent(DirtyState.self, forKey: .startState)
+        unseenResult = try c.decodeIfPresent(TurnOutcome.self, forKey: .unseenResult)
     }
 
     package var displayTitle: String {
@@ -224,6 +227,8 @@ package struct SessionBook: Equatable, Sendable {
     package static let startReadMs: Int64 = 5_000
     /// A step's hook and the turn's end run at the same moment, and the step can be written last.
     package static let lateStepMs: Int64 = 1_000
+    /// Work that went on from a result nobody has seen: this long without a word, and the result is back.
+    package static let resumedSilentMs: Int64 = 2 * 60 * 1000
     package static let historyRetentionMs: Int64 = 14 * 24 * 60 * 60 * 1000
     /// A result nobody has looked at stays as long as one that was reviewed.
     package static let resultRetentionMs: Int64 = historyRetentionMs
@@ -818,9 +823,16 @@ package struct SessionBook: Equatable, Sendable {
                 continue
             }
 
-            if case .working = session.status {
-                let timeout = session.pid == 0 ? Self.pidlessWorkingTimeoutMs : Self.workingSilentIdleMs
+            if case .working(let work) = session.status {
+                // One late step after a result, and nothing since, is no turn of its own.
+                let went = session.unseenResult == nil || work.recentSteps.last?.completed == false
+                let timeout = !went ? Self.resumedSilentMs : session.pid == 0 ? Self.pidlessWorkingTimeoutMs : Self.workingSilentIdleMs
                 if nowMs - session.lastEventMs >= timeout {
+                    if session.unseenResult != nil {
+                        keepResult(on: &session)
+                        sessions[key] = session
+                        continue
+                    }
                     session.status = .idle(.atPrompt)
                     session.turnStartMs = nil
                     sessions[key] = session
@@ -1021,6 +1033,7 @@ package struct SessionBook: Equatable, Sendable {
         session.preWait = nil
         session.settledAtMs = nil
         session.startState = nil
+        session.unseenResult = nil
         session.lastWords = ""
         session.turnStartMs = tsMs
         session.latestVerification = nil
@@ -1041,6 +1054,7 @@ package struct SessionBook: Equatable, Sendable {
         if case .ready(let outcome) = session.status {
             session.settledAtMs = nil
             session.turnStartMs = outcome.startedAtMs
+            session.unseenResult = outcome
             session.status = .working(WorkingState(
                 startedAtMs: outcome.startedAtMs ?? tsMs, recentSteps: outcome.steps, nextStepSeq: outcome.steps.last?.seq ?? 0
             ))
@@ -1053,16 +1067,26 @@ package struct SessionBook: Equatable, Sendable {
     /// A step written after its turn had ended is that turn's: it starts nothing.
     private func isLate(_ event: PulseEvent, for session: SessionRecord) -> Bool {
         guard event.subagentID?.isEmpty ?? true, !session.status.isWaiting, let settled = session.settledAtMs else { return false }
+        // One that says how long it took also says when it began.
+        if event.kind == .tool, let took = event.meta.durationMs, took > 0, event.tsMs - took < settled { return true }
         return event.tsMs <= settled + Self.lateStepMs
     }
 
-    /// A wait in front of a finished turn hides its result: it comes back before the wait is dropped.
+    /// A wait in front of a finished turn, or work that went on from it, hides its result: it comes back before
+    /// either is dropped.
     private func keepResult(on session: inout SessionRecord) {
         if let held = session.heldTurn {
             finishTurn(on: &session, failed: held.failed, endedAtMs: held.endedAtMs, summary: held.summary)
         } else if case .ready(let outcome) = session.preWait {
             session.waitingQueue.removeAll()
             session.preWait = nil
+            session.status = .ready(outcome)
+        } else if let outcome = session.unseenResult {
+            session.waitingQueue.removeAll()
+            session.preWait = nil
+            session.turnStartMs = nil
+            session.settledAtMs = outcome.endedAtMs
+            session.unseenResult = nil
             session.status = .ready(outcome)
         }
     }
@@ -1090,6 +1114,7 @@ package struct SessionBook: Equatable, Sendable {
         session.heldTurn = nil
         session.preWait = nil
         session.turnStartMs = nil
+        session.unseenResult = nil
         let outcome = TurnOutcome(
             failed: failed,
             endedAtMs: endedAtMs,
@@ -1188,17 +1213,17 @@ package struct SessionBook: Equatable, Sendable {
     private func answerWaitIfMatching(on session: inout SessionRecord, speaker: String?, tool: String?, target: String, at tsMs: Int64) {
         guard !session.waitingQueue.isEmpty else { return }
         let before = session.waitingQueue.count
+        // An agent that reports each answer is believed: a step that may be another's answers nothing.
+        let saysAnswers = AgentRegistry.reportsAnswers(session.agent)
         session.waitingQueue.removeAll { wait in
             guard tsMs >= wait.raisedAtMs else { return false }
             if wait.subagentID != speaker { return false }
-            if let waitTool = wait.tool, !waitTool.isEmpty, let runTool = tool, !runTool.isEmpty {
-                guard waitTool.caseInsensitiveCompare(runTool) == .orderedSame else { return false }
-                // "Bash: rm x" is not answered by another Bash that ran beside it.
-                let ask = waitTool + ": ", ran = ContentSanitizer.flatten(target, maxChars: 400)
-                guard wait.prompt.hasPrefix(ask), !ran.isEmpty else { return true }
-                return wait.prompt.dropFirst(ask.count).prefix(60) == ran.prefix(60)
-            }
-            return true
+            guard let waitTool = wait.tool, !waitTool.isEmpty, let runTool = tool, !runTool.isEmpty else { return !saysAnswers }
+            guard waitTool.caseInsensitiveCompare(runTool) == .orderedSame else { return false }
+            // "Bash: rm x" is not answered by another Bash that ran beside it.
+            let ask = waitTool + ": ", ran = ContentSanitizer.flatten(target, maxChars: 400)
+            guard wait.prompt.hasPrefix(ask), !ran.isEmpty else { return !saysAnswers }
+            return wait.prompt.dropFirst(ask.count).prefix(60) == ran.prefix(60)
         }
         if session.waitingQueue.count != before {
             advanceAfterWaitChange(on: &session, at: tsMs, viaDismiss: false)
@@ -1352,8 +1377,11 @@ package struct NotificationPlanner: Sendable {
             withdraw.append(Self.waitBannerID(key: k, tsMs: ts))
             knownWaits.removeValue(forKey: k)
         }
+        let resumed = Set(projection.items.compactMap { item in item.record.unseenResult.map { "\(item.record.key)#\($0.endedAtMs)" } })
         for (k, ts) in knownResults where currentResults[k]?.1.endedAtMs != ts {
             withdraw.append(Self.resultBannerID(key: k, tsMs: ts))
+            // It may come back: said once is enough.
+            if resumed.contains("\(k)#\(ts)") { continue }
             knownResults.removeValue(forKey: k)
         }
         // Withdraw any batch notification once all its constituent results have been seen.

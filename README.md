@@ -4,7 +4,7 @@ macOS 菜单栏里的一盏灯。编码 Agent 在后台干活，Pulse 告诉你�
 
 它只看，不动手：不替你批准，不往终端打字，不改你的仓库。
 
-**版本：`51.0.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v51.0.0) · macOS 26+（Tahoe · Apple Silicon Only）
+**版本：`52.0.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v52.0.0) · macOS 26+（Tahoe · Apple Silicon Only）
 
 | 灯 | 含义 |
 | --- | --- |

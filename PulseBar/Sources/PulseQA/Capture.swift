@@ -310,7 +310,9 @@ enum Capture {
         // As the app sets them up: only the review window shows its title.
         if let review = content as? NSHostingController<WorkbenchView> {
             review.sizingOptions = []
+            review.sceneBridgingOptions = .all
             window.title = "Pulse"
+            window.toolbarStyle = .unified
         } else {
             window.titleVisibility = .hidden
         }

@@ -73,37 +73,6 @@ package enum LampRenderer {
     }
 }
 
-package struct StatusDotBadge: View {
-    let status: SessionStatus
-    let l10n: L10n
-
-    package var body: some View {
-        ZStack {
-            switch status {
-            case .waiting:
-                Circle().fill(Color.red)
-            case .ready(let outcome):
-                Circle().fill(outcome.failed ? Color.orange : Color.blue)
-                Image(systemName: outcome.failed ? "exclamationmark" : "checkmark")
-                    .font(.system(size: 6, weight: .bold))
-                    .foregroundStyle(.white)
-            case .working:
-                Circle()
-                    .strokeBorder(Color.green, lineWidth: 1.8)
-            case .idle(.discovered):
-                Circle()
-                    .strokeBorder(Color.secondary.opacity(0.7), style: StrokeStyle(lineWidth: 1.2, dash: [2, 1.5]))
-            case .idle:
-                Circle()
-                    .strokeBorder(Color.secondary.opacity(0.8), lineWidth: 1.3)
-            }
-        }
-        .frame(width: 10, height: 10)
-        .accessibilityElement()
-        .accessibilityLabel(l10n.statusBadge(status))
-    }
-}
-
 // MARK: - Cached Native Markdown Renderer (GFM Tables, Code Copy + Syntax Tinting, Lists, Blockquotes)
 
 package struct MarkdownMessageView: View {
@@ -119,7 +88,7 @@ package struct MarkdownMessageView: View {
 
     package var body: some View {
         let blocks = MarkdownBlockCache.blocks(for: text)
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { idx, block in
                 switch block {
                 case .heading(let level, let content):
@@ -127,7 +96,7 @@ package struct MarkdownMessageView: View {
                         .font(level == 1 ? Font.title3.weight(.semibold) : Font.headline)
                         .accessibilityAddTraits(.isHeader)
                         .textSelection(.enabled)
-                        .padding(.top, level <= 2 ? 3 : 1)
+                        .padding(.top, idx == 0 ? 0 : 8)
 
                 case .codeBlock(let lang, let code):
                     VStack(alignment: .leading, spacing: 0) {
@@ -154,43 +123,40 @@ package struct MarkdownMessageView: View {
                             }
                             .buttonStyle(.plain)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        ScrollView(.horizontal, showsIndicators: true) {
+                        .padding(.horizontal, 14)
+                        .padding(.top, 9)
+                        .padding(.bottom, 6)
+                        ScrollView(.horizontal, showsIndicators: false) {
                             Text(SyntaxHighlighter.highlight(code, language: lang))
                                 .font(.callout.monospaced())
                                 .textSelection(.enabled)
-                                .padding(.horizontal, 10)
-                                .padding(.bottom, 10)
+                                .lineSpacing(3)
+                                .padding(.horizontal, 14)
+                                .padding(.bottom, 13)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .card()
 
                 case .table(let headers, let rows):
-                    ScrollView(.horizontal, showsIndicators: true) {
+                    ScrollView(.horizontal, showsIndicators: false) {
                         Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                             GridRow {
                                 ForEach(Array(headers.enumerated()), id: \.offset) { _, cell in
                                     tableCell(cell)
                                         .fontWeight(.semibold)
-                                        .background(Color.primary.opacity(0.05))
+                                        .foregroundStyle(.secondary)
                                 }
                             }
                             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                                 Divider()
-                                    .opacity(0.5)
                                     .gridCellUnsizedAxes(.horizontal)
                                 GridRow {
                                     ForEach(0..<headers.count, id: \.self) { tableCell($0 < row.count ? row[$0] : "") }
                                 }
                             }
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
-                        )
+                        .card()
                     }
 
                 case .blockquote(let content):
@@ -207,16 +173,19 @@ package struct MarkdownMessageView: View {
                     .padding(.vertical, 2)
 
                 case .bullet(let indent, let marker, let content):
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(marker)
                             .font(.body.monospacedDigit())
                             .foregroundStyle(.secondary)
+                            .frame(minWidth: 14, alignment: .trailing)
                         Text(inlineAttributed(content))
                             .font(.body)
+                            .lineSpacing(4)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(.leading, CGFloat(min(indent, 3) * 14))
+                    .padding(.leading, CGFloat(min(indent, 3) * 20))
+                    .padding(.top, followsItem(blocks, idx) ? -5 : 0)
 
                 case .divider:
                     Divider().opacity(0.45).padding(.vertical, 2)
@@ -224,7 +193,7 @@ package struct MarkdownMessageView: View {
                 case .paragraph(let content):
                     Text(inlineAttributed(content))
                         .font(.body)
-                        .lineSpacing(3)
+                        .lineSpacing(4)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -238,14 +207,24 @@ package struct MarkdownMessageView: View {
         Text(inlineAttributed(text))
             .font(.callout)
             .textSelection(.enabled)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
             .frame(minWidth: 90, maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Items of one list stand closer together than paragraphs do.
+    private func followsItem(_ blocks: [MarkdownBlock], _ index: Int) -> Bool {
+        if index > 0, case .bullet = blocks[index - 1] { return true }
+        return false
+    }
+
     private func inlineAttributed(_ raw: String) -> AttributedString {
-        (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(raw)
+        guard var text = try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        else { return AttributedString(raw) }
+        // Monospaced letters look a size larger than the words around them.
+        let code = text.runs.filter { $0.inlinePresentationIntent?.contains(.code) == true }.map(\.range)
+        for range in code { text[range].font = Font.callout.monospaced() }
+        return text
     }
 }
 
@@ -499,7 +478,7 @@ package struct NativeDiffView: NSViewRepresentable {
     let selectedFile: String?
     let hunkNonce: Int
     let hunkDelta: Int
-    let onHunkStateChange: (@MainActor (Int, Int) -> Void)?
+    let onHunkCount: (@MainActor (Int) -> Void)?
     let onOpenLine: (@MainActor (String, Int) -> Void)?
 
     package init(
@@ -507,14 +486,14 @@ package struct NativeDiffView: NSViewRepresentable {
         selectedFile: String?,
         hunkNonce: Int = 0,
         hunkDelta: Int = 0,
-        onHunkStateChange: (@MainActor (Int, Int) -> Void)? = nil,
+        onHunkCount: (@MainActor (Int) -> Void)? = nil,
         onOpenLine: (@MainActor (String, Int) -> Void)? = nil
     ) {
         self.patch = patch
         self.selectedFile = selectedFile
         self.hunkNonce = hunkNonce
         self.hunkDelta = hunkDelta
-        self.onHunkStateChange = onHunkStateChange
+        self.onHunkCount = onHunkCount
         self.onOpenLine = onOpenLine
     }
 
@@ -548,7 +527,7 @@ package struct NativeDiffView: NSViewRepresentable {
         textView.backgroundColor = NSColor.textBackgroundColor
         textView.isHorizontallyResizable = true
         textView.isVerticallyResizable = true
-        textView.textContainerInset = NSSize(width: 10, height: 10)
+        textView.textContainerInset = NSSize(width: 10, height: 0)
         textView.textContainer?.widthTracksTextView = false
         textView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -602,9 +581,7 @@ package struct NativeDiffView: NSViewRepresentable {
             textView.needsDisplay = true
 
             let total = parsed.hunkRanges.count
-            if let callback = onHunkStateChange {
-                Task { @MainActor in callback(0, total) }
-            }
+            if let onHunkCount { Task { @MainActor in onHunkCount(total) } }
         }
 
         if hunkNonce != coord.lastHunkNonce {
@@ -619,10 +596,6 @@ package struct NativeDiffView: NSViewRepresentable {
                 let targetRange = coord.hunkRanges[coord.currentHunkIndex]
                 scrollView.show(targetRange, in: textView)
                 textView.showFindIndicator(for: targetRange)
-                let currentOneBased = coord.currentHunkIndex + 1
-                if let callback = onHunkStateChange {
-                    Task { @MainActor in callback(currentOneBased, count) }
-                }
             }
         }
     }
@@ -646,8 +619,16 @@ package struct NativeDiffView: NSViewRepresentable {
         let l10n = L10n()
         let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         let title = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        let code: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
-        let quiet: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.tertiaryLabelColor]
+        /// Rows of one height, the letters in the middle of theirs.
+        func row(_ height: CGFloat, _ font: NSFont, _ color: NSColor) -> [NSAttributedString.Key: Any] {
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = height
+            style.maximumLineHeight = height
+            let natural = font.ascender - font.descender + font.leading
+            return [.font: font, .foregroundColor: color, .paragraphStyle: style, .baselineOffset: ((height - natural) / 2).rounded(.down)]
+        }
+        let code = row(18, font, .labelColor)
+        let quiet = row(24, font, .tertiaryLabelColor)
         let lines = DiffLine.lines(of: diff)
         let result = NSMutableAttributedString()
         var metas: [DiffLineMeta] = []
@@ -666,7 +647,7 @@ package struct NativeDiffView: NSViewRepresentable {
             switch line.kind {
             case .file:
                 text = line.text
-                attributes = [.font: title, .foregroundColor: NSColor.labelColor]
+                attributes = row(30, title, .labelColor)
             case .hunk:
                 text = line.text.isEmpty ? "⋯" : "⋯ " + line.text
                 attributes = quiet
@@ -682,6 +663,10 @@ package struct NativeDiffView: NSViewRepresentable {
             }
             let start = result.length
             result.append(NSAttributedString(string: index + 1 < lines.count ? text + "\n" : text, attributes: attributes))
+            // The mark stands apart from the code; what is copied stays the same.
+            if [.added, .removed, .context].contains(line.kind), result.length > start {
+                result.addAttribute(.kern, value: 6, range: NSRange(location: start, length: 1))
+            }
             if line.kind == .added || line.kind == .removed {
                 let color: NSColor = line.kind == .added ? .systemGreen : .systemRed
                 result.addAttribute(.foregroundColor, value: color, range: NSRange(location: start, length: 1))
@@ -810,7 +795,7 @@ private final class DiffTextView: NSTextView {
             switch meta.kind {
             case .added: fillColor = NSColor.systemGreen.withAlphaComponent(0.11)
             case .removed: fillColor = NSColor.systemRed.withAlphaComponent(0.12)
-            case .file: fillColor = NSColor.labelColor.withAlphaComponent(0.06)
+            case .file: fillColor = NSColor.quaternarySystemFill
             case .hunk, .context, .noText, .noNewline: fillColor = nil
             }
             guard let fillColor else { continue }
@@ -903,7 +888,7 @@ private final class DiffLineNumberRulerView: NSRulerView {
             let bg: NSColor? = switch meta.kind {
             case .added: NSColor.systemGreen.withAlphaComponent(0.11)
             case .removed: NSColor.systemRed.withAlphaComponent(0.12)
-            case .file: NSColor.labelColor.withAlphaComponent(0.06)
+            case .file: NSColor.quaternarySystemFill
             case .hunk, .context, .noText, .noNewline: nil
             }
             if let bg {

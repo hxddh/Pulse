@@ -21,6 +21,9 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
         return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
     }
 
+    /// Its title is the project on the page, so this names it.
+    package static let identifier = NSUserInterfaceItemIdentifier("PulseReview")
+
     package init(store: AppStore) {
         self.store = store
         super.init()
@@ -54,6 +57,7 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
         let hosting = NSHostingController(rootView: view)
         // The window is as large as the person made it, not as the page in it would like.
         hosting.sizingOptions = []
+        hosting.sceneBridgingOptions = .all
 
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1120, height: 720),
@@ -62,7 +66,8 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
             defer: false
         )
         win.title = "Pulse"
-        win.titlebarAppearsTransparent = true
+        win.identifier = Self.identifier
+        win.toolbarStyle = .unified
         win.isMovableByWindowBackground = true
         win.contentViewController = hosting
         // Taking in its content changes it.

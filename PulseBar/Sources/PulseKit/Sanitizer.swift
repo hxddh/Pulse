@@ -16,7 +16,9 @@ package enum ContentSanitizer {
             #"\b(npm_[A-Za-z0-9]{30,})\b"#,
             #"\b(ya29\.[A-Za-z0-9_\-\.]{20,})\b"#,
             #"\b(AIza[A-Za-z0-9_\-]{30,})"#,
-            #"\b(AKIA[0-9A-Z]{16})\b"#,
+            #"\b((?:AKIA|ASIA)[0-9A-Z]{16})\b"#,
+            #"\b(sbp_[A-Za-z0-9]{20,})\b"#,
+            #"\b(pypi-AgE[A-Za-z0-9_\-]{10,})"#,
             #"\b(xox[baprs]-[A-Za-z0-9\-]{10,})\b"#,
             #"\b(eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*)"#,
             #"(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z))"#,
@@ -24,13 +26,24 @@ package enum ContentSanitizer {
             #"(?i)(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s"'`]+)"#,
             #"(?i)\b(Bearer\s+)(?=\S*\d)([A-Za-z0-9_\-\.=+/]{16,})"#,
             #"(?i)\b((?:x-)?api-key\s*:\s*)([^\s"'`]{6,})"#,
+            #"(?i)\b((?:Set-)?Cookie\s*:\s*)([^\s"'`=]+=[^\r\n"'`]+)"#,
+            // Addresses that are a key, or carry one
+            #"(https://hooks\.slack\.com/[a-z]+/)([A-Za-z0-9/_\-]{8,})"#,
+            #"(https://(?:\w+\.)?discord(?:app)?\.com/api/webhooks/)([\w/\-]{8,})"#,
+            #"(?i)([?&](?:[a-z0-9_\-]*(?:api_?key|token|secret|password|signature)|key|sig)=)(?=[^\s&#"'`]*\d)([^\s&#"'`<${]{6,})"#,
             // Command lines: `-u` is a login to curl alone, `-p` a password to MySQL alone
             #"(\bcurl\b[^\n;|&]*?\s(?:-u\s*|--user[=\s]+)["']?)([^\s"'`:]+:[^\s"'`]+)"#,
             #"(\bmysql\w*\b[^\n;|&]*?\s-p)([^\s"'`]+)"#,
             #"(?i)(--(?:token|password|api-key|secret)[=\s]+["']?)(?=\S*\d)([^\s"'`<$]{6,})"#,
+            #"(?i)(--(?:password|passwd|pwd)[=\s]+["']?)(?!argument|parameter|instead|prompting)([^\s"'`<$\-][^\s"'`]{7,})"#,
             // Environment: NAME=value, and "name": "value" or name = 'value'
             #"\b([A-Z0-9_]*(?:PASSWORD|PASSWD|MYSQL_PWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|PRIVATE_KEY)(?:_[A-Z0-9_]+)?=["']?)(?!os\.|process\.|env\.)([^\s"'`;&|$<({\[]{3,})"#,
             #"(?i)((?:password|passwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)["']?\s*[:=]\s*["'])(?=[^"'\s]*\d)([^"'\s]{6,})(["'])"#,
+            #"(?i)((?:password|passwd)["']?\s*[:=]\s*["'])([^"'\s<$%{][^"'\s]{9,})(["'])"#,
+            // The same with no quotes: a password in a connection string, YAML, an .ini file. Letters and digits both,
+            // and longer where there is a space, as code has: `token = parser2` is no secret.
+            #"(?i)\b([a-z0-9_\-]*(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)=)(?=\S*\d)(?=\S*[a-z])([\w\-+/=!@#%^*~]{8,})(?=[\s;,&"'`)]|$)"#,
+            #"(?i)\b([a-z0-9_\-]*(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)(?:\s+=|:)\s+)(?=\S*\d)(?=\S*[a-z])([\w\-+/=!@#%^*~]{12,})(?=[\s;,&"'`)]|$)"#,
             // Credentials in an address of any kind
             #"(\b[A-Za-z][A-Za-z0-9+.\-]*://)([^/\s:@"'`]*:[^/\s@"'`]+)(@)"#,
         ]

@@ -40,7 +40,6 @@ package final class AppStore {
     package private(set) var historyTurns: [ReviewedTurn] = []
     package private(set) var diffHunkNonce: Int = 0
     package private(set) var diffHunkDelta: Int = 0
-    package var diffHunkCurrent: Int = 0
     package var diffHunkTotal: Int = 0
 
     /// The turn `selectedDiff` belongs to (or would).
@@ -143,6 +142,7 @@ package final class AppStore {
         // Seed launcher, inspect agent connections and CLI symlink off-main.
         ioQueue.async { [installer, db] in
             installer.seedLauncher()
+            installer.tidyEarlierVersions()
             db?.dropRetiredTables()
             let diag = db?.diagnostics() ?? StoreDiagnostics()
             var conns = installer.inspectAll(diagnostics: diag)
@@ -484,7 +484,6 @@ package final class AppStore {
         loadedTurn = turn
         selectedDiff = nil
         selectedDiffFile = nil
-        diffHunkCurrent = 0
         diffHunkTotal = 0
         loadingRecord = false
         guard let turn, let db else { return }
@@ -952,8 +951,10 @@ package final class AppStore {
                 connectionTestResult = l10n.isZh ? "还没有连接任何 Agent" : "No agent is connected yet"
                 return
             }
-            let out = await AsyncProcess.run(executableURL: launcher, arguments: ["--ping"], timeoutSeconds: 3.0)
+            // The launcher always exits 0: only a mark made by this very run says the message arrived.
             let pingFile = dir.appendingPathComponent("hook-ping")
+            try? FileManager.default.removeItem(at: pingFile)
+            let out = await AsyncProcess.run(executableURL: launcher, arguments: ["--ping"], timeoutSeconds: 3.0)
             if out.status == 0 && FileManager.default.fileExists(atPath: pingFile.path) {
                 connectionTestResult = l10n.isZh ? "正常，Pulse 收得到消息" : "Working: Pulse gets their messages"
             } else {

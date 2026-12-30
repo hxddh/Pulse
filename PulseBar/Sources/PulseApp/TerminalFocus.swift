@@ -47,13 +47,16 @@ package actor TerminalFocus {
                 case .copiedAttach(let cmd):
                     await copyToPasteboard(cmd)
                     return .copiedAttach
+                case .appOnly:
+                    return .appOnly(triedAutomation: false)
                 case .failed:
                     break
                 }
 
             case .zellij(let pane, let session, let outerBundles):
+                // Its pane is chosen; which of the terminal's windows shows it is not known.
                 if await focusZellij(pane: pane, session: session, outerBundles: outerBundles) {
-                    return .exact
+                    return .appOnly(triedAutomation: false)
                 }
 
             case .wezterm(let pane, let socket):
@@ -95,8 +98,10 @@ package actor TerminalFocus {
                 }
 
             case .axWindow(let cwd, let bundles):
-                if await focusWindowByAX(cwd: cwd, bundles: bundles) {
-                    return .window
+                switch await focusWindowByAX(cwd: cwd, bundles: bundles) {
+                case .one: return .window
+                case .oneOfSeveral: return .appOnly(triedAutomation: false)
+                case .none: break
                 }
 
             case .editorFolder(let cwd, let bundles):
@@ -178,16 +183,7 @@ package actor TerminalFocus {
             }
         }
 
-        let fileURL = URL(fileURLWithPath: filePath, isDirectory: false)
-        return await MainActor.run {
-            if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
-                NSApp.yieldActivation(to: running)
-            }
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = true
-            NSWorkspace.shared.open([fileURL], withApplicationAt: appURL, configuration: config, completionHandler: nil)
-            return true
-        }
+        return await Self.open(URL(fileURLWithPath: filePath, isDirectory: false), inRunning: bundleID, at: appURL)
     }
 
     package static let editorBundles: [String] = [
@@ -212,6 +208,7 @@ package actor TerminalFocus {
 
     private enum TmuxFocusResult {
         case exact
+        case appOnly
         case copiedAttach(String)
         case failed
     }
@@ -302,7 +299,7 @@ package actor TerminalFocus {
                 return .exact
             }
         }
-        return await activateRunningApp(bundles: resolvedOuter) ? .exact : .failed
+        return await activateRunningApp(bundles: resolvedOuter) ? .appOnly : .failed
     }
 
     private func focusZellij(pane: String, session: String, outerBundles: [String]) async -> Bool {
@@ -334,8 +331,7 @@ package actor TerminalFocus {
             timeoutSeconds: Self.cliTimeout
         )
         guard out.status == 0 else { return false }
-        _ = await activateRunningApp(bundles: HostAppKind.wezterm.bundleIDs)
-        return true
+        return await activateRunningApp(bundles: HostAppKind.wezterm.bundleIDs)
     }
 
     private func focusKitty(window: String, socket: String) async -> Bool {
@@ -350,8 +346,7 @@ package actor TerminalFocus {
             timeoutSeconds: Self.cliTimeout
         )
         guard out.status == 0 else { return false }
-        _ = await activateRunningApp(bundles: HostAppKind.kitty.bundleIDs)
-        return true
+        return await activateRunningApp(bundles: HostAppKind.kitty.bundleIDs)
     }
 
     private func openWarpURL(_ urlString: String) async -> Bool {
@@ -360,11 +355,13 @@ package actor TerminalFocus {
 
     // MARK: - Accessibility Window Raise (Ghostty, Warp, Alacritty, VS Code, Cursor, Zed, JetBrains)
 
-    private func focusWindowByAX(cwd: String, bundles: [String]) async -> Bool {
-        guard AXIsProcessTrusted() else { return false }
+    private enum RaisedWindow { case one, oneOfSeveral, none }
+
+    private func focusWindowByAX(cwd: String, bundles: [String]) async -> RaisedWindow {
+        guard AXIsProcessTrusted() else { return .none }
         let folderName = (cwd as NSString).lastPathComponent.lowercased()
         let normalizedCwd = URL(fileURLWithPath: cwd).standardizedFileURL.path.lowercased()
-        guard !folderName.isEmpty else { return false }
+        guard !folderName.isEmpty else { return .none }
 
         // Off the main thread: an app that hangs answers these questions slowly.
         for bid in bundles {
@@ -377,7 +374,7 @@ package actor TerminalFocus {
                 else { continue }
 
                 var bestWindow: AXUIElement?
-                var bestScore = 0
+                var bestScore = 0, alike = 0
                 for win in windows {
                     var score = 0
                     var docRef: CFTypeRef?
@@ -402,23 +399,27 @@ package actor TerminalFocus {
                     if score > bestScore {
                         bestScore = score
                         bestWindow = win
+                        alike = 1
+                    } else if score > 0, score == bestScore {
+                        alike += 1
                     }
                 }
 
                 if let target = bestWindow {
                     _ = AXUIElementSetAttributeValue(target, "AXMain" as CFString, kCFBooleanTrue)
-                    _ = AXUIElementPerformAction(target, "AXRaise" as CFString)
+                    let raised = AXUIElementPerformAction(target, "AXRaise" as CFString) == .success
                     let pid = app.processIdentifier
-                    await MainActor.run {
-                        guard let app = NSRunningApplication(processIdentifier: pid) else { return }
+                    let inFront = await MainActor.run {
+                        guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
                         NSApp.yieldActivation(to: app)
-                        _ = app.activate()
+                        return app.activate()
                     }
-                    return true
+                    guard inFront else { return .none }
+                    return raised && alike == 1 ? .one : .oneOfSeveral
                 }
             }
         }
-        return false
+        return .none
     }
 
     /// Whether a window title names this folder as a word of its own: "api" is not in "rapid-api-docs".
@@ -561,28 +562,26 @@ package actor TerminalFocus {
         guard let url = URL(string: urlString),
               let (bundleID, appURL) = await runningAppInfo(bundleIDs: bundles)
         else { return false }
-        return await MainActor.run {
-            if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
-                NSApp.yieldActivation(to: running)
-            }
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = true
-            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: config, completionHandler: nil)
-            return true
-        }
+        return await Self.open(url, inRunning: bundleID, at: appURL)
     }
 
     private func openFolderInRunningEditor(cwd: String, bundles: [String]) async -> Bool {
         guard let (bundleID, appURL) = await runningAppInfo(bundleIDs: bundles) else { return false }
-        let folderURL = URL(fileURLWithPath: cwd, isDirectory: true)
-        return await MainActor.run {
-            if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
-                NSApp.yieldActivation(to: running)
+        return await Self.open(URL(fileURLWithPath: cwd, isDirectory: true), inRunning: bundleID, at: appURL)
+    }
+
+    /// True once the app has taken it.
+    @MainActor
+    private static func open(_ url: URL, inRunning bundleID: String, at appURL: URL) async -> Bool {
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
+            NSApp.yieldActivation(to: running)
+        }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        return await withCheckedContinuation { done in
+            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: config) { _, error in
+                done.resume(returning: error == nil)
             }
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = true
-            NSWorkspace.shared.open([folderURL], withApplicationAt: appURL, configuration: config, completionHandler: nil)
-            return true
         }
     }
 

@@ -53,6 +53,11 @@ package enum ParsedHookAction: Equatable, Sendable {
 // MARK: - Central Agent Registry (Tier 1 + Tier 2 Declarative)
 
 package enum AgentRegistry {
+    /// Whether the agent says when each question or permission was answered (OpenCode's `*.replied`).
+    package static func reportsAnswers(_ agent: AgentID) -> Bool {
+        agent == .opencode
+    }
+
     package static func contract(for agent: AgentID) -> AgentContract {
         switch agent {
         case .claude:
