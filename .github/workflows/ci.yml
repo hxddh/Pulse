@@ -73,6 +73,8 @@ jobs:
       - name: Pictures of every window (real store, real repository)
         id: captures
         timeout-minutes: 5
+        env:
+          PULSE_QA_SCREEN: "1" # nobody is there to be asked
         run: ./scripts/qa_captures.sh
       - name: Upload pictures
         if: ${{ always() && steps.captures.outcome != 'skipped' }}

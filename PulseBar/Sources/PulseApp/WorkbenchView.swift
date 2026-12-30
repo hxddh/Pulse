@@ -11,66 +11,140 @@ package struct WorkbenchView: View {
         self.store = store
     }
 
+    /// What the page is about: a turn from history, or the session chosen in the list.
+    private var page: TurnPage? {
+        store.selectedReviewed.map { TurnPage($0) } ?? store.selectedItem.map { TurnPage($0) }
+    }
+
     package var body: some View {
-        let l = store.l10n
+        let page = page
         NavigationSplitView {
             WorkbenchSidebar(store: store)
-                .navigationSplitViewColumnWidth(min: 240, ideal: 290, max: 380)
+                .navigationSplitViewColumnWidth(min: 250, ideal: 300, max: 400)
         } detail: {
             // The window decides the size, never the page: without the zeros, a page taller than the window at its
             // narrowest is centered in it, and its title slides under the toolbar.
-            detail
+            detail(page)
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
                 .background(Color(nsColor: .textBackgroundColor))
                 .overlay(alignment: .bottom) { toast }
-        }
-        .toolbar {
-            ToolbarItemGroup {
-                if store.projection.readyCount > 1 {
-                    Button(l.markAllSeen, systemImage: "checkmark.circle") { store.markAllSeen() }
-                        .help(l.markAllSeen)
-                }
-                Toggle(l.groupByProjectLabel, systemImage: "folder", isOn: Binding(
-                    get: { store.settings.groupByProject },
-                    set: { on in store.updateSetting { $0.groupByProject = on } }
-                ))
-                .help(l.groupByProjectLabel)
-                Toggle(l.pinPanel, systemImage: "pin", isOn: Binding(
-                    get: { store.workbenchPinned },
-                    set: { _ in store.toggleWorkbenchPinned() }
-                ))
-                .help(store.workbenchPinned ? l.unpinPanel : l.pinPanel)
-                Button(l.settingsMenu, systemImage: "gearshape") { store.onOpenSettings?(nil) }
-                    .help(l.settingsMenu)
-            }
+                .navigationTitle(page.map { $0.project ?? $0.agent.displayName } ?? "Pulse")
+                .navigationSubtitle(page?.branch ?? "")
+                .toolbar { toolbarItems(page) }
         }
     }
 
     @ViewBuilder
-    private var detail: some View {
-        if let turn = store.selectedReviewed {
-            TurnView(store: store, page: TurnPage(turn))
-                .id(turn.id)
-        } else if let item = store.selectedItem {
-            TurnView(store: store, page: TurnPage(item))
-                .id(item.record.key)
+    private func detail(_ page: TurnPage?) -> some View {
+        if let page {
+            TurnView(store: store, page: page).id(page.id)
         } else {
-            ContentUnavailableView(store.l10n.emptyTitle, systemImage: "tray", description: Text(store.l10n.emptySubtitle))
+            ContentUnavailableView(store.l10n.emptyTitle, systemImage: "moon.zzz", description: Text(store.l10n.emptySubtitle))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    // MARK: Toolbar: which page, what to do with it, and the rest in one menu
+
+    @ToolbarContentBuilder
+    private func toolbarItems(_ page: TurnPage?) -> some ToolbarContent {
+        let l = store.l10n
+        if page != nil {
+            ToolbarItem(placement: .principal) {
+                Picker(l.pageLabel, selection: $store.activeTab) {
+                    Text(l.summaryTab).tag(DetailTab.summary)
+                    Text(changesTitle).tag(DetailTab.diff)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            if let turn = page?.reviewed {
+                Button(l.restoreToInbox) { store.restoreReviewedTurn(turn) }
+            } else if let page, let item = page.item {
+                actions(page, item)
+            }
+        }
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+        ToolbarItem(placement: .primaryAction) { more(page) }
+    }
+
+    /// The one that ends this page is said in words and stands out: answering a wait, or having seen a result.
+    /// The other is a symbol, so both stay in sight in the smallest window.
+    @ViewBuilder
+    private func actions(_ page: TurnPage, _ item: InboxItem) -> some View {
+        let l = store.l10n, attaches = item.landingPlan.attachCommand != nil
+        if page.status.isWaiting {
+            Button(l.dismissWait, systemImage: "xmark") { store.dismissOrMarkSeen(item.record.key) }
+                .help(l.dismissHelp)
+            if item.landingPlan.canJump {
+                Button(attaches ? l.copyAttach : l.goToTerminal) { store.jumpToSession(item) }
+                    .buttonStyle(.borderedProminent)
+                    .help(attaches ? l.copyAttach : l.goToTerminalHelp)
+            }
+        } else {
+            if item.landingPlan.canJump {
+                Button(attaches ? l.copyAttach : l.goToTerminal, systemImage: "terminal") { store.jumpToSession(item) }
+                    .help(attaches ? l.copyAttach : l.goToTerminalHelp)
+            }
+            if page.status.isReady {
+                Button(l.markSeen) { store.dismissOrMarkSeen(item.record.key) }
+                    .buttonStyle(.borderedProminent)
+                    .help(l.markSeenHelp)
+            }
+        }
+    }
+
+    private func more(_ page: TurnPage?) -> some View {
+        let l = store.l10n
+        return Menu(l.moreMenu, systemImage: "ellipsis") {
+            if page != nil {
+                Button(l.copyText, systemImage: "doc.on.doc") { store.copyText() }
+                if let file = store.selectedDiff?.fileShown(store.selectedDiffFile) {
+                    Button(l.openInEditor, systemImage: "arrow.up.forward.app") { store.openDiffFileInEditor(file) }
+                }
+            }
+            if store.projection.readyCount > 1 {
+                Button(l.markAllSeen, systemImage: "checkmark.circle") { store.markAllSeen() }
+            }
+            Divider()
+            Toggle(l.groupByProjectLabel, systemImage: "folder", isOn: Binding(
+                get: { store.settings.groupByProject },
+                set: { on in store.updateSetting { $0.groupByProject = on } }
+            ))
+            Toggle(l.pinPanel, systemImage: "pin", isOn: Binding(
+                get: { store.workbenchPinned },
+                set: { _ in store.toggleWorkbenchPinned() }
+            ))
+            Divider()
+            Button(l.settingsMenu, systemImage: "gearshape") { store.onOpenSettings?(nil) }
+        }
+        .menuIndicator(.hidden)
+        .help(l.moreMenu)
+    }
+
+    private var changesTitle: String {
+        guard let summary = store.selectedDiff?.summary, summary.fileCount > 0 else { return store.l10n.diffTab }
+        return "\(store.l10n.diffTab) \(summary.fileCount)"
     }
 
     @ViewBuilder
     private var toast: some View {
         if let text = store.toastMessage {
-            ToastBar(store: store, text: text)
-                .fixedSize()
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(.separator))
+            Toast(store: store, text: text)
+                .padding(.horizontal, 24)
                 .padding(.bottom, 18)
         }
+    }
+}
+
+private extension TurnDiff {
+    /// The one file on screen, if it is still there to open.
+    func fileShown(_ selected: String?) -> String? {
+        let path = selected ?? (files.count == 1 ? files[0].path : nil)
+        return files.first { $0.path == path && !$0.isDeleted }?.path
     }
 }
 
@@ -128,35 +202,40 @@ package struct WorkbenchSidebar: View {
 
     private func live(_ item: InboxItem) -> some View {
         let record = item.record
-        return HStack(alignment: .firstTextBaseline, spacing: 8) {
-            StatusDotBadge(status: record.status, l10n: store.l10n)
+        return HStack(spacing: 10) {
+            AgentTile(agent: record.agent, status: record.status, size: 28, l10n: store.l10n)
             VStack(alignment: .leading, spacing: 2) {
                 rowTitle(record.displayTitle, ms: record.lastEventMs)
                 FactsLine(agent: record.agent, project: record.projectName, branch: record.branch,
                           outcome: record.status.outcome, l10n: store.l10n)
             }
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 5)
         .contextMenu { SessionMenu(store: store, item: item) }
         .tag(AppStore.ListEntry.live(record.key))
         .id(AppStore.ListEntry.live(record.key))
     }
 
     private func reviewed(_ turn: ReviewedTurn) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            rowTitle(turn.title, ms: turn.outcome.endedAtMs)
-            FactsLine(agent: turn.agent, project: turn.projectName, branch: turn.branch, outcome: turn.outcome, l10n: store.l10n)
+        HStack(spacing: 10) {
+            AgentTile(agent: turn.agent, size: 28, l10n: store.l10n)
+            VStack(alignment: .leading, spacing: 2) {
+                rowTitle(turn.title, ms: turn.outcome.endedAtMs)
+                FactsLine(agent: turn.agent, project: turn.projectName, branch: turn.branch, outcome: turn.outcome, l10n: store.l10n)
+            }
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 5)
         .contextMenu { Button(store.l10n.restoreToInbox) { store.restoreReviewedTurn(turn) } }
         .tag(AppStore.ListEntry.reviewed(turn.id))
         .id(AppStore.ListEntry.reviewed(turn.id))
     }
 
     private func rowTitle(_ title: String, ms: Int64) -> some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            // A color of its own: a sidebar fades its text when the window is behind, below the facts under it.
             Text(title)
-                .font(.body.weight(.medium))
+                .fontWeight(.medium)
+                .foregroundStyle(Color.primary)
                 .lineLimit(1)
             Spacer(minLength: 0)
             TimeAgo(sinceMs: ms, l10n: store.l10n)
@@ -178,6 +257,8 @@ private struct TurnPage {
     let sharedFolderAgents: [String]
     let item: InboxItem?
     let reviewed: ReviewedTurn?
+
+    var id: String { reviewed.map { "seen \($0.id)" } ?? "live \(item?.record.key.shortDigest ?? "")" }
 
     init(_ item: InboxItem) {
         let record = item.record
@@ -227,98 +308,38 @@ private struct TurnView: View {
     @State private var stepsShown = false
 
     /// Long lines are hard to read; the page keeps to this however wide the window.
-    private static let textWidth: CGFloat = 700
+    private static let textWidth: CGFloat = 660
     private static let filesListed = 8
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            switch store.activeTab {
-            case .summary: brief
-            case .diff: ChangesView(store: store)
-            }
+        switch store.activeTab {
+        case .summary: brief
+        case .diff: ChangesView(store: store)
         }
     }
-
-    // MARK: Header
 
     private var header: some View {
-        let l = store.l10n
-        return VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if page.reviewed == nil { StatusDotBadge(status: page.status, l10n: l) }
-                    Text(page.title)
-                        .font(.title3.weight(.semibold))
-                        .lineLimit(2)
-                        .textSelection(.enabled)
-                }
-                facts
-            }
-            HStack(spacing: 8) {
-                Picker(l.pageLabel, selection: $store.activeTab) {
-                    Text(l.summaryTab).tag(DetailTab.summary)
-                    Text(changesTitle).tag(DetailTab.diff)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                Spacer()
-                actions
-            }
-        }
-        .padding(.horizontal, 24)
-        .padding(.top, 14)
-        .padding(.bottom, 12)
-    }
-
-    private var facts: some View {
         let l = store.l10n, outcome = page.status.outcome
-        return HStack(spacing: 6) {
-            agentIconView(page.agent, size: 12).accessibilityHidden(true)
-            Text([page.agent.displayName, page.project, page.branch, outcome?.durationMs.flatMap(l.durationText)].compactMap(\.self).joined(separator: " · "))
-                .lineLimit(1)
-                .truncationMode(.middle)
-            if let outcome {
-                if let check = outcome.verification {
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(page.title)
+                .font(.title2.weight(.semibold))
+                .lineLimit(3)
+                .textSelection(.enabled)
+                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 6) {
+                agentIconView(page.agent, size: 13).accessibilityHidden(true)
+                Text([page.agent.displayName, outcome?.durationMs.flatMap(l.durationText)].compactMap(\.self).joined(separator: " · "))
+                if let check = outcome?.verification {
                     Text("·").accessibilityHidden(true)
                     CheckLabel(check: check, l10n: l)
+                } else if case .working(let work) = page.status {
+                    Text("·").accessibilityHidden(true)
+                    TimeAgo(sinceMs: work.startedAtMs, l10n: l)
                 }
-            } else if case .working(let work) = page.status {
-                Text("·").accessibilityHidden(true)
-                TimeAgo(sinceMs: work.startedAtMs, l10n: l)
             }
-        }
-        .font(.callout)
-        .foregroundStyle(.secondary)
-    }
-
-    private var changesTitle: String {
-        guard let summary = store.selectedDiff?.summary, summary.fileCount > 0 else { return store.l10n.diffTab }
-        return "\(store.l10n.diffTab) \(summary.fileCount)"
-    }
-
-    @ViewBuilder
-    private var actions: some View {
-        let l = store.l10n
-        Button(l.copyText, systemImage: "doc.on.doc") { store.copyText() }
-            .labelStyle(.iconOnly)
-            .help(l.copyText)
-        if let turn = page.reviewed {
-            Button(l.restoreToInbox) { store.restoreReviewedTurn(turn) }
-        } else if let item = page.item {
-            let terminal = item.landingPlan.canJump
-                ? Button(item.landingPlan.attachCommand == nil ? l.goToTerminal : l.copyAttach) { store.jumpToSession(item) } : nil
-            // The one that ends this page is the prominent one: answering a wait, or having seen a result.
-            if page.status.isReady {
-                terminal
-                Button(l.markSeen) { store.dismissOrMarkSeen(item.record.key) }
-                    .buttonStyle(.borderedProminent)
-            } else {
-                if page.status.isWaiting { Button(l.dismissWait) { store.dismissOrMarkSeen(item.record.key) } }
-                terminal.buttonStyle(.borderedProminent)
-            }
+            .lineLimit(1)
+            .font(.callout)
+            .foregroundStyle(.secondary)
         }
     }
 
@@ -326,13 +347,17 @@ private struct TurnView: View {
 
     private var brief: some View {
         ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 28) {
+                header
                 outcome
                 if let check = page.status.outcome?.verification, check.status == .failed, let excerpt = check.errorExcerpt, !excerpt.isEmpty {
                     section(store.l10n.failedCheckTitle(check.command)) {
                         Text(excerpt)
                             .font(.callout.monospaced())
                             .textSelection(.enabled)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .card(.red.opacity(0.08))
                     }
                 }
                 changes
@@ -347,8 +372,10 @@ private struct TurnView: View {
                 steps
             }
             .frame(maxWidth: Self.textWidth, alignment: .leading)
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 32)
+            .padding(.top, 24)
+            .padding(.bottom, 40)
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -357,21 +384,34 @@ private struct TurnView: View {
         let l = store.l10n
         switch page.status {
         case .waiting(let wait):
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 Text(l.waitLabel(wait.kind))
-                    .font(.headline)
+                    .fontWeight(.semibold)
                     .foregroundStyle(.red)
                 if !wait.prompt.isEmpty {
                     Text(wait.prompt)
                         .font(wait.kind == .permission ? Font.callout.monospaced() : Font.body)
+                        .lineSpacing(3)
                         .textSelection(.enabled)
                 }
                 Text(l.answerInTerminal)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .card(.red.opacity(0.08))
+        case .ready(let outcome) where outcome.failed:
+            VStack(alignment: .leading, spacing: 10) {
+                Label(l.statusBadge(page.status), systemImage: "exclamationmark.triangle.fill")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.orange)
+                if !outcome.summary.isEmpty { MarkdownMessageView(text: outcome.summary, l10n: l) }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .card(.orange.opacity(0.1))
         case .ready(let outcome):
-            if outcome.failed { Label(l.statusBadge(page.status), systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.headline) }
             if outcome.summary.isEmpty {
                 Text(l.noSummary).foregroundStyle(.secondary)
             } else {
@@ -397,27 +437,24 @@ private struct TurnView: View {
         let l = store.l10n
         if let diff = store.selectedDiff, diff.summary.hasChanges || diff.summary.incomplete {
             section(l.diffSummaryText(diff.summary)) {
-                ChangeNotices(store: store, diff: diff)
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(diff.files.prefix(Self.filesListed)) { file in
-                        Button {
-                            store.selectedDiffFile = file.path
-                            store.activeTab = .diff
-                        } label: {
-                            FileLine(file: file, name: file.path, l10n: l)
-                                .padding(.vertical, 4)
-                                .contentShape(Rectangle())
+                ForEach(ChangeNotice.all(diff, isLate: store.selectedDiffIsLate, l10n: l)) { Notice(symbol: $0.symbol, text: $0.text) }
+                if !diff.files.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(diff.files.prefix(Self.filesListed)) { file in
+                            if file.id != diff.files.first?.id { Divider().padding(.leading, 40) }
+                            CardRow { show(file.path) } label: { FileLine(file: file, l10n: l) }
                         }
-                        .buttonStyle(.plain)
-                    }
-                    if diff.files.count > Self.filesListed {
-                        Button(l.moreFiles(diff.files.count - Self.filesListed)) {
-                            store.selectedDiffFile = nil
-                            store.activeTab = .diff
+                        if diff.files.count > Self.filesListed {
+                            Divider().padding(.leading, 40)
+                            CardRow { show(nil) } label: {
+                                Text(l.moreFiles(diff.files.count - Self.filesListed))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.leading, 26)
+                            }
                         }
-                        .buttonStyle(.link)
-                        .padding(.vertical, 4)
                     }
+                    .card()
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
         } else if !page.sharedFolderAgents.isEmpty && !page.status.isIdle {
@@ -425,20 +462,30 @@ private struct TurnView: View {
         }
     }
 
+    private func show(_ file: String?) {
+        store.selectedDiffFile = file
+        store.activeTab = .diff
+    }
+
     @ViewBuilder
     private var commits: some View {
         if let commits = store.selectedDiff?.commits, !commits.isEmpty {
             section(store.l10n.commitsTitle) {
-                ForEach(commits) { commit in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(commit.sha.prefix(7))
-                            .font(.callout.monospaced())
-                            .foregroundStyle(.secondary)
-                        Text(commit.subject)
-                            .lineLimit(2)
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(commits) { commit in
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(commit.sha.prefix(7))
+                                .font(.callout.monospaced())
+                                .foregroundStyle(.secondary)
+                            Text(commit.subject)
+                                .lineLimit(2)
+                        }
+                        .textSelection(.enabled)
                     }
-                    .textSelection(.enabled)
                 }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .card()
             }
         }
     }
@@ -447,36 +494,49 @@ private struct TurnView: View {
     private var steps: some View {
         let l = store.l10n, steps = page.steps
         if !steps.isEmpty {
-            DisclosureGroup(isExpanded: Binding(get: { stepsShown || page.status.isWorking }, set: { stepsShown = $0 })) {
-                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 6) {
-                    ForEach(steps) { step in
-                        GridRow {
-                            Text(step.tool)
-                                .foregroundStyle(step.isError ? .red : .secondary)
-                                .accessibilityLabel(step.isError ? "\(step.tool), \(l.stepFailed)" : step.tool)
-                            Text(step.target)
-                                .monospaced()
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Text(step.durationMs.flatMap { $0 >= 1000 ? l.durationText(ms: $0) : nil } ?? "")
-                                .monospacedDigit()
-                                .foregroundStyle(.tertiary)
-                                .gridColumnAlignment(.trailing)
+            let isOpen = stepsShown || page.status.isWorking
+            VStack(alignment: .leading, spacing: 10) {
+                Button { stepsShown.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Text(l.stepsTitle(steps.count, failed: steps.filter(\.isError).count)).font(.headline)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(isOpen ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(isOpen ? l.expanded : l.collapsed)
+                if isOpen {
+                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 8) {
+                        ForEach(steps) { step in
+                            GridRow {
+                                Text(step.tool)
+                                    .foregroundStyle(step.isError ? .red : .secondary)
+                                    .accessibilityLabel(step.isError ? "\(step.tool), \(l.stepFailed)" : step.tool)
+                                Text(step.target)
+                                    .monospaced()
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(step.durationMs.flatMap { $0 >= 1000 ? l.durationText(ms: $0) : nil } ?? "")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.tertiary)
+                                    .gridColumnAlignment(.trailing)
+                            }
                         }
                     }
+                    .font(.callout)
+                    .padding(14)
+                    .card()
                 }
-                .font(.callout)
-                .padding(.top, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } label: {
-                Text(l.stepsTitle(steps.count, failed: steps.filter(\.isError).count))
-                    .font(.headline)
             }
         }
     }
 
     private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             Text(title)
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
@@ -514,34 +574,65 @@ private struct CheckLabel: View {
     }
 }
 
+/// A row of a card that opens something.
+private struct CardRow<Label: View>: View {
+    let action: () -> Void
+    @ViewBuilder let label: Label
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                label.frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(Color(nsColor: .quaternarySystemFill).opacity(isHovered ? 1 : 0))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+    }
+}
+
+/// How a file changed, its name with the folder after it, and by how much.
 private struct FileLine: View {
     let file: DiffFile
-    let name: String
+    var showsFolder = true
     let l10n: L10n
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: file.isDeleted ? "minus.square" : (file.isUntracked ? "plus.square" : "square.and.pencil"))
-                .foregroundStyle(file.isDeleted ? .red : (file.isUntracked ? .green : .secondary))
-                .frame(width: 14)
+        let path = file.path as NSString
+        HStack(spacing: 10) {
+            Text(file.isDeleted ? "D" : (file.isUntracked ? "A" : "M"))
+                .font(.subheadline.weight(.semibold).monospaced())
+                .foregroundStyle(file.isDeleted ? .red : (file.isUntracked ? .green : .orange))
+                .frame(width: 16)
                 .accessibilityLabel(l10n.fileState(file))
-            Text(name)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .layoutPriority(1)
-            Spacer(minLength: 6)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(path.lastPathComponent)
+                    .layoutPriority(1)
+                if showsFolder, !path.deletingLastPathComponent.isEmpty {
+                    Text(path.deletingLastPathComponent)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .truncationMode(.head)
+                }
+            }
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: .infinity, alignment: .leading)
             if file.hadEarlierEdits {
                 Image(systemName: "clock.arrow.circlepath")
                     .foregroundStyle(.secondary)
                     .help(l10n.earlierEdits)
                     .accessibilityLabel(l10n.earlierEdits)
             }
-            Text(l10n.lineCounts(added: file.additions, removed: file.deletions))
-                .font(.subheadline.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .fixedSize()
+            LineCounts(added: file.additions, removed: file.deletions)
         }
-        .font(.callout)
         .help(file.path)
     }
 }
@@ -559,18 +650,19 @@ private struct Notice: View {
 }
 
 /// What to know before trusting the changes: whose they may be, and what could not be told.
-private struct ChangeNotices: View {
-    let store: AppStore
-    let diff: TurnDiff
+private struct ChangeNotice: Identifiable {
+    let symbol: String
+    let text: String
+    var id: String { text }
 
-    var body: some View {
-        let l = store.l10n
-        ForEach(diff.worktreeCollisions, id: \.self) { Notice(symbol: "exclamationmark.triangle", text: l.worktreeCollisionNotice($0)) }
-        if !diff.summary.sharedWith.isEmpty { Notice(symbol: "person.2", text: l.sharedChangesNotice(diff.summary.sharedWith)) }
-        if store.selectedDiffIsLate { Notice(symbol: "clock", text: l.lateChangesNotice) }
-        if diff.summary.incomplete { Notice(symbol: "questionmark.circle", text: l.incompleteChangesNotice) }
-        if diff.files.contains(where: \.hadEarlierEdits) { Notice(symbol: "clock.arrow.circlepath", text: l.earlierEditsNotice) }
-        if diff.truncated { Notice(symbol: "scissors", text: l.truncatedChangesNotice) }
+    static func all(_ diff: TurnDiff, isLate: Bool, l10n l: L10n) -> [ChangeNotice] {
+        var out = diff.worktreeCollisions.map { ChangeNotice(symbol: "exclamationmark.triangle", text: l.worktreeCollisionNotice($0)) }
+        if !diff.summary.sharedWith.isEmpty { out.append(ChangeNotice(symbol: "person.2", text: l.sharedChangesNotice(diff.summary.sharedWith))) }
+        if isLate { out.append(ChangeNotice(symbol: "clock", text: l.lateChangesNotice)) }
+        if diff.summary.incomplete { out.append(ChangeNotice(symbol: "questionmark.circle", text: l.incompleteChangesNotice)) }
+        if diff.files.contains(where: \.hadEarlierEdits) { out.append(ChangeNotice(symbol: "clock.arrow.circlepath", text: l.earlierEditsNotice)) }
+        if diff.truncated { out.append(ChangeNotice(symbol: "scissors", text: l.truncatedChangesNotice)) }
+        return out
     }
 }
 
@@ -594,13 +686,22 @@ private struct ChangesView: View {
     }
 
     private func message(_ text: String, busy: Bool = false, canReadNow: Bool = false) -> some View {
-        VStack(spacing: 10) {
-            if busy { ProgressView().controlSize(.small) }
+        VStack(spacing: 12) {
+            if busy {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "plusminus")
+                    .font(.largeTitle)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
             Text(text)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+                .frame(maxWidth: 360)
             if canReadNow {
                 Button(store.l10n.readChangesNow) { store.readChangesNow() }
+                    .padding(.top, 4)
                 Text(store.l10n.readChangesNowHint)
                     .font(.subheadline)
                     .foregroundStyle(.tertiary)
@@ -611,14 +712,20 @@ private struct ChangesView: View {
     }
 
     private func code(_ diff: TurnDiff) -> some View {
-        VStack(spacing: 0) {
-            toolbar(diff)
-            Divider()
+        let notices = ChangeNotice.all(diff, isLate: store.selectedDiffIsLate, l10n: store.l10n)
+        return VStack(spacing: 0) {
+            if !notices.isEmpty {
+                VStack(alignment: .leading, spacing: 6) { ForEach(notices) { Notice(symbol: $0.symbol, text: $0.text) } }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Divider()
+            }
             HStack(spacing: 0) {
                 // One file needs no list of files.
                 if diff.files.count > 1 {
                     files(diff)
-                        .frame(width: 240)
+                        .frame(width: 250)
                     Divider()
                 }
                 NativeDiffView(
@@ -626,75 +733,56 @@ private struct ChangesView: View {
                     selectedFile: store.selectedDiffFile,
                     hunkNonce: store.diffHunkNonce,
                     hunkDelta: store.diffHunkDelta,
-                    onHunkStateChange: { current, total in
-                        store.diffHunkCurrent = current
-                        store.diffHunkTotal = total
-                    },
+                    onHunkCount: { store.diffHunkTotal = $0 },
                     onOpenLine: { store.openDiffFileInEditor($0, line: $1) }
                 )
+                // Not in the toolbar: at the window's smallest it would push out what matters more.
+                .overlay(alignment: .bottomTrailing) { if store.diffHunkTotal > 1 { hunkButtons } }
             }
         }
     }
 
-    private func toolbar(_ diff: TurnDiff) -> some View {
+    private var hunkButtons: some View {
         let l = store.l10n
-        let file = store.selectedDiffFile ?? (diff.files.count == 1 ? diff.files[0].path : nil)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text(l.diffSummaryText(diff.summary))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
-                if let file, diff.files.first(where: { $0.path == file })?.isDeleted == false {
-                    Button(l.openInEditor) { store.openDiffFileInEditor(file) }
-                }
-                Text(store.diffHunkCurrent > 0 ? "\(store.diffHunkCurrent) / \(store.diffHunkTotal)" : l.hunkCount(store.diffHunkTotal))
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                ControlGroup {
-                    Button(l.prevHunkHelp, systemImage: "chevron.up") { store.jumpDiffHunk(delta: -1) }
-                        .help(l.prevHunkHelp)
-                    Button(l.nextHunkHelp, systemImage: "chevron.down") { store.jumpDiffHunk(delta: 1) }
-                        .help(l.nextHunkHelp)
-                }
-                .labelStyle(.iconOnly)
-                .fixedSize()
-                .disabled(store.diffHunkTotal == 0)
-            }
-            .controlSize(.small)
-            ChangeNotices(store: store, diff: diff)
+        return HStack(spacing: 0) {
+            Button(l.prevHunkHelp, systemImage: "chevron.up") { store.jumpDiffHunk(delta: -1) }
+                .help(l.prevHunkHelp)
+            Button(l.nextHunkHelp, systemImage: "chevron.down") { store.jumpDiffHunk(delta: 1) }
+                .help(l.nextHunkHelp)
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 8)
+        .buttonStyle(QuietButtonStyle(size: 30))
+        .padding(3)
+        .glassEffect(.regular, in: Capsule())
+        .padding(.trailing, 20)
+        .padding(.bottom, 24)
     }
 
     private func files(_ diff: TurnDiff) -> some View {
         let l = store.l10n
-        let names = Self.shortNames(diff.files.map(\.path))
+        // Two files of one name are told apart by their folders.
+        let shared = Set(Dictionary(grouping: diff.files) { ($0.path as NSString).lastPathComponent }.filter { $0.value.count > 1 }.keys)
         // An empty path stands for all of them: a list cannot select nothing on purpose.
         return List(selection: Binding(
             get: { store.selectedDiffFile ?? "" },
             set: { store.selectedDiffFile = $0?.isEmpty == false ? $0 : nil }
         )) {
-            Text(l.allFiles(diff.files.count))
-                .font(.callout)
-                .tag("")
+            HStack {
+                Text(l.allFiles(diff.files.count)).fontWeight(.medium)
+                Spacer(minLength: 6)
+                LineCounts(added: diff.summary.additions, removed: diff.summary.deletions)
+            }
+            .padding(.vertical, 3)
+            .listRowSeparator(.hidden)
+            .tag("")
             ForEach(diff.files) { file in
-                FileLine(file: file, name: names[file.path] ?? file.path, l10n: l)
+                FileLine(file: file, showsFolder: shared.contains((file.path as NSString).lastPathComponent), l10n: l)
+                    .padding(.vertical, 3)
+                    .listRowSeparator(.hidden)
                     .tag(file.path)
                     .contextMenu { if !file.isDeleted { Button(l.openInEditor) { store.openDiffFileInEditor(file.path) } } }
             }
         }
         .listStyle(.inset)
-    }
-
-    /// The file name, with its folder where two share it.
-    static func shortNames(_ paths: [String]) -> [String: String] {
-        let shared = Dictionary(grouping: paths) { ($0 as NSString).lastPathComponent }
-        return Dictionary(paths.map { path in
-            let name = (path as NSString).lastPathComponent
-            return (path, shared[name]?.count == 1 ? name : path.split(separator: "/").suffix(2).joined(separator: "/"))
-        }, uniquingKeysWith: { first, _ in first })
+        .scrollContentBackground(.hidden)
     }
 }

@@ -1,8 +1,7 @@
 import Foundation
 
-/// JSONC-aware, BOM/CRLF-preserving JSON patcher for vendor hook config files.
-/// Handles `//` line comments, `/* */` block comments, and trailing commas in hand-edited settings files
-/// while preserving user keys and formatting cleanly.
+/// Reads the agents' settings files, with the comments and trailing commas people write in them, and the hook
+/// commands in them. Changing such a file is `JSONSplice`'s: `serialize` keeps no comment and no order.
 package enum JSONPatcher {
     package enum PatchError: Error, Equatable, Sendable {
         case invalidJSON

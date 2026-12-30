@@ -45,6 +45,7 @@ restart and an undo. It moves to history when the person marks it seen, or ends 
 - `swift test`: the reducer, Git against real repositories, 40 hooks writing at once, and every vendor payload in
   `Tests/Fixtures/hooks`.
 - `PulseQA --interact`: real keys pressed in the real windows — arrows, search, Esc, marking seen, undo.
+- `JSONSplice` changes only Pulse's own bytes in an agent's settings; `AgentHooksTests` checks the rest stays.
 - `scripts/js_adapters_test.mjs`: the OpenCode and Pi modules against stand-ins shaped like the vendors' source.
 - `scripts/e2e.sh`: the packaged app's hooks, from install to state.
 - `scripts/qa_captures.sh`: the real store on a real repository, drawn window by window; it fails when the changes

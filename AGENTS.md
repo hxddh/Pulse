@@ -11,7 +11,7 @@ Two surfaces: a 420 pt popover (`NSGlassEffectView`) to glance at, and a resizab
 
 | Target | Responsibility |
 | --- | --- |
-| `PulseKit` | Foundation, Darwin and SQLite3 only. `Models`, `SessionReducer` (`SessionBook`, `NotificationPlanner`), `SQLiteStore`, `GitDiffEngine` (one turn's own changes, read-only), `AgentRegistry` (what is installed for each agent and what its events mean), `HookReceiver` + `StatusCLI`, `HookInstaller` (reversible), `WakeSocket`, `ProcessMonitor`, `LandingPlanner`, `TranscriptEnricher` (reads Claude and Codex transcripts), `Sanitizer`, `L10n`. |
+| `PulseKit` | Foundation, Darwin and SQLite3 only. `Models`, `SessionReducer` (`SessionBook`, `NotificationPlanner`), `SQLiteStore`, `GitDiffEngine` (one turn's own changes, read-only), `AgentRegistry` (what is installed for each agent and what its events mean), `HookReceiver` + `StatusCLI`, `HookInstaller` (reversible), `JSONSplice` (edits a settings file in place, comments kept), `WakeSocket`, `ProcessMonitor`, `LandingPlanner`, `TranscriptEnricher` (reads Claude and Codex transcripts), `Sanitizer`, `L10n`. |
 | `PulseHook` | `pulse-hook`: one event from stdin to SQLite, wake the app, exit 0. Also `pulse status / doctor / diff`. |
 | `PulseApp` | AppKit + SwiftUI. `AppStore` (the only state; every book change goes through `updateBook`), the status item, popover, review window, settings, notifications, `TerminalFocus` (go to the terminal, or open a file in a running editor). |
 | `PulseBar` | The shipping launcher. |

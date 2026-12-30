@@ -1,73 +1,67 @@
 import AppKit
-import Observation
 import PulseKit
 import SwiftUI
 
-/// Settings: General · Agents · About.
+/// Settings: General · Agents · About, as every Mac app has them: a tab controller with its icons in the toolbar.
 @MainActor
 package final class SettingsWindowController: NSObject, NSWindowDelegate {
     package static let shared = SettingsWindowController()
     private var window: NSWindow?
-    private let navState = SettingsNavState()
+    private var tabs: NSTabViewController?
 
     package func show(store: AppStore, tab: Int? = nil) {
-        if let tab { navState.selectedTab = tab }
-        if let window {
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate()
-            return
-        }
+        if window == nil { build(store) }
+        if let tab { tabs?.selectedTabViewItemIndex = tab }
+        NSApp.activate()
+        window?.makeKeyAndOrderFront(nil)
+    }
 
-        let root = SettingsRootView(store: store, navState: navState)
-        let hosting = NSHostingController(rootView: root)
-        let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 560),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
-            backing: .buffered,
-            defer: false
-        )
-        win.title = store.l10n.isZh ? "Pulse 设置" : "Pulse Settings"
-        win.minSize = NSSize(width: 520, height: 440)
-        win.contentViewController = hosting
+    private func build(_ store: AppStore) {
+        let l = store.l10n
+        let controller = NSTabViewController()
+        controller.tabStyle = .toolbar
+        for (pane, title, symbol) in [
+            (SettingsPane.general, l.tabGeneral, "gearshape"), (.agents, l.tabAgents, "terminal"), (.about, l.tabAbout, "info.circle"),
+        ] {
+            let page = NSHostingController(rootView: SettingsRootView(store: store, pane: pane))
+            page.sizingOptions = []
+            page.title = title
+            let item = NSTabViewItem(viewController: page)
+            item.label = title
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            controller.addTabViewItem(item)
+        }
+        let win = NSWindow(contentViewController: controller)
+        win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        win.toolbarStyle = .preference
+        win.setContentSize(NSSize(width: 560, height: 600))
+        win.contentMinSize = NSSize(width: 520, height: 440)
         win.delegate = self
         win.isReleasedWhenClosed = false
         win.center()
-        self.window = win
-
-        NSApp.activate()
-        win.makeKeyAndOrderFront(nil)
+        tabs = controller
+        window = win
     }
 
     package func windowWillClose(_ notification: Notification) {
         window = nil
+        tabs = nil
     }
 }
 
-@MainActor
-@Observable
-private final class SettingsNavState {
-    var selectedTab: Int = 0
-}
+private enum SettingsPane { case general, agents, about }
 
 private struct SettingsRootView: View {
     @Bindable var store: AppStore
-    @Bindable var navState: SettingsNavState
+    let pane: SettingsPane
     @State private var copiedDiagnostics = false
 
     var body: some View {
-        let l = store.l10n
-        TabView(selection: $navState.selectedTab) {
-            generalTab
-                .tabItem { Label(l.tabGeneral, systemImage: "gearshape") }
-                .tag(0)
-            agentsTab
-                .tabItem { Label(l.tabAgents, systemImage: "cpu") }
-                .tag(1)
-            aboutTab
-                .tabItem { Label(l.tabAbout, systemImage: "info.circle") }
-                .tag(2)
+        switch pane {
+        case .general: generalTab
+        case .agents: agentsTab
+        case .about: aboutTab
         }
-        .frame(minWidth: 520, minHeight: 440)
     }
 
     // MARK: - General
@@ -80,7 +74,13 @@ private struct SettingsRootView: View {
                     get: { store.loginItemStatus == .enabled || store.loginItemStatus == .requiresApproval },
                     set: { store.setLaunchAtLogin($0) }
                 ))
-                if store.loginItemStatus == .requiresApproval { warning(l.loginNeedsApproval) }
+                if store.loginItemStatus == .requiresApproval {
+                    LabeledContent {
+                        openSystemSettings("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
+                    } label: {
+                        warning(l.loginNeedsApproval)
+                    }
+                }
                 Toggle(l.globalShortcut, isOn: setting(\.shortcutEnabled))
                 if store.settings.shortcutEnabled {
                     ShortcutRecorderRow(
@@ -234,8 +234,15 @@ private struct SettingsRootView: View {
 
                 if !store.connections.allSatisfy(isHere) {
                     Section(l.agentsElsewhere) {
-                        Text(store.connections.filter { !isHere($0) }.map(\.agent.displayName).joined(separator: " · "))
-                            .foregroundStyle(.secondary)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), alignment: .leading)], alignment: .leading, spacing: 10) {
+                            ForEach(store.connections.filter { !isHere($0) }) { other in
+                                HStack(spacing: 8) {
+                                    AgentTile(agent: other.agent, size: 24, l10n: l).accessibilityHidden(true)
+                                    Text(other.agent.displayName).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
                     }
                 }
 
@@ -284,7 +291,7 @@ private struct SettingsRootView: View {
                     Text(l.connectionStatus(connection, nowMs: nowMs))
                         .foregroundStyle(connection.needsAttention ? Color.orange : Color.secondary)
                 } icon: {
-                    agentIconView(connection.agent, size: 16)
+                    AgentTile(agent: connection.agent, size: 28, l10n: l).accessibilityHidden(true)
                 }
             }
             .disabled(store.isInstallingHooks || (!connection.presentOnMac && !isOn))
@@ -295,27 +302,30 @@ private struct SettingsRootView: View {
 
     private var aboutTab: some View {
         let l = store.l10n
-        return VStack(spacing: 14) {
+        return VStack(spacing: 6) {
             Spacer()
-            if let mark = PulseResources.brandMark() {
-                Image(nsImage: mark)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 56, height: 56)
-            }
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 112, height: 112)
+                .padding(.bottom, 8)
+                .accessibilityHidden(true)
             Text("Pulse")
-                .font(.title2.weight(.semibold))
+                .font(.title.weight(.semibold))
             Text("\(PulseVersion.displayVersion) (\(PulseVersion.gitCommit))")
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
             Text(l.aboutLine)
                 .foregroundStyle(.secondary)
+                .padding(.top, 10)
             Button(l.releasesLink) {
                 NSWorkspace.shared.open(PulseVersion.releasesURL)
             }
+            .padding(.top, 14)
+            Spacer()
             Spacer()
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

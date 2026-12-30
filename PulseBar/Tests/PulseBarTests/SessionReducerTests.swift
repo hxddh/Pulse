@@ -393,6 +393,87 @@ struct SessionReducerTests {
         #expect(book.project(nowMs: t0 + 6_000).workingCount == 1)
     }
 
+    @Test("A step that began before its turn ended is that turn's, however late it is written")
+    func aLongStepWrittenLate() {
+        var book = SessionBook()
+        book.apply(event(.working, "a", at: 0, "Go"))
+        book.apply(event(.turn, "a", at: 10_000, "Done"))
+        var late = event(.tool, "a", at: 18_000, tool: "Bash", "make")
+        late.meta.durationMs = 9_000
+        book.apply(late)
+        #expect(outcome(book)?.summary == "Done")
+    }
+
+    @Test("A result nobody has seen comes back when nothing more comes of a later step", arguments: ["quiet", "stop", "exit", "end"])
+    func aLaterStepNeverCostsAResult(_ how: String) {
+        var book = SessionBook()
+        var planner = NotificationPlanner()
+        _ = posted(&planner, book, at: 0)
+        func on(_ kind: EventKind, at ms: Int64, tool: String = "", _ message: String = "") -> PulseEvent {
+            event(kind, "a", at: ms, pid: 4_000_001, tool: tool, message)
+        }
+        book.apply(on(.working, at: 0, "Go"))
+        book.apply(on(.turn, at: 100_000, "Done"))
+        #expect(posted(&planner, book, at: 100_001).count == 1)
+        book.apply(on(.tool, at: 108_000, tool: "Bash", "ls"))
+        #expect(book.allSessions.first?.status.isWorking == true)
+        #expect(posted(&planner, book, at: 108_001).isEmpty)
+        switch how {
+        case "quiet":
+            book.tick(nowMs: t0 + 200_000)
+            #expect(book.allSessions.first?.status.isWorking == true)
+            book.tick(nowMs: t0 + 228_001)
+        case "stop": book.apply(on(.stopped, at: 110_000))
+        case "exit": book.markProcessExited(pid: 4_000_001)
+        default: book.apply(on(.end, at: 110_000))
+        }
+        #expect(outcome(book)?.summary == "Done")
+        #expect(outcome(book)?.endedAtMs == t0 + 100_000)
+        #expect(posted(&planner, book, at: 230_000).isEmpty)
+    }
+
+    @Test("Work that goes on from a result ends in its own, and a step still running is waited for")
+    func resumedWorkEndsInItsOwn() {
+        var book = SessionBook()
+        book.apply(event(.working, "a", at: 0, "Go"))
+        book.apply(event(.turn, "a", at: 10_000, "First"))
+        book.apply(event(.status, "a", at: 15_000, tool: "Bash", "make"))
+        book.tick(nowMs: t0 + 400_000)
+        #expect(book.allSessions.first?.status.isWorking == true)
+        book.apply(event(.tool, "a", at: 500_000, tool: "Bash", "make"))
+        book.apply(event(.turn, "a", at: 501_000, "Second"))
+        #expect(outcome(book)?.summary == "Second")
+        #expect(outcome(book)?.durationMs == 501_000)
+        book.apply(event(.working, "a", at: 600_000, "Next"))
+        book.apply(event(.stopped, "a", at: 601_000))
+        #expect(outcome(book) == nil)
+    }
+
+    @Test("OpenCode says what was answered: another step of the same tool answers nothing", arguments: ["titled", "question"])
+    func openCodeStaysRed(_ kind: String) {
+        var book = SessionBook()
+        func hook(_ name: String, _ payload: [String: Any], at ms: Int64) {
+            var payload = payload
+            payload["sessionID"] = "s"
+            payload["directory"] = "/tmp/app"
+            let stdin = String(decoding: (try? JSONSerialization.data(withJSONObject: payload)) ?? Data(), as: UTF8.self)
+            book.apply(HookReceiver.buildEvent(agent: .opencode, eventName: name, stdin: stdin, nowMs: ms, overridePID: 0, overrideLanding: LandingHandle()))
+        }
+        hook("message.part.updated", ["phase": "prompt", "prompt": "Go"], at: 0)
+        if kind == "titled" {
+            for title in ["Run tests", "Remove dist"] {
+                hook("permission.asked", ["permission": "bash", "tool_name": "bash", "patterns": ["x"], "title": title], at: 1_000)
+            }
+            hook("permission.replied", ["pending": 1], at: 2_000)
+        } else {
+            hook("question.asked", ["questions": [["question": "Which database?"]]], at: 1_000)
+        }
+        hook("message.part.updated", ["phase": "done", "tool_name": "bash", "target": "npm test"], at: 3_000)
+        #expect(book.allSessions.first?.status.isWaiting == true)
+        hook(kind == "titled" ? "permission.replied" : "question.replied", ["pending": 0], at: 4_000)
+        #expect(book.allSessions.first?.status.isWorking == true)
+    }
+
     @Test("Of two commands that wait at once, running one answers only that one")
     func oneOfTwoWaitsIsAnswered() {
         var book = SessionBook()

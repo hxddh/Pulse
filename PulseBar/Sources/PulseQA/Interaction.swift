@@ -89,7 +89,7 @@ enum Interaction {
         try await check(store.filterText.isEmpty && review.isVisible, "Esc clears the search and leaves the window open")
 
         // At its smallest, the window keeps its size whatever page is in it.
-        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.title == "Pulse" && !($0 is NSPanel) }) else {
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.identifier == WorkbenchWindowController.identifier }) else {
             throw Failed(description: "no review window")
         }
         try await check(window.delegate?.windowWillResize?(window, to: NSSize(width: 300, height: 200)) == NSSize(width: 880, height: 580),
