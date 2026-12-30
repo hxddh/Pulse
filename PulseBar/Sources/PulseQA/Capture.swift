@@ -12,6 +12,12 @@ import SwiftUI
 enum Capture {
     private struct Failed: Error, CustomStringConvertible { let description: String }
 
+    /// Pictures that are not right. Told at the end, so the others are there to look at.
+    private static var failures: [String] = []
+    /// Whether the screen may be read. Never asks: it is allowed already, or the script says nobody is there to ask.
+    private static var readsScreen = CGPreflightScreenCaptureAccess()
+        || ProcessInfo.processInfo.environment["PULSE_QA_SCREEN"] == "1"
+
     static func start(to directory: URL, dark: Bool) -> Never {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
@@ -19,7 +25,8 @@ enum Capture {
         Task {
             do {
                 try await run(to: directory, suffix: "\(L10n().isZh ? "zh" : "en")-\(dark ? "dark" : "light")")
-                Darwin.exit(0)
+                failures.forEach { fputs("capture failed: \($0)\n", stderr) }
+                Darwin.exit(failures.isEmpty ? 0 : 1)
             } catch {
                 fputs("capture failed: \(error)\n", stderr)
                 Darwin.exit(1)
@@ -324,36 +331,73 @@ enum Capture {
         window.orderOut(nil)
     }
 
-    /// Drawn by the views themselves: no Screen Recording permission. Two pixels a point, whatever the screen.
+    /// The window as the screen shows it, glass and all, where that may be read; else drawn by the views themselves,
+    /// two pixels a point.
     private static func write(_ window: NSWindow, to directory: URL, _ name: String) throws {
         guard let view = window.contentView?.superview ?? window.contentView else { throw Failed(description: "nothing in \(name)") }
-        let size = view.bounds.size
+        let file = directory.appendingPathComponent("\(name).png"), size = view.bounds.size
+        let composed = onScreen(window, to: file)
+        let bitmap = try composed ?? drawn(view, name)
+        if composed == nil {
+            guard let png = bitmap.representation(using: .png, properties: [:]) else { throw Failed(description: "no PNG for \(name)") }
+            try png.write(to: file)
+        }
+        print("\(name).png \(Int(size.width))x\(Int(size.height)) \(composed == nil ? "drawn" : "composed")")
+        if name.contains("diff") {
+            do { try requireCode(in: view, bitmap, name) } catch { failures.append("\(error)") }
+        }
+    }
+
+    private static func onScreen(_ window: NSWindow, to file: URL) -> NSBitmapImageRep? {
+        guard readsScreen else { return nil }
+        let done = ProcessIO.run(
+            executable: "/usr/sbin/screencapture", arguments: ["-x", "-o", "-l\(window.windowNumber)", file.path],
+            environment: ["PATH": "/usr/bin:/bin"], timeout: 10
+        )
+        guard done?.status == 0, let data = try? Data(contentsOf: file), let bitmap = NSBitmapImageRep(data: data) else {
+            print("note: the screen cannot be read; windows are drawn by their views")
+            readsScreen = false
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
+        return bitmap
+    }
+
+    private static func drawn(_ view: NSView, _ name: String) throws -> NSBitmapImageRep {
+        let bitmap = try draw(view, view.bounds, name)
+        // What scrolls under a toolbar is composed by the window server, and drawn blank here: draw it by itself.
+        guard contains(view, NSSplitView.self), let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return bitmap }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        for scroll in outermostScrollViews(view) {
+            for part in [scroll.documentView, scroll.verticalRulerView].compactMap(\.self) where !part.visibleRect.isEmpty {
+                var place = part.convert(part.visibleRect, to: view)
+                if view.isFlipped { place.origin.y = view.bounds.height - place.maxY }
+                try draw(part, part.visibleRect, name).draw(in: place)
+            }
+        }
+        return bitmap
+    }
+
+    private static func draw(_ view: NSView, _ rect: NSRect, _ name: String) throws -> NSBitmapImageRep {
         guard let bitmap = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+            bitmapDataPlanes: nil, pixelsWide: Int(rect.width * 2), pixelsHigh: Int(rect.height * 2),
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
         ) else { throw Failed(description: "no bitmap for \(name)") }
-        bitmap.size = size
-        view.cacheDisplay(in: view.bounds, to: bitmap)
-        if name.contains("diff") { try requireCode(in: view, bitmap, name) }
-        let file = directory.appendingPathComponent("\(name).png")
-        guard let png = bitmap.representation(using: .png, properties: [:]) else { throw Failed(description: "no PNG for \(name)") }
-        try png.write(to: file)
-        // Glass is composed by the window server, so the views draw it blank. Where this process may already
-        // read the screen (it never asks), the window as composed takes the drawing's place.
-        var source = "drawn"
-        if CGPreflightScreenCaptureAccess() {
-            let composed = directory.appendingPathComponent(".composed.png")
-            let done = ProcessIO.run(
-                executable: "/usr/sbin/screencapture", arguments: ["-x", "-o", "-l\(window.windowNumber)", composed.path],
-                environment: ["PATH": "/usr/bin:/bin"], timeout: 20
-            )
-            if done?.status == 0, FileManager.default.fileExists(atPath: composed.path) {
-                _ = try FileManager.default.replaceItemAt(file, withItemAt: composed)
-                source = "composed"
-            }
-        }
-        print("\(name).png \(Int(size.width))x\(Int(size.height)) \(source)")
+        bitmap.size = rect.size
+        view.cacheDisplay(in: rect, to: bitmap)
+        return bitmap
+    }
+
+    private static func contains(_ view: NSView, _ type: NSView.Type) -> Bool {
+        view.isKind(of: type) || view.subviews.contains { contains($0, type) }
+    }
+
+    private static func outermostScrollViews(_ view: NSView) -> [NSScrollView] {
+        if let scroll = view as? NSScrollView { return [scroll] }
+        return view.subviews.flatMap(outermostScrollViews)
     }
 
     /// The code itself must be on screen, not only its line numbers.
@@ -381,9 +425,10 @@ enum Capture {
         }
         let top = root.isFlipped ? area.minY : root.bounds.height - area.maxY
         var inked = 0
-        for y in stride(from: Int(top * 2), to: Int((top + area.height) * 2), by: 2) {
-            for x in stride(from: Int(area.minX * 2) + 20, to: Int(area.maxX * 2), by: 2) {
-                guard let color = bitmap.colorAt(x: x, y: y), color.alphaComponent > 0.5 else { continue }
+        let scale = CGFloat(bitmap.pixelsWide) / root.bounds.width
+        for y in stride(from: top, to: top + area.height, by: 1) {
+            for x in stride(from: area.minX + 10, to: area.maxX, by: 1) {
+                guard let color = bitmap.colorAt(x: Int(x * scale), y: Int(y * scale)), color.alphaComponent > 0.5 else { continue }
                 let parts = [color.redComponent, color.greenComponent, color.blueComponent]
                 let light = parts.reduce(0, +) / 3
                 // Text: far from the paper in either appearance (rows are only tinted).
