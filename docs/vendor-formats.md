@@ -15,8 +15,8 @@ run; what no primary source confirms is listed under `unverified` in `vendor-for
 - **Modules read the stream.** The OpenCode plugin and the Pi extension subscribe to the vendor's own events (OpenCode
   1.x's `event` hook, 2.x's `ctx.event.subscribe`; Pi's `pi.on`), never to a hook that can change a tool, a message or
   a permission. Every handler is wrapped in `try`. Events go one at a time, in order, over stdin — never in `argv`.
-- **Reversible.** Before the first write, the file's bytes are kept in `hook-installs.json`; a removal puts them back
-  when the file is still what Pulse wrote, and otherwise takes out only Pulse's entries. Invalid JSON is never
+- **Reversible.** Only Pulse's own entries are added, in place, and only those are taken out again; every other byte
+  of the file stays as it is. Invalid JSON is never
   rewritten; a module file Pulse did not write is never overwritten.
 - **Only agents on this Mac.** An agent whose folder does not exist gets no install. Pulse installs in the default
   folders: an agent pointed elsewhere (`PI_CODING_AGENT_DIR`, `OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME`,
@@ -41,7 +41,9 @@ run; what no primary source confirms is listed under `unverified` in `vendor-for
 
 - **Claude Code** — Cursor and VS Code can run Claude's hooks for their own chats. Pulse drops those: a
   `cursor_version`, a `conversation_id` with a `generation_id`, another `hook_event_name`, or a `transcript_path`
-  under VS Code's `/workspaceStorage/`.
+  under VS Code's `/workspaceStorage/`. Grok Build reads `~/.claude/settings.json` too; its lines carry
+  `hookEventName` and are dropped. `Interrupt` (2.1.335) says a turn was broken off: by the person (stopped) or by the
+  system (failed). It is not `async`: Claude ignores that there.
 - **Codex** and **Cursor** report no wait, so their sessions never turn red.
 - **OpenCode** — 1.x and 2.x speak differently and both are read. In 2.x events arrive through an async iterator and
   the project is a `{directory}` object. Subagent sessions are folded into the one that started them.
@@ -71,7 +73,8 @@ agents or their events differ from `AgentRegistry`. Change a contract, its block
   `sessionStart`) are compared.
 - **`docs` blocks** — each URL is fetched (a `code.claude.com` page as its
   `.md`); every installed event must still be named, and the names the
-  first page (the hooks page) gives a heading of their own are compared with
+  first page (the hooks page) gives a heading of their own (one-word names only
+  under its list of events) are compared with
   `known`, the events it headed when it was last checked.
 
 **Red** (exit 1): an installed event no longer appears, a watched file is

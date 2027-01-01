@@ -111,6 +111,11 @@ def headed(text: str, style: str) -> set[str]:
     for title in re.findall(r"(?m)^#{2,4}[ \t]+`?([A-Za-z_.]+)`?[ \t]*$", text):
         if STYLES[style].fullmatch(f'"{title}"'):
             found.add(title)
+    # A name of one word ("Interrupt") is an event only where the page lists its events.
+    if style == "pascal":
+        listed = re.search(r"(?ms)^##[ \t]+(?:Hook )?[Ee]vents[ \t]*$(.*?)(?=^##[ \t]|\Z)", text)
+        if listed:
+            found.update(re.findall(r"(?m)^###[ \t]+`?([A-Z][a-z]+)`?[ \t]*$", listed.group(1)))
     return found
 
 

@@ -141,15 +141,21 @@ private struct SettingsRootView: View {
                         Text($0.name).tag($0.id)
                     }
                 }
-                LabeledContent {
-                    if TerminalFocus.isAccessibilityTrusted() {
-                        Text(l.allowed).foregroundStyle(.secondary)
-                    } else {
-                        openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                // Allowed in another app, and told to nobody: looked at again while this is open.
+                TimelineView(.periodic(from: .now, by: 2)) { _ in
+                    let allowed = TerminalFocus.isAccessibilityTrusted()
+                    LabeledContent {
+                        if allowed {
+                            Text(l.allowed).foregroundStyle(.secondary)
+                        } else {
+                            openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                                TerminalFocus.requestAccessibility()
+                            }
+                        }
+                    } label: {
+                        Text(l.accessibilityLabel)
+                        Text(allowed ? l.accessibilityAllowedHint : l.accessibilityHint)
                     }
-                } label: {
-                    Text(l.accessibilityLabel)
-                    Text(l.accessibilityHint)
                 }
             }
 
@@ -202,8 +208,9 @@ private struct SettingsRootView: View {
             .foregroundStyle(.orange)
     }
 
-    private func openSystemSettings(_ address: String) -> some View {
+    private func openSystemSettings(_ address: String, first: @escaping @MainActor () -> Void = {}) -> some View {
         Button(store.l10n.openSystemSettings) {
+            first()
             if let url = URL(string: address) { NSWorkspace.shared.open(url) }
         }
     }
@@ -322,6 +329,9 @@ private struct SettingsRootView: View {
                 NSWorkspace.shared.open(PulseVersion.releasesURL)
             }
             .padding(.top, 14)
+            Text(l.updatesHint)
+                .font(.callout)
+                .foregroundStyle(.secondary)
             Spacer()
             Spacer()
         }

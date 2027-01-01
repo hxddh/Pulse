@@ -66,6 +66,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.onTogglePanel = { [weak status] in
             status?.togglePanel()
         }
+        store.onFirstLaunch = { [weak status] in
+            Task { @MainActor in
+                // Once the menu bar has given the lamp its place.
+                try? await Task.sleep(for: .milliseconds(600))
+                status?.openPanel(selectKey: nil)
+            }
+        }
         store.onClosePanel = { [weak status] backToApp in
             status?.closePanel(backToApp: backToApp)
         }

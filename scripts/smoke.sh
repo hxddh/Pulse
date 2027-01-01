@@ -169,7 +169,7 @@ if pause "① 在终端里打开 Claude Code（普通交互模式，不要 -p）
     result "Claude 权限提示写入事件" fail "${WAIT_SECONDS} 秒内没有 claude permission 行"
   fi
   ask "   菜单栏的灯变红了吗？"; result "Claude：灯变红" "$REPLY_KIND"
-  ask "   收到「需要你」横幅了吗？（若该终端在最前面，横幅会推迟约 30 秒或不出现）"; result "Claude：横幅" "$REPLY_KIND"
+  ask "   收到「需要你」横幅了吗？（若该终端在最前面，横幅会推迟到你切走或约一分钟后）"; result "Claude：横幅" "$REPLY_KIND"
   mark="$(last_seq)"
   if pause "② 在 Claude 的提示里批准这次请求"; then
     if hit="$(wait_line "$mark" claude 'tool|done|working|turn')"; then

@@ -1129,6 +1129,8 @@ package struct PulseSettings: Equatable, Codable, Sendable {
     package var workbenchPinned: Bool
     package var preferredEditorBundle: String
     package var groupByProject: Bool
+    /// Pulse has shown itself once.
+    package var greeted: Bool
 
     package init(
         shortcutEnabled: Bool = true,
@@ -1144,7 +1146,8 @@ package struct PulseSettings: Equatable, Codable, Sendable {
         panelPinned: Bool = false,
         workbenchPinned: Bool = false,
         preferredEditorBundle: String = "",
-        groupByProject: Bool = false
+        groupByProject: Bool = false,
+        greeted: Bool = false
     ) {
         self.shortcutEnabled = shortcutEnabled
         self.shortcut = shortcut
@@ -1160,12 +1163,13 @@ package struct PulseSettings: Equatable, Codable, Sendable {
         self.workbenchPinned = workbenchPinned
         self.preferredEditorBundle = preferredEditorBundle
         self.groupByProject = groupByProject
+        self.greeted = greeted
     }
 
     private enum CodingKeys: String, CodingKey {
         case shortcutEnabled, shortcut, customShortcut, notifyLongTurns, longTurnThresholdSec,
              notifySound, notifyFailureSound, quietUntilMs, dismissedSetup, transcriptEnrichment,
-             panelPinned, workbenchPinned, preferredEditorBundle, groupByProject
+             panelPinned, workbenchPinned, preferredEditorBundle, groupByProject, greeted
     }
 
     package init(from decoder: Decoder) throws {
@@ -1190,6 +1194,7 @@ package struct PulseSettings: Equatable, Codable, Sendable {
         workbenchPinned = try c.decodeIfPresent(Bool.self, forKey: .workbenchPinned) ?? false
         preferredEditorBundle = try c.decodeIfPresent(String.self, forKey: .preferredEditorBundle) ?? ""
         groupByProject = try c.decodeIfPresent(Bool.self, forKey: .groupByProject) ?? false
+        greeted = try c.decodeIfPresent(Bool.self, forKey: .greeted) ?? false
     }
 
     package func isQuiet(at nowMs: Int64) -> Bool {

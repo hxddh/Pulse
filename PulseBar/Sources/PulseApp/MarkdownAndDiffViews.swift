@@ -506,7 +506,10 @@ package struct NativeDiffView: NSViewRepresentable {
     }
 
     package func makeCoordinator() -> Coordinator {
-        Coordinator()
+        let coordinator = Coordinator()
+        // A jump made in another turn's code is not one to make here: this one opens at its start.
+        coordinator.lastHunkNonce = hunkNonce
+        return coordinator
     }
 
     package func makeNSView(context: Context) -> NSScrollView {

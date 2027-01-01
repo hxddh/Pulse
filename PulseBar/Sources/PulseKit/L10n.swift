@@ -116,7 +116,14 @@ package struct L10n: Sendable {
         if let commit = commitLabel(diff.commitState, count: diff.commitCount) {
             parts.append(commit)
         }
+        if let doubt = diffDoubt(diff) { parts.append(doubt) }
         return parts.joined(separator: " · ")
+    }
+
+    /// What is not sure about the numbers, in a few words; nil when nothing is.
+    package func diffDoubt(_ diff: DiffSummary) -> String? {
+        if diff.incomplete { return isZh ? (diff.hasChanges ? "可能不全" : "改动没有测全") : (diff.hasChanges ? "may be incomplete" : "Changes not fully measured") }
+        return diff.mayHoldEarlier ? (isZh ? "可能含之前的改动" : "may include earlier edits") : nil
     }
 
     package func verificationLabel(_ signal: VerificationSignal) -> String {
@@ -158,12 +165,14 @@ package struct L10n: Sendable {
     }
 
     package func localizedCaveat(_ raw: String) -> String {
-        guard isZh else { return raw }
+        guard isZh else {
+            return raw == "installed — approve in Codex /hooks if quiet" ? "Nothing heard yet. Run /hooks in Codex once and trust Pulse" : raw
+        }
         switch raw {
         case "installed — nothing heard yet":
             return "已安装，尚未收到事件"
         case "installed — approve in Codex /hooks if quiet":
-            return "已安装——如无响应请在 Codex 内运行 /hooks 信任"
+            return "已装好，还没收到消息。在 Codex 里运行一次 /hooks，信任 Pulse"
         case "hooks disabled", "hooks disabled (disableAllHooks)":
             return "Hook 已被用户配置禁用"
         case "blocked by managed policy":
@@ -280,7 +289,9 @@ package struct L10n: Sendable {
         isZh ? "改动太多，只显示了前面一部分" : "Too much to show in full — only the first part is here"
     }
     package var incompleteChangesNotice: String {
-        isZh ? "改动可能不全：子模块、别的工作目录、手工解决的合并，或丢掉的旧改动，这些测不到" : "May not be everything: work in a submodule or another worktree, a merge resolved by hand, or discarded edits cannot be measured"
+        isZh
+            ? "改动可能不全：子模块、别的仓库或工作目录、暂存起来的（stash）、手工解决的冲突，或丢掉的改动，这些没有算全"
+            : "May not be everything: work in a submodule, another repository or worktree, a stash, a conflict resolved by hand, or discarded edits is not all counted"
     }
     package var changesTextNotKept: String {
         isZh ? "这一轮太久了，代码内容已经不再保留" : "This turn is too old: the text of its changes is no longer kept"
@@ -289,6 +300,16 @@ package struct L10n: Sendable {
     package var earlierEditsNotice: String {
         isZh ? "带时钟标记的文件在这一轮之前就改过，显示的包含之前的改动" : "Files with a clock were already edited before this turn, and that is shown too"
     }
+    package var startNotSeenNotice: String {
+        isZh ? "没看到这一轮开始时的样子，没提交的文件里可能有之前的改动" : "How the folder was as this turn began was not seen — files not committed may hold earlier edits"
+    }
+    package func changesElsewhereNotice(_ folder: String) -> String {
+        isZh ? "这些改动在 \(folder)" : "These changes are in \(folder)"
+    }
+    package var codexTrustHint: String {
+        isZh ? "连接后，在 Codex 里运行一次 /hooks，信任 Pulse；不然收不到它的消息。" : "Once connected, run /hooks in Codex and trust Pulse, or nothing is heard from it."
+    }
+    package var updatesHint: String { isZh ? "Pulse 不联网，有新版本也不会提醒。" : "Pulse uses no network, so it cannot tell you of a new version." }
     package func recoveredData(_ file: String) -> String {
         isZh ? "Pulse 的记录文件坏了，已重新开始；旧文件留作 \(file)" : "Pulse’s records were damaged, so it started over; the old file was kept as \(file)"
     }
@@ -386,8 +407,11 @@ package struct L10n: Sendable {
     package var allowed: String { isZh ? "已允许" : "Allowed" }
     package var accessibilityLabel: String { isZh ? "切到准确的窗口" : "Go to the Exact Window" }
     package var accessibilityHint: String {
-        isZh ? "需要“辅助功能”权限；没有它，只能切到那个应用。" : "Needs Accessibility. Without it, Pulse can only bring the app forward."
+        isZh
+            ? "需要“辅助功能”权限；没有它，只能切到那个应用。如果列表里已经打开却没生效（更新后会这样），把 Pulse 从列表里删掉，再加一次。"
+            : "Needs Accessibility. Without it, Pulse can only bring the app forward. If it is on in the list and has no effect, as after an update, remove Pulse from the list and add it again."
     }
+    package var accessibilityAllowedHint: String { isZh ? "直接切到那个窗口。" : "Goes straight to that window." }
     package var agentsHere: String { isZh ? "这台 Mac 上的 Agent" : "On This Mac" }
     package var agentsElsewhere: String { isZh ? "没有装，也支持" : "Also Supported" }
     package var testConnectionLabel: String { isZh ? "Agent 能不能通知到 Pulse" : "Agents Can Reach Pulse" }

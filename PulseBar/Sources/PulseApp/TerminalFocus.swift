@@ -26,6 +26,11 @@ package actor TerminalFocus {
         AXIsProcessTrusted()
     }
 
+    /// Asks the system for Accessibility: that also puts Pulse in the list where it is turned on.
+    package static func requestAccessibility() {
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    }
+
     package func land(plan: LandingPlan) async -> LandingOutcome {
         if let attach = plan.attachCommand {
             await copyToPasteboard(attach)
@@ -105,8 +110,10 @@ package actor TerminalFocus {
                 }
 
             case .editorFolder(let cwd, let bundles):
-                if await openFolderInRunningEditor(cwd: cwd, bundles: bundles) {
-                    return .window
+                // The editor is in front with the folder; which of its terminals, nobody knows. A folder below the one
+                // it has open would come up in a window of its own.
+                if FileManager.default.fileExists(atPath: cwd + "/.git"), await openFolderInRunningEditor(cwd: cwd, bundles: bundles) {
+                    return .appOnly(triedAutomation: false)
                 }
 
             case .activateRunningApp(let bundles):
@@ -382,9 +389,7 @@ package actor TerminalFocus {
                        let docStr = docRef as? String
                     {
                         let docPath = (URL(string: docStr)?.path ?? docStr).lowercased()
-                        if docPath == normalizedCwd || docPath.hasPrefix(normalizedCwd + "/") || normalizedCwd.hasPrefix(docPath + "/") {
-                            score = max(score, 100)
-                        }
+                        score = Self.score(document: docPath, folder: normalizedCwd)
                     }
                     var titleRef: CFTypeRef?
                     if AXUIElementCopyAttributeValue(win, "AXTitle" as CFString, &titleRef) == .success,
@@ -415,11 +420,22 @@ package actor TerminalFocus {
                         return app.activate()
                     }
                     guard inFront else { return .none }
-                    return raised && alike == 1 ? .one : .oneOfSeveral
+                    return raised && alike == 1 && bestScore > Self.aboveScore ? .one : .oneOfSeveral
                 }
             }
         }
         return .none
+    }
+
+    /// A window on a folder above the session's may be any project's there.
+    private static let aboveScore = 10
+
+    /// How surely a window on `document` is the one of `folder`; both lower case.
+    package static func score(document: String, folder: String) -> Int {
+        let document = document.count > 1 && document.hasSuffix("/") ? String(document.dropLast()) : document
+        if document == folder { return 100 }
+        if document.hasPrefix(folder + "/") { return 95 }
+        return document != "/" && folder.hasPrefix(document + "/") ? aboveScore : 0
     }
 
     /// Whether a window title names this folder as a word of its own: "api" is not in "rapid-api-docs".

@@ -4,6 +4,19 @@ import Testing
 
 @Suite("ProcessMonitor, LandingPlanner & TranscriptEnricher")
 struct ProcessLandingTranscriptTests {
+    @Test("A pane left in the environment by another terminal is not where the agent runs")
+    func inheritedPanes() {
+        let left = ["TMUX_PANE": "%3", "WEZTERM_PANE": "4", "KITTY_WINDOW_ID": "5"]
+        func capture(_ env: [String: String]) -> LandingHandle {
+            LandingPlanner.captureFromEnvironment(env: left.merging(env) { $1 }, agent: .claude, agentPID: 1)
+        }
+        let editor = capture(["TERM_PROGRAM": "vscode", "TERM": "xterm-256color"])
+        #expect(editor.tmuxPane == nil && editor.weztermPane == nil && editor.kittyWindow == nil)
+        #expect(capture(["TERM_PROGRAM": "tmux", "TERM": "xterm-256color"]).tmuxPane == "%3")
+        #expect(capture(["TERM_PROGRAM": "vscode", "TERM": "screen-256color"]).tmuxPane == "%3")
+        #expect(capture(["TERM_PROGRAM": "WezTerm", "TERM": "xterm-256color"]).weztermPane == "4")
+    }
+
     @Test("ProcessMonitor preserves paths with spaces and rejects Cursor.app Electron UI")
     func processMatchingWithSpaces() {
         let agent = ProcessMonitor.matchAgent(

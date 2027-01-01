@@ -34,6 +34,8 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
     package var onAction: ((_ action: BannerAction, _ sessionKey: SessionKey?) -> Void)?
 
     private let l10n = L10n()
+    private static let maxUndelivered = 20
+    private var undelivered: [PendingBanner] = []
     private var consecutiveFailures = 0
     private var nextAllowedAttemptMs: Int64 = 0
 
@@ -109,8 +111,14 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
             center.removePendingNotificationRequests(withIdentifiers: withdrawIDs)
         }
 
-        guard !banners.isEmpty else { return }
-        guard nowMs >= nextAllowedAttemptMs else { return }
+        // What could not be handed over is not said to have been: it goes again, while it is still true.
+        let banners = undelivered.filter { !withdrawIDs.contains($0.id) } + banners
+        undelivered = []
+        guard !banners.isEmpty, authState != .denied else { return }
+        guard nowMs >= nextAllowedAttemptMs else {
+            undelivered = banners.suffix(Self.maxUndelivered)
+            return
+        }
 
         let canTimeSensitive: Bool
         if case .authorized(let ts) = authState {
@@ -163,7 +171,8 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
             case .resultBatch(let count, _):
                 content.title = l10n.isZh ? "\(count) 个新结果待验收" : "\(count) results ready to review"
                 content.body = l10n.isZh ? "点按打开审阅窗口，查看代码改动与总结" : "Open Pulse to review changes and summaries"
-                content.sound = nil
+                // The planner marks a batch in which one failed.
+                content.sound = banner.isTimeSensitive && settings.notifyFailureSound ? .default : nil
                 content.categoryIdentifier = Self.batchCategoryID
             }
 
@@ -172,6 +181,7 @@ package final class NotificationManager: NSObject, UNUserNotificationCenterDeleg
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     if error != nil {
+                        self.undelivered = (self.undelivered + [banner]).suffix(Self.maxUndelivered)
                         self.consecutiveFailures = min(self.consecutiveFailures + 1, 6)
                         let backoffSec = min(60, 3 * (1 << (self.consecutiveFailures - 1)))
                         self.nextAllowedAttemptMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(backoffSec * 1000)

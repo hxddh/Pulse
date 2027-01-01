@@ -133,6 +133,12 @@ package struct InboxView: View {
                         .lineLimit(1)
                 }
             }
+            if found.contains(.codex) {
+                Text(l.codexTrustHint)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
                 Button(l.notNow) { store.dismissSetupBanner() }

@@ -4,7 +4,7 @@ macOS 菜单栏里的一盏灯。编码 Agent 在后台干活，Pulse 告诉你�
 
 它只看，不动手：不替你批准，不往终端打字，不改你的仓库。
 
-**版本：`52.0.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v52.0.0) · macOS 26+（Tahoe · Apple Silicon Only）
+**版本：`53.0.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v53.0.0) · macOS 26+（Tahoe · Apple Silicon Only）
 
 | 灯 | 含义 |
 | --- | --- |
@@ -28,7 +28,14 @@ hooks 只负责告诉 Pulse 发生了什么，从不替 Agent 做决定；断开
 - **主力**：Claude Code · Codex（CLI + App）· Cursor · OpenCode（1.x & 2.x）
 - **也支持**：Qwen Code · Copilot CLI · Pi · Factory Droid
 
-## 安装与开发
+## 第一次用
+
+1. 打开 DMG，把 Pulse 拖进「应用程序」。应用没有苹果公证，第一次会被拦下：到「系统设置 → 隐私与安全性」，在最下面点「仍要打开」。
+2. 第一次打开会直接显示连接窗口，点「全部连接」。
+3. **用 Codex 的话**，还要在 Codex 里运行一次 `/hooks`，信任 Pulse；不然收不到它的消息。
+4. 想一键切到准确的窗口，在 Pulse 设置里打开「辅助功能」。更新 Pulse 之后如果不灵了，把它从系统的列表里删掉，再加一次。
+
+## 开发
 
 ```bash
 cd PulseBar && swift build && swift test

@@ -218,6 +218,15 @@ package enum LandingPlanner {
             return LandingHandle(detached: true, hostBundleID: hostBundle)
         }
 
+        // These name themselves to what they run. A pane of another terminal in their environment was there when they
+        // were opened from it, and is not where this runs.
+        let term = env["TERM"] ?? ""
+        let ownWindow = ["vscode", "zed", "WarpTerminal", "Apple_Terminal", "iTerm.app", "ghostty"].contains(env["TERM_PROGRAM"] ?? "")
+        var env = env
+        if ownWindow, !term.hasPrefix("screen"), !term.hasPrefix("tmux") { env["TMUX_PANE"] = nil }
+        if ownWindow, !term.contains("kitty") { env["KITTY_WINDOW_ID"] = nil }
+        if ownWindow { env["WEZTERM_PANE"] = nil }
+
         let tmuxPane = env["TMUX_PANE"].flatMap { isValidTmuxPane($0) ? $0 : nil }
         let tmuxSocket = env["TMUX"]?.split(separator: ",").first.map(String.init)
             .flatMap { isValidAbsoluteSocket($0) ? $0 : nil }

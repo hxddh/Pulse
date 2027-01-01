@@ -22,10 +22,13 @@ reader skips those, and a restart replays them.
 
 - **Its own.** As a turn begins, `GitDiffEngine.dirtyState` notes what is already changed in the folder and what each of
   those files holds. A file counts when it differs from that, or is in a commit made since. One that was changed before
-  *and* since is shown whole and says so (`DiffFile.hadEarlierEdits`). Without that note, the file time decides.
+  *and* since is compared with the text it had then, kept in memory only; when that text is gone it is shown whole and
+  says so (`DiffFile.hadEarlierEdits`). Without that note, the file time decides (`DiffSummary.mayHoldEarlier`).
   Whole output or none: a Git that fails or is cut short gives no answer.
-- **Not everything can be told.** A submodule, a worktree the agent made, or a merge resolved by hand moved too:
+- **Not everything can be told.** A submodule, a stash, or a merge resolved by hand moved too:
   `DiffSummary.incomplete`, never "no changes".
+- **Where it worked.** The folders its steps name are kept with the session; when the turn's own folder did not change,
+  the repository that did is measured.
 - **Shared.** Agents that worked in the same folder during the turn are named (`sharedWith`): Git cannot say who
   wrote a line, so Pulse says whose it may be. Work in another worktree that touched the same files is a collision.
 - **On time or not at all.** Only a result under a minute old is measured by itself. An older one offers a button,
@@ -38,7 +41,9 @@ Git runs read-only: `--no-optional-locks`, and no repository-configured program 
 ## Results are kept
 
 A result nobody looked at stays for 14 days, through the process exiting, a new conversation in the same terminal, a
-restart and an undo. It moves to history when the person marks it seen, or ends the session themselves at its prompt.
+restart and an undo. When an instruction queued in the agent starts the next turn by itself, the result before it is
+set aside as a session of its own (`<id>#<end>`), still to be seen. An instruction sent while a turn runs joins that
+turn. It moves to history when the person marks it seen, or ends the session themselves at its prompt.
 
 ## Proof
 
