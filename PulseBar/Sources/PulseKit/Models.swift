@@ -299,6 +299,9 @@ package struct DiffSummary: Equatable, Hashable, Codable, Sendable {
     /// Something moved that these numbers do not hold (a submodule, another worktree, a hand-resolved merge):
     /// never to be read as "nothing else changed".
     package var incomplete: Bool
+    /// Some files were changed before the turn as well, or nobody looked in time to say they were not: the numbers
+    /// may hold more than this turn's work.
+    package var mayHoldEarlier: Bool
 
     package init(
         fileCount: Int,
@@ -307,7 +310,8 @@ package struct DiffSummary: Equatable, Hashable, Codable, Sendable {
         commitState: CommitState,
         commitCount: Int = 0,
         sharedWith: [String] = [],
-        incomplete: Bool = false
+        incomplete: Bool = false,
+        mayHoldEarlier: Bool = false
     ) {
         self.fileCount = fileCount
         self.additions = additions
@@ -316,10 +320,11 @@ package struct DiffSummary: Equatable, Hashable, Codable, Sendable {
         self.commitCount = commitCount
         self.sharedWith = sharedWith
         self.incomplete = incomplete
+        self.mayHoldEarlier = mayHoldEarlier
     }
 
     private enum CodingKeys: String, CodingKey {
-        case fileCount, additions, deletions, commitState, commitCount, sharedWith, incomplete
+        case fileCount, additions, deletions, commitState, commitCount, sharedWith, incomplete, mayHoldEarlier
     }
 
     package init(from decoder: Decoder) throws {
@@ -331,6 +336,7 @@ package struct DiffSummary: Equatable, Hashable, Codable, Sendable {
         commitCount = try c.decode(Int.self, forKey: .commitCount)
         sharedWith = try c.decode([String].self, forKey: .sharedWith)
         incomplete = try c.decodeIfPresent(Bool.self, forKey: .incomplete) ?? false
+        mayHoldEarlier = try c.decodeIfPresent(Bool.self, forKey: .mayHoldEarlier) ?? false
     }
 
     package var hasChanges: Bool {
@@ -385,15 +391,33 @@ package struct DiffFile: Equatable, Hashable, Codable, Sendable, Identifiable {
 
 /// What was already changed in a folder as a turn began.
 package struct DirtyState: Equatable, Hashable, Codable, Sendable {
-    package static let maxFiles = 1_000
+    package static let maxFiles = 5_000
+    /// The texts kept, all together.
+    package static let maxTextBytes = 8 * 1024 * 1024
 
     package var takenAtMs: Int64
     /// Path in the repository → what the file held ("" when it was deleted).
     package var files: [String: String]
+    /// The commit the folder was at.
+    package var head: String?
+    /// What those files said, so that what the turn adds can be told from what was there. In memory alone: a turn
+    /// that Pulse was restarted in does without.
+    package var texts: Texts?
 
-    package init(takenAtMs: Int64, files: [String: String]) {
+    package final class Texts: Sendable, Hashable {
+        package let byPath: [String: Data]
+        package init(_ byPath: [String: Data]) { self.byPath = byPath }
+        package static func == (a: Texts, b: Texts) -> Bool { a === b }
+        package func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+    }
+
+    private enum CodingKeys: String, CodingKey { case takenAtMs, files, head }
+
+    package init(takenAtMs: Int64, files: [String: String], head: String? = nil, texts: [String: Data] = [:]) {
         self.takenAtMs = takenAtMs
         self.files = files
+        self.head = head
+        self.texts = texts.isEmpty ? nil : Texts(texts)
     }
 }
 
@@ -537,10 +561,12 @@ package struct WorkStretch: Equatable, Sendable {
     package var unseen: Bool
     /// What was already changed in its folder as it began; nil when nobody looked in time.
     package var start: DirtyState?
+    /// Folders its steps named: some may be in another repository.
+    package var folders: [String]
 
     package init(
         key: SessionKey, agent: AgentID, cwd: String, startMs: Int64, endMs: Int64? = nil, unseen: Bool = false,
-        start: DirtyState? = nil
+        start: DirtyState? = nil, folders: [String] = []
     ) {
         self.key = key
         self.agent = agent
@@ -549,6 +575,7 @@ package struct WorkStretch: Equatable, Sendable {
         self.endMs = endMs
         self.unseen = unseen
         self.start = start
+        self.folders = folders
     }
 
     /// The two stretches share a moment.

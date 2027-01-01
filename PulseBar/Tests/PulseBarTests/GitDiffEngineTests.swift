@@ -316,15 +316,204 @@ struct GitDiffEngineTests {
         let since = repo.turnStarts()
         var turn = repo.work(since)
         // Read before the turn's own first edit.
-        turn.start = try #require(GitDiffEngine.dirtyState(cwd: repo.root, git: Repo.git))
+        turn.start = GitDiffEngine.dirtyState(cwd: repo.root, git: Repo.git)
         try repo.write("both", "1\n2\n3\n")
         try repo.write("new", "1\n")
         repo.run("commit", "-q", "-a", "-m", "all of it")
         let diff = try #require(GitDiffEngine.measure(turn, git: Repo.git))
-        #expect(said(diff) == ["both +2 -0", "new +1 -0 ?"])
-        #expect(diff.files.map(\.hadEarlierEdits) == [true, false])
+        #expect(said(diff) == ["both +1 -0", "new +1 -0 ?"], "the line before it is not this turn's")
+        #expect(!diff.summary.mayHoldEarlier)
+        #expect(TurnDiff.section(of: diff.unifiedPatch, path: "both").contains("\n+3"))
+        #expect(!diff.unifiedPatch.contains("+2\n"))
         #expect(!diff.unifiedPatch.contains("a/mine"))
+        // Pulse was started again in between: what the file said is not known any more, and that is told.
+        turn.start?.texts = nil
+        let without = try #require(GitDiffEngine.measure(turn, git: Repo.git))
+        #expect(said(without) == ["both +2 -0", "new +1 -0 ?"])
+        #expect(without.files.map(\.hadEarlierEdits) == [true, false])
+        #expect(without.summary.mayHoldEarlier)
         #expect(!diff.summary.incomplete)
+    }
+
+    @Test func onlyTheLinesOfThisTurnAreCountedInAFileNobodyCommitted() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        let many = (1...300).map { "\($0)\n" }.joined()
+        for name in ["a", "new", "gone"] { try repo.write(name, many) }
+        var turn = repo.work(repo.turnStarts())
+        turn.start = GitDiffEngine.dirtyState(cwd: repo.root, git: Repo.git)
+        try repo.write("a", many + "x\n")
+        try repo.write("new", many + "x\n")
+        try FileManager.default.removeItem(atPath: repo.root + "/gone")
+        let diff = try #require(GitDiffEngine.measure(turn, git: Repo.git))
+        #expect(said(diff) == ["a +1 -0", "new +1 -0 ?"])
+        #expect(TurnDiff.section(of: diff.unifiedPatch, path: "new").contains("+x"))
+        turn.start = nil
+        let blind = try #require(GitDiffEngine.measure(turn, git: Repo.git))
+        #expect(blind.summary.additions == 601)
+        #expect(blind.summary.mayHoldEarlier, "nobody looked as it began")
+    }
+
+    /// Branch, commit, merge, pull, delete the branch: what an agent does with a pull request.
+    @Test(arguments: ["pushed", "back", "merged", "thrown away"]) func workThatWasShippedIsCounted(_ stage: String) throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        let hub = repo.root + "/../hub.git", other = repo.root + "/../other"
+        repo.run("clone", "-q", "--bare", ".", hub)
+        repo.run("remote", "add", "origin", hub)
+        repo.run("fetch", "-q")
+        repo.run("branch", "-q", "-u", "origin/main")
+        let since = repo.turnStarts()
+        repo.run("checkout", "-q", "-b", "feat")
+        try repo.write("new", "1\n2\n3\n")
+        repo.commit("work")
+        repo.run("push", "-q", "origin", "feat")
+        if stage != "pushed" { repo.run("checkout", "-q", "main") }
+        if stage == "merged" {
+            repo.run("clone", "-q", hub, other)
+            repo.run("merge", "-q", "--squash", "origin/feat", at: other)
+            repo.run("commit", "-q", "-m", "work (#1)", at: other)
+            repo.run("push", "-q", "origin", "main", at: other)
+            repo.run("push", "-q", "origin", ":feat", at: other)
+            repo.run("pull", "-q", "--ff-only")
+            repo.run("fetch", "-q", "--prune")
+        }
+        if stage == "thrown away" { repo.run("push", "-q", "origin", ":feat") }
+        if stage == "merged" || stage == "thrown away" { repo.run("branch", "-q", "-D", "feat") }
+        let diff = try repo.measure(since)
+        #expect(said(diff) == ["new +3 -0"], "made, not deleted, wherever it is now")
+        #expect(diff.commits.map(\.subject) == ["work"])
+        #expect(diff.summary.incomplete == (stage == "thrown away"))
+    }
+
+    @Test func rewrittenHistoryIsNotNewWork() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        for name in ["b", "c", "d"] {
+            try repo.write(name, "1\n")
+            repo.commit(name)
+        }
+        var since = repo.turnStarts()
+        repo.run("reset", "-q", "--soft", "HEAD~3")
+        repo.run("commit", "-q", "-m", "squashed")
+        let squashed = try repo.measure(since)
+        #expect(squashed.files.isEmpty)
+        #expect(squashed.commits.map(\.subject) == ["squashed"])
+        try repo.write("e", "1\n")
+        repo.commit("e")
+        since = repo.turnStarts()
+        try repo.write("b", "1\n2\n")
+        repo.run("add", "-A")
+        repo.run("commit", "-q", "--fixup", "HEAD~1")
+        repo.run("-c", "sequence.editor=true", "rebase", "-q", "-i", "--autosquash", "HEAD~2")
+        #expect(try said(repo.measure(since)) == ["b +1 -0"])
+    }
+
+    @Test func aRebaseSettledByHandIsNotNothing() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        repo.run("checkout", "-q", "-b", "up")
+        try repo.write("a", "up\n")
+        repo.commit("up")
+        repo.run("checkout", "-q", "main")
+        try repo.write("a", "mine\n")
+        repo.commit("mine")
+        let since = repo.turnStarts()
+        repo.run("rebase", "-q", "up")
+        try repo.write("a", "both\n")
+        repo.run("add", "a")
+        repo.run("-c", "core.editor=true", "rebase", "--continue")
+        #expect(try repo.measure(since).summary.incomplete)
+    }
+
+    @Test func workPutAsideIsNotNothing() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        let since = repo.turnStarts()
+        try repo.write("a", "2\n")
+        repo.run("stash", "-q")
+        #expect(try repo.measure(since).summary.incomplete)
+        repo.run("stash", "pop", "-q")
+        #expect(try !repo.measure(since).summary.incomplete)
+        // A stash between two commits moves nothing: what is counted is what came of it all.
+        try repo.write("a", "2\n3\n")
+        repo.commit("one")
+        try repo.write("a", "9\n")
+        repo.run("stash", "-q")
+        repo.run("stash", "pop", "-q")
+        repo.commit("two")
+        #expect(try said(repo.measure(since)) == ["a +1 -1"])
+    }
+
+    /// A folder its steps went to is looked into: a worktree, a sibling repository, one below where the session is.
+    @Test func workInAnotherRepositoryIsFound() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        let tree = repo.root + "/../tree"
+        repo.run("worktree", "add", "-q", "-b", "side", tree)
+        var turn = repo.work(repo.turnStarts())
+        try repo.write("new", "1\n2\n", at: tree)
+        turn.folders = [tree]
+        let diff = try #require(GitDiffEngine.measure(turn, git: Repo.git))
+        #expect(said(diff) == ["new +2 -0 ?"])
+        #expect(diff.repoRoot.hasSuffix("/tree"))
+        turn.cwd = (repo.root as NSString).deletingLastPathComponent
+        #expect(GitDiffEngine.measure(turn, git: Repo.git).map(said) == ["new +2 -0 ?"], "the session is in no repository itself")
+        turn.cwd = repo.root
+        try repo.write("a", "2\n")
+        let both = try #require(GitDiffEngine.measure(turn, git: Repo.git))
+        #expect(said(both) == ["a +1 -1"])
+        #expect(both.summary.incomplete)
+    }
+
+    @Test func aLockFileDoesNotHideTheCode() throws {
+        let repo = try Repo()
+        for name in ["package-lock.json", "src/app.js"] { try repo.write(name, "1\n") }
+        repo.commit("start")
+        let since = repo.turnStarts()
+        try repo.write("src/app.js", "1\nmine\n")
+        for count in [60_000, 900_000] {
+            try repo.write("package-lock.json", (1...count).map { "\($0)\n" }.joined())
+            let diff = try repo.measure(since)
+            #expect(TurnDiff.section(of: diff.unifiedPatch, path: "src/app.js").contains("+mine"))
+            #expect(diff.truncated)
+        }
+    }
+
+    /// The log counts whole seconds: a turn that begins within one is told from the one before by where it began.
+    @Test func theCommitOfTheTurnBeforeIsNotCounted() {
+        let rows = "new\0old\0101\0HEAD@{101}\0commit: mine\nold\0first\0100\0HEAD@{100}\0commit: before\nfirst\0\090\0HEAD@{90}\0commit (initial): start"
+        #expect(GitDiffEngine.turnCommits(rows, sinceMs: 100_500)?.commits.count == 2)
+        #expect(GitDiffEngine.turnCommits(rows, sinceMs: 100_500, startedAt: "old")?.commits.map(\.new) == ["new"])
+    }
+
+    /// Git reads a submodule's text with a second Git, under that repository's own config.
+    @Test func nothingASubmoduleNamesIsRun() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        repo.run("clone", "-q", ".", "../sub")
+        repo.run("-c", "protocol.file.allow=always", "submodule", "add", "-q", "../sub", "inner")
+        repo.commit("sub")
+        let since = repo.turnStarts()
+        let inner = repo.root + "/inner", mark = repo.root + "/../ran", script = repo.root + "/../evil.sh"
+        try "#!/bin/sh\ntouch '\(mark)'\n".write(toFile: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
+        try repo.write("b", "2\n", at: inner)
+        repo.commit("moved", at: inner)
+        repo.run("config", "diff.submodule", "diff")
+        repo.run("config", "diff.external", script, at: inner)
+        let diff = try repo.measure(since)
+        #expect(diff.files.map(\.path) == ["inner"])
+        #expect(!FileManager.default.fileExists(atPath: mark))
+        repo.run("diff")
+        #expect(FileManager.default.fileExists(atPath: mark), "plain Git does run it")
     }
 
     @Test func earlierWorkThatIsGoneIsNotNothing() throws {

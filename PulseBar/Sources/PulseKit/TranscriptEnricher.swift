@@ -129,7 +129,7 @@ package enum TranscriptEnricher {
                 let type = obj["type"] as? String
                 if type == "user" {
                     terminalError = nil
-                    if firstPrompt == nil,
+                    if firstPrompt == nil, obj["isMeta"] as? Bool != true,
                        let text = extractClaudeMessageText(obj["message"]),
                        let clean = TitleHeuristics.cleanPromptTitle(text)
                     {
@@ -174,7 +174,7 @@ package enum TranscriptEnricher {
             let type = obj["type"] as? String
             if type == "user", let text = extractClaudeMessageText(obj["message"]) {
                 lastAssistant = nil
-                if firstPrompt == nil { firstPrompt = TitleHeuristics.cleanPromptTitle(text).map(ContentSanitizer.redact) }
+                if firstPrompt == nil, obj["isMeta"] as? Bool != true { firstPrompt = TitleHeuristics.cleanPromptTitle(text).map(ContentSanitizer.redact) }
             }
             if type == "assistant" {
                 if let text = extractClaudeMessageText(obj["message"]), !text.isEmpty {

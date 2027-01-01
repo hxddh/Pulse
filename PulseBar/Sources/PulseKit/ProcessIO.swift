@@ -43,6 +43,7 @@ package enum ProcessIO {
         arguments: [String],
         environment: [String: String]? = nil,
         currentDirectory: String? = nil,
+        input: FileHandle? = nil,
         timeout: TimeInterval = 1.5,
         outputLimit: Int = 4 * 1024 * 1024
     ) -> Result? {
@@ -53,6 +54,8 @@ package enum ProcessIO {
         if let currentDirectory {
             task.currentDirectoryURL = URL(fileURLWithPath: currentDirectory, isDirectory: true)
         }
+
+        if let input { task.standardInput = input }
 
         let out = Pipe()
         let err = Pipe()

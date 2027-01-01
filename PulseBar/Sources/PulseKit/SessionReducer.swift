@@ -53,6 +53,8 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
     package var startState: DirtyState?
     /// A result nobody has seen, from which work went on: it comes back unless that work ends in one of its own.
     package var unseenResult: TurnOutcome?
+    /// Folders this turn's steps named in full, and the ones it moved to: its work may be in another repository.
+    package var turnFolders: [String] = []
 
     package init(
         key: SessionKey,
@@ -106,7 +108,7 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
         case key, agent, sessionID, cwd, branch, pid, pidStartMs, landing, status,
              explicitName, firstPrompt, currentPrompt, lastWords,
              lastEventMs, turnStartMs, latestVerification, tasks,
-             waitingQueue, dismissedWait, heldTurn, preWait, closed, settledAtMs, startState, unseenResult
+             waitingQueue, dismissedWait, heldTurn, preWait, closed, settledAtMs, startState, unseenResult, turnFolders
     }
 
     package init(from decoder: Decoder) throws {
@@ -136,6 +138,7 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
         settledAtMs = try c.decodeIfPresent(Int64.self, forKey: .settledAtMs)
         startState = try c.decodeIfPresent(DirtyState.self, forKey: .startState)
         unseenResult = try c.decodeIfPresent(TurnOutcome.self, forKey: .unseenResult)
+        turnFolders = try c.decodeIfPresent([String].self, forKey: .turnFolders) ?? []
     }
 
     package var displayTitle: String {
@@ -229,6 +232,8 @@ package struct SessionBook: Equatable, Sendable {
     package static let lateStepMs: Int64 = 1_000
     /// Work that went on from a result nobody has seen: this long without a word, and the result is back.
     package static let resumedSilentMs: Int64 = 2 * 60 * 1000
+    /// A prompt this soon after a result was queued, not written by someone who had read it.
+    package static let queuedPromptMs: Int64 = 2_000
     package static let historyRetentionMs: Int64 = 14 * 24 * 60 * 60 * 1000
     /// A result nobody has looked at stays as long as one that was reviewed.
     package static let resultRetentionMs: Int64 = historyRetentionMs
@@ -419,6 +424,8 @@ package struct SessionBook: Equatable, Sendable {
         }
         session.lastEventMs = max(session.lastEventMs, event.tsMs)
 
+        if event.kind == .tool, !isLate(event, for: session) { noteFolders(of: event, in: &session) }
+
         if !isSubagent, let name = event.meta.sessionName, TitleHeuristics.isUsefulTitle(name) {
             session.explicitName = name
         }
@@ -443,6 +450,8 @@ package struct SessionBook: Equatable, Sendable {
                         session.status = .idle(.atPrompt)
                         session.waitingQueue.removeAll()
                         session.heldTurn = nil
+                        session.preWait = nil
+                        session.turnStartMs = nil
                     }
                 }
                 if event.agent.singleSessionPerProcess && event.pid > 0 {
@@ -459,14 +468,26 @@ package struct SessionBook: Equatable, Sendable {
         case .working:
             if isSubagent { break }
             let rawPrompt = event.message.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !rawPrompt.isEmpty {
-                let flattenedPrompt = ContentSanitizer.flatten(rawPrompt, maxChars: 240)
-                session.currentPrompt = flattenedPrompt
-                if session.firstPrompt == nil, let title = TitleHeuristics.cleanPromptTitle(rawPrompt) {
-                    session.firstPrompt = title
-                }
+            let prompt = rawPrompt.isEmpty ? nil : ContentSanitizer.flatten(rawPrompt, maxChars: 240)
+            keepResult(on: &session)
+            if case .waiting = session.status, let work = session.interruptedWork {
+                session.status = .working(work)
+                session.waitingQueue.removeAll()
+                session.preWait = nil
             }
-            startNewTurn(on: &session, at: event.tsMs)
+            if session.status.isWorking {
+                // Said while the turn goes on: it is the same turn, and what it has done stays its own.
+                if let prompt {
+                    session.currentPrompt = session.currentPrompt.map { ContentSanitizer.flatten("\($0) · \(prompt)", maxChars: 240) } ?? prompt
+                }
+            } else {
+                setResultAside(on: &session, for: rawPrompt, at: event.tsMs)
+                session.currentPrompt = prompt
+                startNewTurn(on: &session, at: event.tsMs)
+            }
+            if session.firstPrompt == nil, let title = TitleHeuristics.cleanPromptTitle(rawPrompt) {
+                session.firstPrompt = title
+            }
             if event.agent.singleSessionPerProcess && event.pid > 0 {
                 retireEarlierSessions(onPID: event.pid, agent: event.agent, keeping: key)
             }
@@ -503,7 +524,7 @@ package struct SessionBook: Equatable, Sendable {
                     errorExcerpt: event.meta.errorDetail,
                     nowMs: event.tsMs
                 ) {
-                    session.latestVerification = signal
+                    if VerificationDetector.replaces(signal, session.latestVerification) { session.latestVerification = signal }
                 }
                 updatePlan(on: &session, meta: event.meta)
             }
@@ -553,10 +574,12 @@ package struct SessionBook: Equatable, Sendable {
                 }
             }
 
+        // A subagent's steps are its own: the turn shows the one step that runs it.
+        case .status where isSubagent:
+            break
+
         case .status:
-            if !isSubagent {
-                updatePlan(on: &session, meta: event.meta)
-            }
+            updatePlan(on: &session, meta: event.meta)
             if case .working(var w) = session.status {
                 if let tool = event.tool, !tool.isEmpty {
                     let target = ContentSanitizer.flatten(event.message, maxChars: 140)
@@ -568,7 +591,7 @@ package struct SessionBook: Equatable, Sendable {
                     w.plan = plan
                 }
                 session.status = .working(w)
-            } else if !isSubagent, let tool = event.tool, !tool.isEmpty, !session.status.isWaiting {
+            } else if let tool = event.tool, !tool.isEmpty, !session.status.isWaiting {
                 // A step about to run begins a turn only after one that was seen to end.
                 resumeOrStartTurn(on: &session, at: event.tsMs, startSeen: session.settledAtMs != nil)
                 if case .working(var w) = session.status {
@@ -610,6 +633,12 @@ package struct SessionBook: Equatable, Sendable {
             let failed = (event.kind == .failed)
             if isSubagent {
                 resolveWait(on: &session, speaker: event.subagentID, at: event.tsMs, viaDismiss: false)
+                break
+            }
+            // An error ends a turn twice: as itself, then as a turn that says nothing. Nothing was done in between.
+            if !failed, case .ready(let outcome) = session.status, outcome.failed,
+               event.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
                 break
             }
             let words = event.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -654,6 +683,7 @@ package struct SessionBook: Equatable, Sendable {
                 session.heldTurn = nil
                 session.preWait = nil
                 session.turnStartMs = nil
+                session.startState = nil
                 session.status = .idle(.atPrompt)
             }
 
@@ -725,10 +755,10 @@ package struct SessionBook: Equatable, Sendable {
         var out: [WorkStretch] = []
         func add(
             _ key: SessionKey, _ agent: AgentID, _ cwd: String, _ start: Int64?, _ end: Int64?, unseen: Bool,
-            _ before: DirtyState? = nil
+            _ before: DirtyState? = nil, folders: [String] = []
         ) {
             guard let start, start > 0, !cwd.isEmpty else { return }
-            out.append(WorkStretch(key: key, agent: agent, cwd: cwd, startMs: start, endMs: end, unseen: unseen, start: before))
+            out.append(WorkStretch(key: key, agent: agent, cwd: cwd, startMs: start, endMs: end, unseen: unseen, start: before, folders: folders))
         }
         for session in sessions.values {
             switch session.status {
@@ -737,7 +767,7 @@ package struct SessionBook: Equatable, Sendable {
             case .waiting:
                 add(session.key, session.agent, session.cwd, session.turnStartMs, nil, unseen: false, session.startState)
             case .ready(let outcome):
-                add(session.key, session.agent, session.cwd, outcome.startedAtMs, outcome.endedAtMs, unseen: true, session.startState)
+                add(session.key, session.agent, session.cwd, outcome.startedAtMs, outcome.endedAtMs, unseen: true, session.startState, folders: session.turnFolders)
             case .idle:
                 break
             }
@@ -833,8 +863,10 @@ package struct SessionBook: Equatable, Sendable {
                         sessions[key] = session
                         continue
                     }
+                    // Quiet, not known to be over: a long command says nothing. If it ends after all, it is still
+                    // the turn that began when it did.
+                    session.preWait = .working(work)
                     session.status = .idle(.atPrompt)
-                    session.turnStartMs = nil
                     sessions[key] = session
                     continue
                 }
@@ -853,7 +885,8 @@ package struct SessionBook: Equatable, Sendable {
             }
 
             if session.status.isIdle {
-                let shouldPrune = session.closed || session.pid == 0 || !session.agent.singleSessionPerProcess
+                let quiet = session.interruptedWork != nil && session.pid > 0
+                let shouldPrune = session.closed || session.pid == 0 || (!session.agent.singleSessionPerProcess && !quiet)
                 if shouldPrune && nowMs - session.lastEventMs >= Self.multiSessionIdleMs {
                     toRemove.append(key)
                 }
@@ -1013,8 +1046,10 @@ package struct SessionBook: Equatable, Sendable {
     private mutating func retireEarlierSessions(onPID pid: Int32, agent: AgentID, keeping currentKey: SessionKey) {
         let keys = Array(sessions.keys)
         for key in keys where key != currentKey {
-            guard let existing = sessions[key], existing.agent == agent, existing.pid == pid else { continue }
+            guard var existing = sessions[key], existing.agent == agent, existing.pid == pid else { continue }
             if existing.status.isWaiting { continue }
+            keepResult(on: &existing)
+            sessions[key] = existing
             if existing.status.isReady {
                 // A new conversation in the same process does not mean the last result was read.
                 sessions[key]?.closed = true
@@ -1026,6 +1061,26 @@ package struct SessionBook: Equatable, Sendable {
         }
     }
 
+    /// The next prompt ends the showing of a result. One the person wrote means they had read it: history keeps it.
+    /// One that started by itself does not: the result stays to be seen, as an entry of its own.
+    private mutating func setResultAside(on session: inout SessionRecord, for prompt: String, at tsMs: Int64) {
+        guard case .ready(let outcome) = session.status else { return }
+        guard tsMs - outcome.endedAtMs <= Self.queuedPromptMs || prompt.hasPrefix("<task-notification") else {
+            let closed = session.closed
+            session.closed = false
+            _ = markReadySeen(on: &session, at: tsMs)
+            session.closed = closed
+            return
+        }
+        var kept = session
+        kept.sessionID = "\(session.key.identifier)#\(outcome.endedAtMs)"
+        kept.key = SessionKey(agent: session.agent, sessionID: kept.sessionID)
+        kept.closed = true
+        kept.pid = 0
+        kept.unseenResult = nil
+        sessions[kept.key] = kept
+    }
+
     private func startNewTurn(on session: inout SessionRecord, at tsMs: Int64) {
         session.waitingQueue.removeAll()
         session.dismissedWait = nil
@@ -1033,6 +1088,7 @@ package struct SessionBook: Equatable, Sendable {
         session.preWait = nil
         session.settledAtMs = nil
         session.startState = nil
+        session.turnFolders = []
         session.unseenResult = nil
         session.lastWords = ""
         session.turnStartMs = tsMs
@@ -1045,7 +1101,9 @@ package struct SessionBook: Equatable, Sendable {
     /// has looked at (a stop hook sent it back, a background task woke it); else it is a turn of its own, whose
     /// start is known only when it was `startSeen`.
     private func resumeOrStartTurn(on session: inout SessionRecord, at tsMs: Int64, startSeen: Bool) {
-        if case .idle(.dismissed) = session.status, let work = session.interruptedWork ?? session.turnStartMs.map({ WorkingState(startedAtMs: $0) })
+        // Dismissed, or quiet for so long that it was taken for over (`tick`).
+        if session.status.isIdle, let work = session.interruptedWork
+            ?? (session.status == .idle(.dismissed) ? session.turnStartMs.map { WorkingState(startedAtMs: $0) } : nil)
         {
             session.status = .working(work)
             session.preWait = nil
@@ -1062,6 +1120,25 @@ package struct SessionBook: Equatable, Sendable {
         }
         startNewTurn(on: &session, at: tsMs)
         if !startSeen { session.turnStartMs = nil }
+    }
+
+    private static let maxFolders = 24
+
+    /// Where a step worked: the file it wrote, the folder its command went to, the folder it ran in.
+    private func noteFolders(of event: PulseEvent, in session: inout SessionRecord) {
+        let tool = (event.tool ?? "").lowercased()
+        var folders: [String] = event.cwd.isEmpty ? [] : [event.cwd]
+        if ["edit", "write", "create", "patch", "replace"].contains(where: tool.contains) {
+            if event.message.hasPrefix("/") { folders.append((event.message as NSString).deletingLastPathComponent) }
+        } else if ["bash", "shell", "exec", "terminal", "command"].contains(where: tool.contains),
+                  let range = event.message.range(of: #"(?:^|[;&|]\s*)(?:cd|git\s+-C)\s+["']?/[^\s"';&|]+"#, options: .regularExpression),
+                  let start = event.message[range].firstIndex(of: "/")
+        {
+            folders.append(String(event.message[start..<range.upperBound]))
+        }
+        for folder in folders.map(SessionKey.normalizePath) where folder != session.cwd && folder.count > 1 {
+            if session.turnFolders.count < Self.maxFolders, !session.turnFolders.contains(folder) { session.turnFolders.append(folder) }
+        }
     }
 
     /// A step written after its turn had ended is that turn's: it starts nothing.
@@ -1193,7 +1270,7 @@ package struct SessionBook: Equatable, Sendable {
         switch session.status {
         case .ready(let outcome): session.preWait = .ready(outcome)
         // A second prompt after a dismissed one still belongs to the interrupted turn.
-        case .idle(.dismissed) where session.interruptedWork != nil: break
+        case .idle where session.interruptedWork != nil: break
         case .idle(let reason): session.preWait = .idle(reason)
         case .working(let work): session.preWait = .working(work)
         case .waiting: break

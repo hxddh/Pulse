@@ -53,9 +53,9 @@ package enum ParsedHookAction: Equatable, Sendable {
 // MARK: - Central Agent Registry (Tier 1 + Tier 2 Declarative)
 
 package enum AgentRegistry {
-    /// Whether the agent says when each question or permission was answered (OpenCode's `*.replied`).
+    /// Whether the agent says when each question or permission was answered (OpenCode's `*.replied`, Pi's `ui_prompt_end`).
     package static func reportsAnswers(_ agent: AgentID) -> Bool {
-        agent == .opencode
+        agent == .opencode || agent == .pi
     }
 
     package static func contract(for agent: AgentID) -> AgentContract {
@@ -65,7 +65,7 @@ package enum AgentRegistry {
                 id: .claude,
                 vendorDir: ".claude",
                 configPath: ".claude/settings.json",
-                format: .nestedJSON(asyncEntries: true),
+                format: .nestedJSON(asyncEntries: true, syncEvents: ["Interrupt"], timeouts: ["Interrupt": 3]),
                 events: [
                     InstalledEventSpec("SessionStart"),
                     InstalledEventSpec("UserPromptSubmit"),
@@ -80,6 +80,7 @@ package enum AgentRegistry {
                     InstalledEventSpec("PostCompact"),
                     InstalledEventSpec("Stop"),
                     InstalledEventSpec("StopFailure"),
+                    InstalledEventSpec("Interrupt"),
                     InstalledEventSpec("SessionEnd"),
                 ],
                 shadowConfigPath: nil,
@@ -326,6 +327,8 @@ package enum AgentRegistry {
 
     private static func isForeignHostRunningClaudeHook(_ payload: [String: Any], expectedEvent: String) -> Bool {
         if payload["cursor_version"] != nil { return true }
+        // Grok Build reads Claude's settings too, and spells its fields its own way.
+        if payload["hookEventName"] != nil && payload["hook_event_name"] == nil { return true }
         if payload["conversation_id"] != nil && payload["generation_id"] != nil { return true }
         if let hookName = payload["hook_event_name"] as? String, !hookName.isEmpty, hookName != expectedEvent {
             return true
@@ -443,6 +446,13 @@ package enum AgentRegistry {
                 return .emit(kind: .status, message: "background tasks running")
             }
             return .emit(kind: .turn, message: str(payload, "last_assistant_message"))
+        case "Interrupt":
+            // Stopped by a hook, a permission check or a service: nobody asked for it, and nobody may know.
+            if str(payload, "source") == "system" {
+                let reason = str(payload, "reason")
+                return .emit(kind: .failed, isError: true, message: "Interrupted by the system" + (reason.isEmpty ? "" : " (\(reason))"))
+            }
+            return .emit(kind: .stopped)
         case "StopFailure":
             let err = optStr(payload, "last_assistant_message")
                 ?? optStr(payload, "error_details")

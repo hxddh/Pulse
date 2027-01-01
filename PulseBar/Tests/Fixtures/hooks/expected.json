@@ -1,6 +1,8 @@
 {
   "about": "What each hook payload in this folder becomes when pulse-hook reads it: the event's kind, or ignored. A file is <agent>/<event>[@variant].json: the JSON pulse-hook gets on stdin — from the agent itself, or, for Pi and OpenCode, from the module Pulse installs (scripts/js_adapters_test.mjs checks what those modules send for each vendor event). Rebuilt from each vendor's own source and documentation (docs/vendor-formats.json), not captured from a live run. `fields` pins what is read out of it. Read by VendorFormatTests.",
   "expected": {
+    "claude/Interrupt": "stopped",
+    "claude/Interrupt@system": "failed",
     "claude/Notification": "permission",
     "claude/Notification@agent_needs_input": "ignored",
     "claude/Notification@elicitation_dialog": "question",
@@ -25,6 +27,7 @@
     "claude/SessionStart@named": "start",
     "claude/Stop": "turn",
     "claude/Stop@vscode": "ignored",
+    "claude/Stop@grok": "ignored",
     "claude/StopFailure": "failed",
     "claude/SubagentStart": "start",
     "claude/SubagentStop": "turn",
