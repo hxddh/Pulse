@@ -303,7 +303,6 @@ package actor TerminalFocus {
 
         // The pane is chosen; it only counts once the terminal showing it is in front.
         if let tty = chosen?.tty, LandingPlanner.isValidTTY(tty) {
-            if resolvedOuter.contains("com.mitchellh.ghostty"), await focusGhostty(tty: tty) { return .exact }
             if resolvedOuter.contains("com.googlecode.iterm2") || resolvedOuter.contains("com.apple.Terminal"),
                await focusTerminalOrITerm(tty: tty, preferred: resolvedOuter.contains("com.googlecode.iterm2") ? .iterm2 : .terminal)
             {
