@@ -4,6 +4,67 @@ import Testing
 
 @Suite("ProcessMonitor, LandingPlanner & TranscriptEnricher")
 struct ProcessLandingTranscriptTests {
+    @Test("How Codex's command ended is read from its record, under the same call", arguments: [
+        ("failed", 1, true, VerificationStatus.failed), ("completed", 0, true, .passed),
+        ("completed", 0, false, .ran), ("failed", -1, true, .ran), ("declined", 1, true, .ran),
+    ])
+    func codexExit(status: String, code: Int, reads: Bool, expected: VerificationStatus) throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("rollout-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: file) }
+        // As codex-cli 0.180.0 writes them; another call before and after it.
+        func line(_ id: String, _ status: String, _ code: Int) -> String {
+            #"{"timestamp":"2027-01-02T10:24:35.284Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"\#(id)","command":["/bin/bash","-lc","npm test"],"status":"\#(status)","aggregated_output":"","exit_code":\#(code)}}}"#
+        }
+        try [line("c0", "completed", 0), line("c1", status, code), line("c2", "failed", 7)].joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "session_id": "s", "cwd": "/p", "hook_event_name": "PostToolUse", "transcript_path": file.path, "tool_use_id": "c1",
+            "tool_name": "Bash", "tool_input": ["command": "npm test"], "tool_response": "1 test failed\n",
+        ] as [String: Any])
+        let event = HookReceiver.buildEvent(
+            agent: .codex, eventName: "PostToolUse", stdin: String(decoding: payload, as: UTF8.self), nowMs: 1,
+            readsTranscripts: reads, overridePID: 0, overrideLanding: LandingHandle()
+        )
+        let signal = VerificationDetector.detect(
+            tool: event.tool, target: event.message, isError: event.isError, exitCodeKnown: event.meta.exitCodeKnown ?? true,
+            errorExcerpt: event.meta.errorDetail, nowMs: 1
+        )
+        #expect(signal?.status == expected)
+        if expected == .failed { #expect(signal?.errorExcerpt?.contains("1 test failed") == true) }
+    }
+
+    // Lines as Copilot CLI 1.0.129 writes them to its events.jsonl.
+    @Test("Copilot's last words and its interrupted turns are read from its record")
+    func copilotRecord() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("copilot-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let folder = home.appendingPathComponent(".copilot/session-state/s1", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("events.jsonl")
+        func line(_ type: String, _ data: String) -> String { #"{"type":"\#(type)","data":{\#(data)},"timestamp":"2027-01-02T11:13:53.878Z"}"# }
+        func write(_ lines: [String]) throws { try lines.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8) }
+        let asked = line("user.message", #""content":"go""#)
+        let said = line("assistant.message", #""content":"All done.","toolRequests":[]"#)
+        let ended = line("assistant.turn_end", #""turnId":"0""#)
+        let broken = line("abort", #""reason":"user_initiated""#)
+
+        try write([asked, said, line("assistant.message", #""content":"A helper's.","parentToolCallId":"c""#), ended])
+        let stop = #"{"sessionId":"s1","cwd":"/p","transcriptPath":"\#(file.path)","stopReason":"end_turn"}"#
+        func words(_ reads: Bool) -> String {
+            HookReceiver.buildEvent(
+                agent: .copilot, eventName: "agentStop", stdin: stop, nowMs: 1, readsTranscripts: reads, overridePID: 0, overrideLanding: LandingHandle()
+            ).message
+        }
+        #expect(words(true) == "All done." && words(false).isEmpty)
+        func stopped() -> Int64? { TranscriptEnricher.probeActiveRun(agent: .copilot, sessionID: "s1", cwd: "/p", homeDirectory: home)?.stoppedAtMs }
+        #expect(stopped() == nil)
+        try write([asked, said, ended, asked])
+        #expect(words(true).isEmpty, "the words before this prompt are another turn's")
+        try write([asked, broken, ended])
+        #expect(stopped() == 1_798_888_433_878)
+        try write([asked, broken, ended, asked])
+        #expect(stopped() == nil, "it was asked again")
+    }
+
     @Test("Codex records an Esc in its own file alone, and a turn begun since is running")
     func codexStop() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("pulse-stop-\(UUID().uuidString)")

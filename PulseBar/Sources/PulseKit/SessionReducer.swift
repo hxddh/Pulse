@@ -55,6 +55,8 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
     package var unseenResult: TurnOutcome?
     /// Folders this turn's steps named in full, and the ones it moved to: its work may be in another repository.
     package var turnFolders: [String] = []
+    /// Typed while the turn ran (Claude), and not taken up by it yet.
+    package var queuedPrompt: String?
     /// When set aside by a queued prompt, the live session key this result came from.
     package var setAsideFrom: SessionKey? = nil
 
@@ -117,7 +119,7 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
              explicitName, firstPrompt, currentPrompt, lastWords,
              lastEventMs, turnStartMs, latestVerification, tasks,
              waitingQueue, dismissedWait, heldTurn, preWait, closed, settledAtMs, startState, unseenResult, turnFolders,
-             setAsideFrom
+             queuedPrompt, setAsideFrom
     }
 
     package init(from decoder: Decoder) throws {
@@ -148,6 +150,7 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
         startState = try c.decodeIfPresent(DirtyState.self, forKey: .startState)
         unseenResult = try c.decodeIfPresent(TurnOutcome.self, forKey: .unseenResult)
         turnFolders = try c.decodeIfPresent([String].self, forKey: .turnFolders) ?? []
+        queuedPrompt = try c.decodeIfPresent(String.self, forKey: .queuedPrompt)
         setAsideFrom = try c.decodeIfPresent(SessionKey.self, forKey: .setAsideFrom)
     }
 
@@ -448,6 +451,8 @@ package struct SessionBook: Equatable, Sendable {
             session.pidStartMs = ProcessMonitor.processStartMs(pid: event.pid)
         }
 
+        if !isSubagent { beginQueuedTurn(on: &session, for: event) }
+
         // Apply state transition.
         switch event.kind {
         case .start:
@@ -489,7 +494,10 @@ package struct SessionBook: Equatable, Sendable {
             if session.status.isWorking {
                 // Said while the turn goes on: it is the same turn, and what it has done stays its own.
                 if let prompt {
-                    session.currentPrompt = session.currentPrompt.map { ContentSanitizer.flatten("\($0) · \(prompt)", maxChars: 240) } ?? prompt
+                    // Claude says it as it is typed: whether this turn takes it up or the next one is seen only later.
+                    let said = event.agent == .claude ? session.queuedPrompt : session.currentPrompt
+                    let both = said.map { ContentSanitizer.flatten("\($0) · \(prompt)", maxChars: 240) } ?? prompt
+                    if event.agent == .claude { session.queuedPrompt = both } else { session.currentPrompt = both }
                 }
             } else {
                 setResultAside(on: &session, for: rawPrompt, at: event.tsMs)
@@ -1129,7 +1137,27 @@ package struct SessionBook: Equatable, Sendable {
         kept.pid = 0
         kept.landing = session.landing.afterExit()
         kept.unseenResult = nil
+        kept.queuedPrompt = nil
         sessions[kept.key] = kept
+    }
+
+    /// Typed while Claude worked, a prompt is taken up as the next step ends; when the turn ended first (or was broken off), it begins
+    /// the next turn by itself, and nothing says so but what that turn does.
+    private mutating func beginQueuedTurn(on session: inout SessionRecord, for event: PulseEvent) {
+        guard let queued = session.queuedPrompt, [.status, .tool, .turn, .failed].contains(event.kind) || event.kind.waitKind != nil
+        else { return }
+        if session.status.isWorking {
+            guard event.kind == .tool else { return }
+            session.queuedPrompt = nil
+            session.currentPrompt = session.currentPrompt.map { ContentSanitizer.flatten("\($0) · \(queued)", maxChars: 240) } ?? queued
+        } else if let ended = session.settledAtMs, !session.status.isWaiting {
+            // A step that began before the end is the ended turn's, written late; an error is followed by a bare end.
+            if event.kind == .tool, event.tsMs - (event.meta.durationMs ?? 0) < ended { return }
+            if event.kind == .turn, case .ready(let outcome) = session.status, outcome.failed { return }
+            setResultAside(on: &session, for: queued, at: ended)
+            session.currentPrompt = queued
+            startNewTurn(on: &session, at: ended)
+        }
     }
 
     private func startNewTurn(on session: inout SessionRecord, at tsMs: Int64) {
@@ -1143,6 +1171,7 @@ package struct SessionBook: Equatable, Sendable {
         session.unseenResult = nil
         session.lastWords = ""
         session.turnStartMs = tsMs
+        session.queuedPrompt = nil
         session.latestVerification = nil
         session.tasks.removeAll()
         session.status = .working(WorkingState(startedAtMs: tsMs))

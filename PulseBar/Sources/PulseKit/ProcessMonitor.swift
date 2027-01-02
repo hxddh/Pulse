@@ -163,9 +163,9 @@ package enum ProcessMonitor {
         if deniedBasenames.contains(exeBase) && !interpreterNames.contains(exeBase) {
             return nil
         }
-        // Reject Cursor.app / Codex.app Electron helper processes.
+        // Reject Cursor.app (now Grok Build.app) / Codex.app Electron helper processes.
         let lowerPath = executablePath.lowercased()
-        if lowerPath.contains("cursor.app/contents/") || lowerPath.contains("codex.app/contents/") {
+        if ["cursor.app/contents/", "grok build.app/contents/", "codex.app/contents/"].contains(where: lowerPath.contains) {
             return nil
         }
 

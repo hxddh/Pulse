@@ -229,8 +229,8 @@ package struct L10n: Sendable {
     package var transcriptEnrichment: String { isZh ? "读取本机的会话记录" : "Read Transcripts on This Mac" }
     package var transcriptEnrichmentHint: String {
         isZh
-            ? "用 Claude 和 Codex 存在本机的记录补上标题、最后的回复和没报出来的错误。只读，不联网。"
-            : "Claude and Codex keep records here: titles, last replies, and errors they did not report. Read only, no network."
+            ? "用 Claude、Codex 和 Copilot 存在本机的记录，补上标题、最后的回复、测试的结果和没报出来的错误。只读，不联网。"
+            : "Claude, Codex and Copilot keep records here: titles, last replies, how tests ended, and errors they did not report. Read only, no network."
     }
     package var connectAll: String { isZh ? "全部连接" : "Connect All" }
     package var disconnectAll: String { isZh ? "全部断开" : "Disconnect All" }

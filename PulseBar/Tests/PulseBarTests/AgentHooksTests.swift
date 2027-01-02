@@ -4,6 +4,52 @@ import Testing
 
 @Suite("AgentHooks, JSONC Patcher & Installer")
 struct AgentHooksTests {
+    // `toolResult` and `toolArgs` as Copilot CLI 1.0.129 sends them.
+    @Test("How a command of Copilot's and OpenCode's ended is said only when it is known", arguments: [
+        (AgentID.copilot, "1 failed\\n<shellId: 0 completed with exit code 1>", VerificationStatus.failed),
+        (.copilot, "ok\\n<shellId: 12 completed with exit code 0>", .passed),
+        (.copilot, "<shellId: 0 completed with exit code 0>\\nstill running", .ran),
+        (.opencode, #""exit_code":1,"is_error":false"#, .failed), (.opencode, #""exit_code":0,"is_error":false"#, .passed),
+        (.opencode, #""is_error":false"#, .ran), (.opencode, #""is_error":true"#, .failed),
+    ])
+    func shellExit(agent: AgentID, said: String, expected: VerificationStatus) {
+        let event = agent == .copilot
+            ? HookReceiver.buildEvent(
+                agent: agent, eventName: "postToolUse",
+                stdin: #"{"sessionId":"s","cwd":"/p","toolName":"bash","toolArgs":{"command":"npm test"},"toolResult":{"resultType":"success","textResultForLlm":"\#(said)"}}"#,
+                nowMs: 1, overridePID: 0, overrideLanding: LandingHandle()
+            )
+            : HookReceiver.buildEvent(
+                agent: agent, eventName: "session.tool.success", stdin: #"{"sessionID":"s","directory":"/p","tool_name":"shell","target":"npm test",\#(said)}"#,
+                nowMs: 1, overridePID: 0, overrideLanding: LandingHandle()
+            )
+        #expect(event.message == "npm test")
+        let signal = VerificationDetector.detect(
+            tool: event.tool, target: event.message, isError: event.isError, exitCodeKnown: event.meta.exitCodeKnown ?? true,
+            errorExcerpt: event.meta.errorDetail, nowMs: 1
+        )
+        #expect(signal?.status == expected)
+    }
+
+    @Test("Qwen's idle with no Stop before it is a turn broken off, not a result")
+    func qwenEsc() {
+        func event(_ name: String, _ stdin: String, _ at: Int64) -> PulseEvent {
+            HookReceiver.buildEvent(agent: .qwen, eventName: name, stdin: stdin, nowMs: at, overridePID: 0, overrideLanding: LandingHandle())
+        }
+        let asked = event("UserPromptSubmit", #"{"session_id":"q","cwd":"/p","prompt":"go"}"#, 1_000)
+        let idle = #"{"session_id":"q","cwd":"/p","notification_type":"idle_prompt"}"#
+        let key = SessionKey(agent: .qwen, sessionID: "q")
+        var broken = SessionBook()
+        for next in [asked, event("Notification", idle, 5_000)] { broken.apply(next) }
+        #expect(broken.sessions[key]?.status == .idle(.atPrompt))
+        var done = SessionBook()
+        for next in [asked, event("Stop", #"{"session_id":"q","cwd":"/p","last_assistant_message":"Done."}"#, 5_000), event("Notification", idle, 5_050)] {
+            done.apply(next)
+        }
+        guard case .ready(let outcome) = done.sessions[key]?.status else { Issue.record("no result"); return }
+        #expect(outcome.summary == "Done.")
+    }
+
     @Test("Claude accepts standard timestamp field (v46 time-bomb fixed) and still rejects Cursor foreign host")
     func claudeForeignHostAndTimestamp() {
         let claudeWithTimestamp = """

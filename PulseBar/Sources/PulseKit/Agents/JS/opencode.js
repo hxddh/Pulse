@@ -236,6 +236,14 @@ function step(own, extra) {
   return extra
 }
 
+// How a command ended. OpenCode calls the step a success whatever it was.
+function exited(metadata, output) {
+  const m = metadata || {}
+  const code = typeof m.exit === "number" ? m.exit : m.exitCode
+  if (typeof code !== "number") return {}
+  return code === 0 ? { exit_code: 0 } : { exit_code: code, error: `Exit code ${code}\n${typeof output === "string" ? output.slice(-500) : ""}` }
+}
+
 // The turn's end, with the words it ended on.
 function ended(type, own, directory) {
   const said = SAID.get(own)
@@ -340,6 +348,7 @@ function legacy(event, base) {
       target: target(state.input, name),
       is_error: state.status === "error",
       duration_ms: took,
+      ...exited(state.metadata, state.output),
     }))
   }
   const own = p.sessionID || ""
@@ -388,9 +397,8 @@ function legacy(event, base) {
     STATUS.delete(own)
     // The run is over: no ask of it is still open.
     OPEN.delete(own)
+    // Said twice after an Esc: neither is a turn's end, until the next one begins.
     if (ABORTED.has(own) || ERRORED.has(own)) {
-      ABORTED.delete(own)
-      ERRORED.delete(own)
       SAID.delete(own)
       return
     }
@@ -491,6 +499,7 @@ function current(event, base) {
       target: call.target,
       is_error: type === "session.tool.failed",
       duration_ms: call.at > 0 && now >= call.at ? Math.round(now - call.at) : 0,
+      ...exited(d.metadata),
     }))
   }
   if (child(own)) return

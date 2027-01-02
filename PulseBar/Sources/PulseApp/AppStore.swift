@@ -126,7 +126,7 @@ package final class AppStore {
     package init(directory: URL = SQLiteStore.defaultDirectory()) {
         self.directory = directory
         self.wakeSocket = WakeSocketServer(directory: directory)
-        let loaded = Self.loadSettings(from: directory)
+        let loaded = PulseSettings.load(from: directory)
         self.settings = loaded
         self.installer = HookInstaller(pulseDirectory: directory)
         self.isPinned = loaded.panelPinned
@@ -1229,9 +1229,9 @@ package final class AppStore {
         var candidates: [(SessionKey, AgentID, String, String)] = []
 
         for s in book.allSessions where s.status.isWorking && !s.closed && !s.sessionID.isEmpty {
-            guard s.agent == .codex || s.agent == .claude else { continue }
+            guard [.codex, .claude, .copilot].contains(s.agent) else { continue }
             activeWorkingKeys.insert(s.key)
-            let thresholdMs: Int64 = (s.agent == .codex) ? 25_000 : 45_000
+            let thresholdMs: Int64 = (s.agent == .claude) ? 45_000 : 25_000
             if now - s.lastEventMs >= thresholdMs {
                 candidates.append((s.key, s.agent, s.sessionID, s.cwd))
             }
@@ -1610,14 +1610,6 @@ package final class AppStore {
 
     private func nowMs() -> Int64 {
         Int64(Date().timeIntervalSince1970 * 1000)
-    }
-
-    private static func loadSettings(from dir: URL) -> PulseSettings {
-        let url = dir.appendingPathComponent("settings.json")
-        guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode(PulseSettings.self, from: data)
-        else { return PulseSettings() }
-        return decoded
     }
 
     private static func saveSettings(_ settings: PulseSettings, to dir: URL) {

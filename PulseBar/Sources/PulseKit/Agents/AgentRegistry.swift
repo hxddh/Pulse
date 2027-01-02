@@ -573,9 +573,11 @@ package enum AgentRegistry {
     /// What the plugin (`JS/opencode.js`) sends, from OpenCode 1.x and 2.x.
     private static func interpretOpenCode(event: String, payload: [String: Any]) -> ParsedHookAction {
         func step() -> ParsedHookAction {
-            let failed = bool(payload, "is_error")
+            let code = int64(payload, "exit_code")
+            let failed = bool(payload, "is_error") || (code ?? 0) != 0
             var meta = EventMeta()
-            meta.exitCodeKnown = true
+            meta.exitCodeKnown = failed || code != nil || !VerificationDetector.isShellTool(str(payload, "tool_name"))
+            meta.errorDetail = optStr(payload, "error")
             meta.durationMs = int64(payload, "duration_ms")
             return .emit(kind: .tool, tool: str(payload, "tool_name"), isError: failed, meta: meta, message: str(payload, "target"))
         }
@@ -686,7 +688,8 @@ package enum AgentRegistry {
         case "Notification":
             let ntype = str(payload, "notification_type")
             if ntype == "permission_prompt" { return .emit(kind: .permission, message: str(payload, "message")) }
-            if ntype == "idle_prompt" { return .emit(kind: .idle) }
+            // Done, it says `Stop` first. Idle with no such word is a turn broken off (Esc): it has no event for that.
+            if ntype == "idle_prompt" { return .emit(kind: .stopped) }
             return .ignore(reason: "unhandled notification \(ntype)")
         case "SubagentStart":
             return .emit(kind: .start)
@@ -722,17 +725,28 @@ package enum AgentRegistry {
             return .emit(kind: .status)
         case "postToolUse", "postToolUseFailure":
             let tool = str(payload, "toolName")
-            var target = ""
-            if let argsStr = payload["toolArgs"] as? String,
-               let data = argsStr.data(using: .utf8),
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            {
-                target = extractToolTarget(tool: tool, input: obj)
-            }
+            // An object, as 1.0.129 sends it; its documentation says a string of JSON.
+            let args = payload["toolArgs"] as? [String: Any]
+                ?? (payload["toolArgs"] as? String).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
+            var failed = event == "postToolUseFailure"
             var meta = EventMeta()
-            meta.exitCodeKnown = true
-            if event == "postToolUseFailure" { meta.errorDetail = optStr(payload, "error") }
-            return .emit(kind: .tool, tool: tool, isError: event == "postToolUseFailure", meta: meta, message: target)
+            if failed {
+                meta.errorDetail = optStr(payload, "error")
+            } else if VerificationDetector.isShellTool(tool) {
+                // A command that failed is a success here too: how it ended is the last line of what it printed.
+                let printed = (payload["toolResult"] as? [String: Any])?["textResultForLlm"] as? String ?? ""
+                if let end = printed.range(of: #"<shellId: \S+ completed with exit code \d+>\s*$"#, options: .regularExpression),
+                   let code = Int(printed[end].drop { $0 != "c" }.filter(\.isNumber))
+                {
+                    meta.exitCodeKnown = true
+                    failed = code != 0
+                    if failed { meta.errorDetail = "Exit code \(code)\n\(printed[..<end.lowerBound].suffix(500))" }
+                } else {
+                    meta.exitCodeKnown = false
+                }
+            }
+            if meta.exitCodeKnown == nil { meta.exitCodeKnown = true }
+            return .emit(kind: .tool, tool: tool, isError: failed, meta: meta, message: extractToolTarget(tool: tool, input: args))
         case "notification":
             let kind = str(payload, "type").isEmpty ? str(payload, "notification_type") : str(payload, "type")
             if kind == "permission_prompt" { return .emit(kind: .permission, message: str(payload, "message")) }
