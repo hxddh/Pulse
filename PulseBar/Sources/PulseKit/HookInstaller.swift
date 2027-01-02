@@ -150,7 +150,7 @@ package final class HookInstaller: @unchecked Sendable {
         guard var entry = ledger.entries[agent.rawValue], let original = entry.originalContent,
               let current = try? String(contentsOf: url, encoding: .utf8), current == entry.writtenContent
         else { return }
-        let better = try withPulse(original, agent: agent, contract: contract)
+        let better = try withPulse(original, agent: agent, contract: contract, events: effectiveEvents(for: agent, contract: contract))
         guard better != current, NSDictionary(dictionary: try JSONPatcher.parseObject(better))
             .isEqual(NSDictionary(dictionary: try JSONPatcher.parseObject(current)))
         else { return }
