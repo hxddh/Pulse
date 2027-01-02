@@ -15,9 +15,9 @@ package struct InboxView: View {
     package var body: some View {
         VStack(spacing: 0) {
             header
-            if store.isFiltering || store.isSearching { searchField }
+            if store.isFiltering || store.isPopoverSearching { searchField }
             if offersSetup { setupBanner }
-            if store.projection.items.isEmpty && store.historyTurns.isEmpty && !store.isSearching {
+            if store.projection.items.isEmpty && store.popoverHistory.isEmpty && !store.isPopoverSearching {
                 ContentUnavailableView {
                     Label { Text(store.l10n.emptyTitle).font(.headline) } icon: { Image(systemName: "moon.zzz") }
                 } description: {
@@ -57,7 +57,7 @@ package struct InboxView: View {
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             Button(l.searchHelp, systemImage: "magnifyingglass") {
-                if store.isFiltering || store.isSearching { store.clearFilter() } else { store.isFiltering = true }
+                if store.isFiltering || store.isPopoverSearching { store.clearPopoverFilter() } else { store.isFiltering = true }
             }
             .help(l.searchHelp)
             Button(l.openWorkbench, systemImage: "arrow.up.forward.app") { store.openInWorkbench(key: store.popoverItem?.record.key) }
@@ -90,11 +90,11 @@ package struct InboxView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            TextField(store.l10n.filterPlaceholder, text: $store.filterText)
+            TextField(store.l10n.filterPlaceholder, text: $store.popoverFilterText)
                 .textFieldStyle(.plain)
                 .focused($searchFocused)
-            if store.isSearching {
-                Button(store.l10n.cancel, systemImage: "xmark.circle.fill") { store.clearFilter() }
+            if store.isPopoverSearching {
+                Button(store.l10n.cancel, systemImage: "xmark.circle.fill") { store.clearPopoverFilter() }
                     .buttonStyle(.plain)
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.secondary)
@@ -158,25 +158,25 @@ package struct InboxView: View {
 
     private var sessions: some View {
         let l = store.l10n
-        let history = store.historyTurns.prefix(12)
+        let history = store.popoverHistory.prefix(12)
         return ScrollViewReader { scroll in
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    if store.mainItems.isEmpty && history.isEmpty {
+                    if store.popoverMainItems.isEmpty && history.isEmpty {
                         Text(l.noMatches)
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 32)
                     }
-                    ForEach(store.mainItems) { row($0) }
-                    if !store.foldedQuietItems.isEmpty {
-                        fold(l.quietFoldLabel(store.foldedQuietItems.count), isOpen: $store.quietExpanded)
-                        if store.quietExpanded { ForEach(store.foldedQuietItems) { row($0) } }
+                    ForEach(store.popoverMainItems) { row($0) }
+                    if !store.popoverQuietItems.isEmpty {
+                        fold(l.quietFoldLabel(store.popoverQuietItems.count), isOpen: $store.quietExpanded)
+                        if store.quietExpanded { ForEach(store.popoverQuietItems) { row($0) } }
                     }
                     if !history.isEmpty {
-                        if !store.isSearching { fold(l.historyTitle, isOpen: $store.reviewedExpanded) }
-                        if store.isSearching || store.reviewedExpanded {
+                        if !store.isPopoverSearching { fold(l.historyTitle, isOpen: $store.reviewedExpanded) }
+                        if store.isPopoverSearching || store.reviewedExpanded {
                             ForEach(history) { turn in HistoryRow(store: store, turn: turn) }
                         }
                     }

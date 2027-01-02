@@ -724,7 +724,7 @@ private struct ChangesView: View {
             // In narrow windows (e.g. 880pt with sidebar open), collapse the 220pt file list into a top menu
             // so the code column keeps readable width instead of being squeezed to ~350pt.
             let showSidebarFiles = diff.files.count > 1 && geo.size.width >= 660
-            let showTopBar = (diff.files.count > 1 && !showSidebarFiles) || store.diffHunkTotal > 1
+            let showTopBar = !showSidebarFiles && (diff.files.count > 1 || store.diffHunkTotal > 1)
             VStack(spacing: 0) {
                 if !notices.isEmpty {
                     VStack(alignment: .leading, spacing: 6) { ForEach(notices) { Notice(symbol: $0.symbol, text: $0.text) } }
@@ -739,8 +739,15 @@ private struct ChangesView: View {
                 }
                 HStack(spacing: 0) {
                     if showSidebarFiles {
-                        files(diff)
-                            .frame(width: 220)
+                        VStack(spacing: 0) {
+                            files(diff)
+                            if store.diffHunkTotal > 1 {
+                                HStack { Spacer(); hunkButtons }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                            }
+                        }
+                        .frame(width: 220)
                         Divider()
                     }
                     NativeDiffView(
@@ -754,6 +761,17 @@ private struct ChangesView: View {
                 }
             }
         }
+    }
+
+    private var hunkButtons: some View {
+        let l = store.l10n
+        return HStack(spacing: 2) {
+            Button(l.prevHunkHelp, systemImage: "chevron.up") { store.jumpDiffHunk(delta: -1) }
+                .help(l.prevHunkHelp)
+            Button(l.nextHunkHelp, systemImage: "chevron.down") { store.jumpDiffHunk(delta: 1) }
+                .help(l.nextHunkHelp)
+        }
+        .buttonStyle(QuietButtonStyle(size: 24))
     }
 
     private func diffTopBar(_ diff: TurnDiff, showFilePicker: Bool) -> some View {
@@ -779,23 +797,15 @@ private struct ChangesView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize(horizontal: false, vertical: true)
-            } else if let selected = store.selectedDiffFile {
-                Text(selected)
+            } else if let only = diff.files.first {
+                Text(only.path)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             Spacer(minLength: 8)
-            if store.diffHunkTotal > 1 {
-                HStack(spacing: 2) {
-                    Button(l.prevHunkHelp, systemImage: "chevron.up") { store.jumpDiffHunk(delta: -1) }
-                        .help(l.prevHunkHelp)
-                    Button(l.nextHunkHelp, systemImage: "chevron.down") { store.jumpDiffHunk(delta: 1) }
-                        .help(l.nextHunkHelp)
-                }
-                .buttonStyle(QuietButtonStyle(size: 24))
-            }
+            if store.diffHunkTotal > 1 { hunkButtons }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 5)

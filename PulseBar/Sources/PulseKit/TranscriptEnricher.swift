@@ -22,17 +22,21 @@ package struct ActiveRunProbe: Equatable, Sendable {
     package var title: String?
     package var failedError: String?
     package var completedSummary: String?
+    /// When the person broke the turn off (Esc): no result and no error. Codex runs no hook for it.
+    package var stoppedAtMs: Int64?
 
     package init(
         fileURL: URL,
         title: String? = nil,
         failedError: String? = nil,
-        completedSummary: String? = nil
+        completedSummary: String? = nil,
+        stoppedAtMs: Int64? = nil
     ) {
         self.fileURL = fileURL
         self.title = title
         self.failedError = failedError
         self.completedSummary = completedSummary
+        self.stoppedAtMs = stoppedAtMs
     }
 }
 
@@ -86,13 +90,15 @@ package enum TranscriptEnricher {
             var firstPrompt: String?
             var terminalError: String?
             var terminalComplete: String?
+            var stoppedAtMs: Int64?
 
             for (index, obj) in (head + tail).enumerated() {
                 // How it stands is in the tail alone: what lies between it and the head was not read.
-                if index == head.count { (terminalError, terminalComplete) = (nil, nil) }
+                if index == head.count { (terminalError, terminalComplete, stoppedAtMs) = (nil, nil, nil) }
                 let type = (obj["type"] as? String) ?? ""
                 let payload = (obj["payload"] as? [String: Any]) ?? obj
                 let innerType = (payload["type"] as? String) ?? type
+                if ["task_started", "user_message", "task_complete", "error", "stream_error"].contains(innerType) { stoppedAtMs = nil }
 
                 if innerType == "task_started" || innerType == "user_message" || (payload["role"] as? String) == "user" {
                     terminalError = nil
@@ -110,7 +116,8 @@ package enum TranscriptEnricher {
                 } else if innerType == "turn_aborted" {
                     // User Esc / interrupt aborts are not failures.
                     if isUserAbort(payload) {
-                        terminalError = nil
+                        (terminalError, terminalComplete) = (nil, nil)
+                        stoppedAtMs = (obj["timestamp"] as? String).flatMap(milliseconds)
                     } else if let err = codexErrorMessage(payload, fallback: innerType) {
                         terminalError = ContentSanitizer.redact(err)
                         terminalComplete = nil
@@ -127,7 +134,8 @@ package enum TranscriptEnricher {
                 fileURL: matchURL,
                 title: firstPrompt,
                 failedError: terminalError,
-                completedSummary: terminalComplete
+                completedSummary: terminalComplete,
+                stoppedAtMs: stoppedAtMs
             )
 
         case .claude:
@@ -263,6 +271,12 @@ package enum TranscriptEnricher {
             lastWords: lastAssistant,
             failedError: failedError
         )
+    }
+
+    private static func milliseconds(_ timestamp: String) -> Int64? {
+        let date = (try? Date(timestamp, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true)))
+            ?? (try? Date(timestamp, strategy: .iso8601))
+        return date.map { Int64($0.timeIntervalSince1970 * 1000) }
     }
 
     private static func codexErrorMessage(_ payload: [String: Any], fallback: String?) -> String? {

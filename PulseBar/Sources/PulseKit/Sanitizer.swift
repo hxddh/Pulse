@@ -73,6 +73,29 @@ package enum ContentSanitizer {
         return result
     }
 
+    /// The same for a patch, line by line: a secret hides its own line, and every line keeps its place. A private key
+    /// ends where its lines do, so code that only names one ("-----BEGIN PRIVATE KEY-----" in a test) hides nothing else.
+    package static func redactPatch(_ patch: String) -> String {
+        var inKey = false
+        // By bytes: to Swift, a Windows line end is one character and no "\n".
+        return patch.utf8.split(separator: 10, omittingEmptySubsequences: false).map { raw -> String in
+            let line = String(Substring(raw))
+            if inKey {
+                let body = line.dropFirst()
+                if body.allSatisfy(\.isWhitespace), !line.isEmpty { return line }
+                let isKey = !line.isEmpty && "+- ".contains(line.first!)
+                    && body.range(of: #"^\s*["']?(?:[A-Za-z0-9+/=]*|(?:Proc-Type|DEK-Info): .*)(?:\\n)?["']?[\s,+\\;]*$"#, options: .regularExpression) != nil
+                if isKey { return String(line.prefix(1)) + "[REDACTED]" }
+                inKey = false
+            }
+            guard let begin = line.range(of: #"-----BEGIN [A-Z ]*PRIVATE KEY-----"#, options: .regularExpression) else { return redact(line) }
+            inKey = line.range(of: "-----END ", range: begin.upperBound..<line.endIndex) == nil
+            // All of it on this one line, its line ends written out.
+            let rest = line[begin.upperBound...].replacingOccurrences(of: #"[A-Za-z0-9+/=\\]{16,}"#, with: "[REDACTED]", options: .regularExpression)
+            return redact(String(line[..<begin.lowerBound])) + line[begin] + rest
+        }.joined(separator: "\n")
+    }
+
     package static func flatten(_ input: String, maxChars: Int = 200) -> String {
         let single = input
             .replacingOccurrences(of: "\r\n", with: " ")
@@ -281,14 +304,73 @@ package enum VerificationDetector {
     /// How one command in a line is tied to the next.
     private enum Joint { case and, or, pipe, sequence, background, end }
 
+    /// What a shell reads of several lines, as one: a line end between commands is `;`, one inside quotes a space. What
+    /// a here-document holds is text, not commands, and is left out, as comments are.
+    package static func oneLine(_ raw: String) -> String {
+        guard raw.contains(where: \.isNewline) else { return raw }
+        var out = "", quote: Character?, documents: [String] = []
+        let chars = Array(raw)
+        var i = 0
+        func endLine() {
+            while out.last?.isWhitespace == true { out.removeLast() }
+            let goesOn = out.isEmpty || ";&|{(".contains(out.last!)
+                || ["then", "do", "else"].contains(out.split(whereSeparator: { $0.isWhitespace || $0 == ";" }).last.map(String.init) ?? "")
+            out += goesOn ? " " : "; "
+        }
+        while i < chars.count {
+            let c = chars[i], next = i + 1 < chars.count ? chars[i + 1] : nil
+            i += 1
+            if c == "\\", quote != "'", let next {
+                if next.isNewline { out.append(" ") } else { out.append(c); out.append(next) }
+                i += 1
+            } else if let open = quote {
+                out.append(c.isNewline ? " " : c)
+                if c == open { quote = nil }
+            } else if c == "'" || c == "\"" {
+                quote = c
+                out.append(c)
+            } else if c == "#", out.isEmpty || out.last?.isWhitespace == true {
+                while i < chars.count, !chars[i].isNewline { i += 1 }
+            } else if c == "<", next == "<", i + 1 < chars.count, chars[i + 1] != "<", out.last != "<" {
+                // `<<EOF`, `<<-EOF`, `<<'EOF'`: its text starts on the next line.
+                out += "<<"
+                i += 1
+                if i < chars.count, chars[i] == "-" { out.append("-"); i += 1 }
+                while i < chars.count, chars[i] == " " { i += 1 }
+                var word = ""
+                while i < chars.count, !chars[i].isWhitespace, !";&|)<>".contains(chars[i]) { word.append(chars[i]); i += 1 }
+                out += word
+                let name = word.filter { !"'\"\\".contains($0) }
+                if !name.isEmpty { documents.append(name) }
+            } else if c.isNewline {
+                for name in documents {
+                    while i < chars.count {
+                        let end = chars[i...].firstIndex(where: \.isNewline) ?? chars.count
+                        let line = String(chars[i..<end]).trimmingCharacters(in: .whitespaces)
+                        i = min(end + 1, chars.count)
+                        if line == name { break }
+                    }
+                }
+                documents = []
+                endLine()
+            } else {
+                out.append(c)
+            }
+        }
+        while let last = out.last, last.isWhitespace || last == ";" { out.removeLast() }
+        return out.trimmingCharacters(in: .whitespaces)
+    }
+
     /// The commands of a shell line, and what follows each. Nil when a quote is left open.
-    private static func commands(in line: String) -> [(text: String, joint: Joint)]? {
+    private static func commands(in raw: String) -> [(text: String, joint: Joint)]? {
+        let line = oneLine(raw)
         var out: [(text: String, joint: Joint)] = []
         var current = "", quote: Character?
         let chars = Array(line)
         var i = 0
         func close(_ joint: Joint) {
             let text = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: #"^(?:(?:then|do|else|\{)\s+)+"#, with: "", options: .regularExpression)
             current = ""
             if !text.isEmpty { out.append((text, joint)) } else if joint == .background, !out.isEmpty { out[out.count - 1].joint = joint }
         }
@@ -427,11 +509,12 @@ package enum VerificationDetector {
         return true
     }
 
-    /// A test that failed is not made good by a build that passed, nor erased by an unknown `.ran` outcome.
+    /// A test that failed is not made good by a build that passed, nor by another check whose end is not known. Run
+    /// again itself, it may have passed since: then nothing is known of it, and "failed" is no longer so.
     package static func replaces(_ new: VerificationSignal, _ old: VerificationSignal?) -> Bool {
         guard let old, old.status == .failed, new.status != .failed else { return true }
-        if new.status == .ran { return false }
         if new.command == old.command { return true }
+        if new.status == .ran { return false }
         func isTest(_ signal: VerificationSignal) -> Bool {
             signal.command.contains("test") || ["vitest", "jest", "gates"].contains(signal.command)
         }
@@ -451,9 +534,13 @@ package enum VerificationDetector {
         guard isShellTool(tool) else { return nil }
         let cleanTarget = ContentSanitizer.flatten(target, maxChars: 180)
         guard !cleanTarget.isEmpty else { return nil }
-        let range = NSRange(cleanTarget.startIndex..<cleanTarget.endIndex, in: cleanTarget)
+        // A command as the shell sees it: words inside quotes only look like one.
+        let parts = commands(in: target)?.map(\.text)
         for item in compiled {
-            if item.regex.firstMatch(in: cleanTarget, range: range) != nil {
+            let found = parts.map { $0.contains { part in
+                item.regex.firstMatch(in: part, options: .anchored, range: NSRange(part.startIndex..<part.endIndex, in: part)) != nil
+            } } ?? (item.regex.firstMatch(in: cleanTarget, range: NSRange(cleanTarget.startIndex..<cleanTarget.endIndex, in: cleanTarget)) != nil)
+            if found {
                 let status: VerificationStatus
                 if !exitCodeKnown || !exitSpeaks(for: target, isError: isError) {
                     status = .ran

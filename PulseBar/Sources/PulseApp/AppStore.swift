@@ -38,6 +38,11 @@ package final class AppStore {
         didSet { if filterText != oldValue { loadHistory() } }
     }
     package private(set) var historyTurns: [ReviewedTurn] = []
+    /// The popover searches for itself: a word left in the review window must not hide who is waiting.
+    package var popoverFilterText: String = "" {
+        didSet { if popoverFilterText != oldValue { loadHistory() } }
+    }
+    package private(set) var popoverHistory: [ReviewedTurn] = []
     package private(set) var diffHunkNonce: Int = 0
     package private(set) var diffHunkDelta: Int = 0
     package var diffHunkTotal: Int = 0
@@ -234,20 +239,24 @@ package final class AppStore {
     package var selectedFolder: String { selectedReviewed?.cwd ?? selectedItem?.record.cwd ?? "" }
 
     package var popoverItem: InboxItem? {
-        let items = visibleItems
+        let items = popoverItems
         return items.first { $0.record.key == popoverKey } ?? items.first
     }
 
-    package var searchQuery: String { filterText.trimmingCharacters(in: .whitespacesAndNewlines) }
-    package var isSearching: Bool { !searchQuery.isEmpty }
+    private static func query(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    package var isSearching: Bool { !Self.query(filterText).isEmpty }
+    package var isPopoverSearching: Bool { !Self.query(popoverFilterText).isEmpty }
 
     /// The sessions listed first: every match of a search, else those that are busy, waiting or done.
-    package var mainItems: [InboxItem] {
-        guard isSearching else {
+    package var mainItems: [InboxItem] { items(matching: filterText) }
+    package var popoverMainItems: [InboxItem] { items(matching: popoverFilterText) }
+
+    private func items(matching text: String) -> [InboxItem] {
+        let needle = Self.query(text).lowercased()
+        guard !needle.isEmpty else {
             let active = projection.activeItems
             return active.isEmpty ? projection.items : active
         }
-        let needle = searchQuery.lowercased()
         return projection.items.filter { item in
             let record = item.record
             return [record.displayTitle, record.projectName, record.branch, record.agent.displayName,
@@ -256,12 +265,16 @@ package final class AppStore {
         }
     }
 
-    /// The quiet ones under their own fold; none when `mainItems` has them already.
-    package var foldedQuietItems: [InboxItem] {
-        isSearching || projection.activeItems.isEmpty ? [] : projection.quietItems
+    /// The quiet ones under their own fold; none when the list has them already.
+    package var foldedQuietItems: [InboxItem] { quietItems(apartFrom: isSearching) }
+    package var popoverQuietItems: [InboxItem] { quietItems(apartFrom: isPopoverSearching) }
+
+    private func quietItems(apartFrom searching: Bool) -> [InboxItem] {
+        searching || projection.activeItems.isEmpty ? [] : projection.quietItems
     }
 
     package var visibleItems: [InboxItem] { mainItems + (quietExpanded ? foldedQuietItems : []) }
+    package var popoverItems: [InboxItem] { popoverMainItems + (quietExpanded ? popoverQuietItems : []) }
 
     /// One row of the review window's list.
     package enum ListEntry: Hashable, Sendable {
@@ -345,8 +358,12 @@ package final class AppStore {
 
     package func clearFilter() {
         filterText = ""
-        isFiltering = false
         isWindowFiltering = false
+    }
+
+    package func clearPopoverFilter() {
+        popoverFilterText = ""
+        isFiltering = false
     }
 
     package func togglePinned() {
@@ -823,8 +840,8 @@ package final class AppStore {
 
         switch event.keyCode {
         case 53: // Esc
-            if (inWorkbench ? isWindowFiltering : isFiltering) || !filterText.isEmpty {
-                clearFilter()
+            if inWorkbench ? isWindowFiltering || !filterText.isEmpty : isFiltering || !popoverFilterText.isEmpty {
+                if inWorkbench { clearFilter() } else { clearPopoverFilter() }
                 event.window?.makeFirstResponder(nil)
                 return true
             }
@@ -1027,6 +1044,7 @@ package final class AppStore {
                 guard let self else { return }
                 self.book.load(sessions, subagentCallers: callers, reviewedHistory: history)
                 self.historyTurns = history
+                self.popoverHistory = history
                 self.lastAppliedSeq = lastSeq
                 let now = self.nowMs()
                 self.updateBook { book in
@@ -1260,6 +1278,12 @@ package final class AppStore {
                 self.attachTranscriptWatcherIfNeeded(key: key, agent: agent, sessionID: sessionID, cwd: cwd, fileURL: probe.fileURL)
 
                 let now = self.nowMs()
+                if let stopped = probe.stoppedAtMs, self.book.applyStop(at: stopped, forKey: key) {
+                    self.releaseTranscriptWatcher(for: key)
+                    self.reproject(nowMs: now)
+                    self.saveSnapshotAsync()
+                    return
+                }
                 if probe.failedError != nil || probe.completedSummary != nil || probe.title != nil {
                     self.book.applyEnrichment(
                         title: probe.title,
@@ -1425,17 +1449,19 @@ package final class AppStore {
         if inWorkbench {
             if let entry = next(windowEntries, after: selectedEntry) { select(entry) }
         } else {
-            popoverKey = next(visibleItems.map(\.record.key), after: popoverItem?.record.key)
+            popoverKey = next(popoverItems.map(\.record.key), after: popoverItem?.record.key)
         }
     }
 
     /// Acting on the selected session moves to the next one; acting on any other leaves the selection alone.
     private func advanceSelectionAfterAction(actedOn key: SessionKey) {
-        let keys = visibleItems.map(\.record.key)
-        guard let index = keys.firstIndex(of: key) else { return }
-        let next = index + 1 < keys.count ? keys[index + 1] : (index > 0 ? keys[index - 1] : nil)
-        if selectedKey == key { selectedKey = next }
-        if popoverKey == key { popoverKey = next }
+        func neighbour(in items: [InboxItem]) -> SessionKey? {
+            let keys = items.map(\.record.key)
+            guard let index = keys.firstIndex(of: key) else { return nil }
+            return index + 1 < keys.count ? keys[index + 1] : (index > 0 ? keys[index - 1] : nil)
+        }
+        if selectedKey == key { selectedKey = neighbour(in: visibleItems) }
+        if popoverKey == key { popoverKey = neighbour(in: popoverItems) }
     }
 
     private func handleNotificationAction(_ action: NotificationManager.BannerAction, key: SessionKey?) {
@@ -1523,12 +1549,15 @@ package final class AppStore {
 
     private func changeHistory(_ change: @escaping @Sendable (SQLiteStore) -> Void) {
         guard let db else { return }
-        let query = searchQuery
+        let query = Self.query(filterText), glance = Self.query(popoverFilterText)
         ioQueue.async {
             change(db)
             let updated = (try? db.searchReviewedTurns(query: query, limit: 150)) ?? []
+            let glanced = glance == query ? updated : (try? db.searchReviewedTurns(query: glance, limit: 150)) ?? []
             Task { @MainActor [weak self] in
-                guard let self, self.searchQuery == query else { return }
+                guard let self else { return }
+                if Self.query(self.popoverFilterText) == glance { self.popoverHistory = glanced }
+                guard Self.query(self.filterText) == query else { return }
                 self.historyTurns = updated
                 // An open history entry follows its saved self (its changes may have arrived since).
                 if let open = self.selectedReviewed, let fresh = updated.first(where: { $0.id == open.id }) {

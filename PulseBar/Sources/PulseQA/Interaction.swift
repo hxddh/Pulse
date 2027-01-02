@@ -56,9 +56,9 @@ enum Interaction {
         try await press(44, [], "/")
         try await check(editing(), "/ puts the cursor in the popover's search")
         for (code, letter) in [(1, "s"), (4, "h"), (31, "o"), (35, "p")] { try await press(UInt16(code), [], letter) }
-        try await check(store.filterText == "shop" && store.visibleItems.count == 1, "typing searches (\(store.filterText), \(store.visibleItems.count))")
+        try await check(store.popoverFilterText == "shop" && store.popoverItems.count == 1, "typing searches (\(store.popoverFilterText), \(store.popoverItems.count))")
         try await press(53)
-        try await check(store.filterText.isEmpty && popover.isVisible, "Esc first clears the search")
+        try await check(store.popoverFilterText.isEmpty && popover.isVisible, "Esc first clears the search")
         try await press(53)
         try await check(!popover.isVisible, "Esc then closes the popover")
         popover.open(anchoredTo: nil, selectKey: keys[1])
@@ -85,6 +85,14 @@ enum Interaction {
         try await press(44, [], "/")
         try await check(editing(), "/ puts the cursor in the review window's search")
         store.filterText = "Postgres"
+        popover.open(anchoredTo: nil, selectKey: nil)
+        try await Task.sleep(for: .milliseconds(300))
+        try await check(store.popoverItems.count > store.visibleItems.count && store.filterText == "Postgres",
+                        "the popover shows everyone, whatever the review window searches for")
+        popover.close(restorePreviousApp: false)
+        try await check(store.filterText == "Postgres", "closing the popover leaves the review window's search")
+        review.open(selectKey: nil, tab: .summary)
+        try await Task.sleep(for: .milliseconds(300))
         try await press(53)
         try await check(store.filterText.isEmpty && review.isVisible, "Esc clears the search and leaves the window open")
 

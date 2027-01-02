@@ -213,7 +213,7 @@ package enum GitDiffEngine {
                     hadEarlierEdits: $0.earlier
                 )
             },
-            unifiedPatch: ContentSanitizer.redact(patch.chunks.joined()),
+            unifiedPatch: ContentSanitizer.redactPatch(patch.chunks.joined()),
             truncated: patch.truncated || changes.files.count > maxListed,
             capturedAtMs: turn.endMs ?? turn.startMs,
             worktreeCollisions: changes.files.isEmpty ? [] : collisions(changes, runner: runner, others: placed.filter {
@@ -259,19 +259,10 @@ package enum GitDiffEngine {
         var out = Set(entries(status).filter {
             turn.start == nil ? changedSince(sinceMs, path: root + "/" + $0.path) : !untouched.contains($0.path)
         }.map(\.path))
-        if let startHead = turn.start?.head, !startHead.isEmpty,
-           let curHead = runner.run(["rev-parse", "--verify", "--quiet", "HEAD"]).map(text)?.trimmingCharacters(in: .newlines),
-           !curHead.isEmpty, curHead != startHead,
-           let committed = runner.run(diff + ["--name-only", "-z", startHead, curHead])
-        {
-            out.formUnion(fields(committed))
-        } else if turn.start == nil,
-                  let log = runner.run([
-                      "log", "-g", "--no-show-signature", "-n", "64", "--date=unix", "--format=%H%x00%P%x00%at%x00%gd%x00%gs", "HEAD",
-                  ]),
-                  let made = turnCommits(text(log), sinceMs: sinceMs, limit: 64),
-                  !made.commits.isEmpty
-        {
+        // Only the commits it made: a pull or a merge brings in what others changed.
+        if let log = runner.run([
+            "log", "-g", "--no-show-signature", "-n", "\(maxLog)", "--date=unix", "--format=%H%x00%P%x00%at%x00%gd%x00%gs", "HEAD",
+        ]), let made = turnCommits(text(log), sinceMs: sinceMs, startedAt: turn.start?.head) {
             for commit in made.commits where !commit.superseded {
                 if let names = runner.run(diff + ["--name-only", "-z", commit.from, commit.new]) {
                     out.formUnion(fields(names))

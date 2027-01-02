@@ -41,8 +41,7 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
     package func open(anchoredTo button: NSStatusBarButton?, selectKey: SessionKey?) {
         anchorButton = button ?? anchorButton
         store.popoverKey = selectKey
-        // Only clear filter when the review window is not actively open, so glancing at the popover never wipes review search.
-        if !isVisible && !store.workbenchOpen { store.clearFilter() }
+        if !isVisible { store.clearPopoverFilter() }
 
         let panel = ensurePanel()
         previousApp = NSWorkspace.shared.frontmostApplication
@@ -64,8 +63,7 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
         panel?.orderOut(nil)
         store.panelOpen = false
         if wasVisible {
-            store.isFiltering = false
-            if !store.workbenchOpen { store.clearFilter() }
+            store.clearPopoverFilter()
             lastClosedAt = Date()
         }
         if restorePreviousApp, let prev = previousApp, !prev.isTerminated {
@@ -153,10 +151,10 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
         isObservingSize = true
         withObservationTracking {
             _ = store.projection.items.count
-            _ = store.historyTurns.count
+            _ = store.popoverHistory.count
             _ = store.connections
             _ = store.toastMessage
-            _ = store.filterText
+            _ = store.popoverFilterText
             _ = store.quietExpanded
             _ = store.reviewedExpanded
             _ = store.isFiltering
