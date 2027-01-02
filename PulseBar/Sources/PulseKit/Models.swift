@@ -46,7 +46,7 @@ package enum AgentID: String, CaseIterable, Codable, Hashable, Comparable, Senda
         switch self {
         case .claude: "Claude Code"
         case .codex: "Codex"
-        case .cursor: "Cursor"
+        case .cursor: "Cursor / Grok Build" // renamed 2026-11-30; its folder and its hooks stay Cursor's
         case .opencode: "OpenCode"
         case .qwen: "Qwen Code"
         case .copilot: "Copilot CLI"
@@ -1213,5 +1213,10 @@ package struct PulseSettings: Equatable, Codable, Sendable {
 
     package func isQuiet(at nowMs: Int64) -> Bool {
         quietUntilMs > nowMs
+    }
+
+    package static func load(from directory: URL) -> PulseSettings {
+        (try? Data(contentsOf: directory.appendingPathComponent("settings.json")))
+            .flatMap { try? JSONDecoder().decode(PulseSettings.self, from: $0) } ?? PulseSettings()
     }
 }

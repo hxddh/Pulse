@@ -2,10 +2,14 @@
   "sessionId": "fx-copilot-1",
   "timestamp": 1790000000000,
   "cwd": "/Users/me/code/app",
+  "toolCallId": "call_1",
   "toolName": "bash",
-  "toolArgs": "{\"command\":\"npm test\",\"description\":\"Run tests\"}",
+  "toolArgs": {
+    "command": "npm test",
+    "description": "Run tests"
+  },
   "toolResult": {
     "resultType": "success",
-    "textResultForLlm": "42 passed"
+    "textResultForLlm": "42 passed\n<shellId: 0 completed with exit code 0>"
   }
 }

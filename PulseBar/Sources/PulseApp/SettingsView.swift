@@ -189,7 +189,7 @@ private struct SettingsRootView: View {
     }
 
     private static let editors = [
-        Editor(name: "Cursor", id: "com.todesktop.230313mzl4w4u92"), Editor(name: "VS Code", id: "com.microsoft.VSCode"),
+        Editor(name: "Cursor / Grok Build", id: "com.todesktop.230313mzl4w4u92"), Editor(name: "VS Code", id: "com.microsoft.VSCode"),
         Editor(name: "Windsurf", id: "com.exafunction.windsurf"), Editor(name: "Zed", id: "dev.zed.Zed"),
         Editor(name: "Xcode", id: "com.apple.dt.Xcode"), Editor(name: "Sublime Text", id: "com.sublimetext.4"),
     ]

@@ -111,8 +111,11 @@ package enum HookReceiver {
             eventName: eventName,
             stdin: stdin,
             nowMs: nowMs,
-            environment: environment
+            environment: environment,
+            readsTranscripts: PulseSettings.load(from: directory).transcriptEnrichment
         )
+        // Qwen says "done" and "idle" at once, each through a program of its own: what was done is written first.
+        if agent == .qwen, event.kind == .stopped { usleep(300_000) }
         _ = try? store.appendEvent(event)
         _ = WakeSocketClient.ping(directory: directory)
         return 0
@@ -124,6 +127,7 @@ package enum HookReceiver {
         stdin: String,
         nowMs: Int64,
         environment: [String: String] = ProcessInfo.processInfo.environment,
+        readsTranscripts: Bool = true,
         overridePID: Int32? = nil,
         overrideLanding: LandingHandle? = nil
     ) -> PulseEvent {
@@ -184,6 +188,24 @@ package enum HookReceiver {
         // Never mutate filesystem paths through token redaction regexes.
         let cwd = AgentRegistry.cwd(for: agent, payload: payload)
         let landing = overrideLanding ?? LandingPlanner.captureFromEnvironment(env: environment, agent: agent, agentPID: pid)
+
+        if agent == .codex, readsTranscripts, eventName == "PostToolUse", payload["exit_code"] == nil,
+           VerificationDetector.isShellTool(payload["tool_name"] as? String),
+           let path = payload["transcript_path"] as? String, let call = payload["tool_use_id"] as? String,
+           let code = TranscriptEnricher.codexExitCode(transcriptPath: path, callID: call)
+        {
+            payload["exit_code"] = code
+            if code != 0, let printed = payload["tool_response"] as? String {
+                payload["error"] = "Exit code \(code)\n\(printed.suffix(500))"
+            }
+        }
+
+        // Copilot's end of a turn says where its record is, and not what was said.
+        if agent == .copilot, readsTranscripts, eventName == "agentStop", payload["last_assistant_message"] == nil,
+           let path = payload["transcriptPath"] as? String, let words = TranscriptEnricher.copilotLastWords(transcriptPath: path)
+        {
+            payload["last_assistant_message"] = words
+        }
 
         let action = AgentRegistry.interpret(agent: agent, event: eventName, payload: payload)
         switch action {
@@ -342,6 +364,8 @@ package enum StatusCLI {
         package var title: String
         package var status: String
         package var project: String?
+        /// The last check it ran and how that ended: `npm test failed`.
+        package var check: String?
     }
 
     package static func render(
@@ -392,7 +416,8 @@ package enum StatusCLI {
                     agent: item.record.agent.rawValue,
                     title: item.record.displayTitle,
                     status: st,
-                    project: item.record.projectName
+                    project: item.record.projectName,
+                    check: item.record.latestVerification.map { "\($0.command) \($0.status.rawValue)" }
                 )
             }
             let payload = StatusOutput(

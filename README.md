@@ -4,7 +4,7 @@ macOS 菜单栏里的一盏灯。编码 Agent 在后台干活，Pulse 告诉你�
 
 它只看，不动手：不替你批准，不往终端打字，不改你的仓库。
 
-**版本：`54.0.1`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v54.0.1) · macOS 26+（Tahoe · Apple Silicon Only）
+**版本：`55.0.0`** · [下载 DMG](https://github.com/hxddh/Pulse/releases/tag/v55.0.0) · macOS 26+（Tahoe · Apple Silicon Only）
 
 | 灯 | 含义 |
 | --- | --- |
@@ -25,7 +25,7 @@ macOS 菜单栏里的一盏灯。编码 Agent 在后台干活，Pulse 告诉你�
 
 hooks 只负责告诉 Pulse 发生了什么，从不替 Agent 做决定；断开时只去掉 Pulse 自己加的内容。
 
-- **主力**：Claude Code · Codex（CLI + App）· Cursor · OpenCode（1.x & 2.x）
+- **主力**：Claude Code · Codex（CLI + App）· Cursor（现名 Grok Build，不含 `grok` 终端版）· OpenCode（1.x & 2.x）
 - **也支持**：Qwen Code · Copilot CLI · Pi · Factory Droid
 
 ## 第一次用

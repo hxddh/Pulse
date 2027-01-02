@@ -739,6 +739,54 @@ struct SessionReducerTests {
         #expect(kept.originSessionID == "s")
     }
 
+    // The events as Claude Code 2.1.358 sends them: the prompt is said as it is typed, and never again.
+    @Test func whatIsTypedWhileClaudeWorksBeginsTheNextTurnWhenThisOneEndsFirst() throws {
+        let key = SessionKey(agent: .claude, sessionID: "s")
+        var book = SessionBook()
+        book.apply(Self.event(.working, 0, "first"))
+        book.apply(Self.event(.working, 3_000, "second"))
+        #expect(book.sessions[key]?.currentPrompt == "first")
+        book.apply(Self.event(.turn, 8_000, "First done."))
+        #expect(Self.outcome(book)?.summary == "First done.")
+        book.apply(PulseEvent(tsMs: Self.t0 + 8_050, agent: .claude, kind: .status, eventName: "PreToolUse", sessionID: "s", cwd: "/p", tool: "Bash", message: "npm test"))
+        #expect(book.sessions[key]?.status.isWorking == true, "the next turn has begun, within the second a late step has")
+        book.apply(PulseEvent(
+            tsMs: Self.t0 + 8_400, agent: .claude, kind: .tool, eventName: "PostToolUseFailure", sessionID: "s", cwd: "/p", tool: "Bash",
+            isError: true, meta: EventMeta(durationMs: 200), message: "npm test"
+        ))
+        book.apply(Self.event(.turn, 9_000, "Second done."))
+        let results = book.allSessions.compactMap(\.status.result)
+        #expect(Set(results.map(\.summary)) == ["First done.", "Second done."])
+        #expect(results.first { $0.summary == "First done." }?.prompt == "first")
+        let second = try #require(results.first { $0.summary == "Second done." })
+        #expect(second.prompt == "second" && second.verification?.status == .failed)
+    }
+
+    @Test func whatIsTypedWhileClaudeWorksJoinsTheTurnAsItsStepEnds() {
+        let key = SessionKey(agent: .claude, sessionID: "s")
+        var book = SessionBook()
+        book.apply(Self.event(.working, 0, "first"))
+        book.apply(Self.event(.working, 3_000, "second"))
+        book.apply(PulseEvent(tsMs: Self.t0 + 5_000, agent: .claude, kind: .tool, eventName: "PostToolUse", sessionID: "s", cwd: "/p", tool: "Bash", message: "ls"))
+        #expect(book.sessions[key]?.currentPrompt == "first · second")
+        book.apply(Self.event(.turn, 8_000, "Both done."))
+        // A stop hook sends it back to work: the same turn, and no new one.
+        book.apply(PulseEvent(tsMs: Self.t0 + 12_000, agent: .claude, kind: .status, eventName: "PreToolUse", sessionID: "s", cwd: "/p", tool: "Bash", message: "ls"))
+        book.apply(Self.event(.turn, 13_000, "Now it is."))
+        #expect(book.allSessions.compactMap(\.status.result).map(\.summary) == ["Now it is."])
+    }
+
+    @Test func brokenOffWithAPromptWaitingTheNextTurnBeginsAtOnce() {
+        let key = SessionKey(agent: .claude, sessionID: "s")
+        var book = SessionBook()
+        book.apply(Self.event(.working, 0, "first"))
+        book.apply(Self.event(.working, 3_000, "second"))
+        book.apply(Self.event(.stopped, 4_000, ""))
+        #expect(book.sessions[key]?.status == .idle(.atPrompt))
+        book.apply(PulseEvent(tsMs: Self.t0 + 4_050, agent: .claude, kind: .status, eventName: "PreToolUse", sessionID: "s", cwd: "/p", tool: "Bash", message: "ls"))
+        #expect(book.sessions[key]?.status.isWorking == true && book.sessions[key]?.currentPrompt == "second")
+    }
+
     @Test func aTurnBrokenOffInTheAgentIsNotStillRunning() {
         let key = SessionKey(agent: .codex, sessionID: "s")
         var book = SessionBook()

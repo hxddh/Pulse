@@ -43,7 +43,8 @@ Git runs read-only: `--no-optional-locks`, and no repository-configured program 
 A result nobody looked at stays for 14 days, through the process exiting, a new conversation in the same terminal, a
 restart and an undo. When an instruction queued in the agent starts the next turn by itself, the result before it is
 set aside as a session of its own (`<id>#<end>`), still to be seen. An instruction sent while a turn runs joins that
-turn. It moves to history when the person marks it seen, or ends the session themselves at its prompt.
+turn, unless the turn ends before Claude takes it up: then it begins the next one. It moves to history when the
+person marks it seen, or ends the session themselves at its prompt.
 
 ## Proof
 
@@ -55,4 +56,7 @@ turn. It moves to history when the person marks it seen, or ends the session the
 - `scripts/e2e.sh`: the packaged app's hooks, from install to state.
 - `scripts/qa_captures.sh`: the real store on a real repository, drawn window by window; it fails when the changes
   shown are not the ones made.
+- `scripts/agents_e2e.sh`, every night and on a change to `PulseKit`: the newest Claude Code, Codex, OpenCode, Qwen Code,
+  Pi and Copilot CLI, in a terminal, with a scripted model on the same machine. Cursor and Droid need an account, and are
+  not run.
 - `scripts/smoke.sh`: ten minutes with real agents on a real Mac, by a person. CHANGELOG says whether it ran.

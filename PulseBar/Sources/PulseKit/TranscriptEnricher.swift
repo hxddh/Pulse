@@ -22,7 +22,8 @@ package struct ActiveRunProbe: Equatable, Sendable {
     package var title: String?
     package var failedError: String?
     package var completedSummary: String?
-    /// When the person broke the turn off (Esc): no result and no error. Codex runs no hook for it.
+    /// When the person broke the turn off (Esc): no result and no error. Codex says so to its `Interrupt` hook; this is
+    /// for when that was not heard (its hooks are not trusted yet, or it is older than the hook).
     package var stoppedAtMs: Int64?
 
     package init(
@@ -64,7 +65,40 @@ package enum TranscriptEnricher {
         }
     }
 
-    /// Probes an active `.working` Claude or Codex session's JSONL transcript tail (read-only)
+    /// How a command of Codex's ended. Its `PostToolUse` hook is told what the command printed and not that; its record,
+    /// written before the hook runs, has both under the same call. Nil when it is not there: nothing is guessed.
+    package static func codexExitCode(transcriptPath: String, callID: String) -> Int? {
+        guard !callID.isEmpty, transcriptPath.hasSuffix(".jsonl") else { return nil }
+        let (_, tail) = readHeadAndTailJSONLines(at: URL(fileURLWithPath: transcriptPath), tailBytes: 1024 * 1024, naming: callID)
+        for line in tail.reversed() {
+            guard let payload = line["payload"] as? [String: Any], payload["type"] as? String == "item_completed",
+                  let item = payload["item"] as? [String: Any], item["id"] as? String == callID,
+                  item["type"] as? String == "CommandExecution"
+            else { continue }
+            // Below zero, or declined, it did not run to an end of its own.
+            guard ["completed", "failed"].contains(item["status"] as? String ?? ""),
+                  let code = item["exit_code"] as? Int, code >= 0
+            else { return nil }
+            return code
+        }
+        return nil
+    }
+
+    /// What Copilot said last in the turn that just ended, from its record (`events.jsonl`).
+    package static func copilotLastWords(transcriptPath: String) -> String? {
+        guard transcriptPath.hasSuffix(".jsonl") else { return nil }
+        for line in readHeadAndTailJSONLines(at: URL(fileURLWithPath: transcriptPath)).tail.reversed() {
+            if line["type"] as? String == "user.message" { return nil }
+            guard line["type"] as? String == "assistant.message", line["agentId"] == nil,
+                  let data = line["data"] as? [String: Any], data["parentToolCallId"] == nil,
+                  let words = data["content"] as? String, !words.isEmpty
+            else { continue }
+            return words
+        }
+        return nil
+    }
+
+    /// Probes an active `.working` Claude, Codex or Copilot session's JSONL transcript tail (read-only)
     /// to detect silent errors (`stream_error`, `error`), and missed `task_complete` stops.
     package static func probeActiveRun(
         agent: AgentID,
@@ -137,6 +171,21 @@ package enum TranscriptEnricher {
                 completedSummary: terminalComplete,
                 stoppedAtMs: stoppedAtMs
             )
+
+        case .copilot:
+            // No hook says that the person broke a turn off: its record does.
+            let path = homeDirectory.appendingPathComponent(".copilot/session-state/\(sessionID)/events.jsonl")
+            guard FileManager.default.fileExists(atPath: path.path) else { return nil }
+            var stoppedAtMs: Int64?
+            for line in readHeadAndTailJSONLines(at: path).tail {
+                switch line["type"] as? String {
+                case "user.message", "assistant.turn_start": stoppedAtMs = nil
+                case "abort" where (line["data"] as? [String: Any])?["reason"] as? String == "user_initiated":
+                    stoppedAtMs = (line["timestamp"] as? String).flatMap(milliseconds)
+                default: break
+                }
+            }
+            return ActiveRunProbe(fileURL: path, stoppedAtMs: stoppedAtMs)
 
         case .claude:
             let path: URL
@@ -420,8 +469,10 @@ package enum TranscriptEnricher {
         return nil
     }
 
-    /// A file short enough to read whole is all tail.
-    private static func readHeadAndTailJSONLines(at url: URL) -> (head: [[String: Any]], tail: [[String: Any]]) {
+    /// A file short enough to read whole is all tail. Only the lines `naming` a word are read, when it is given.
+    private static func readHeadAndTailJSONLines(
+        at url: URL, tailBytes maxTailBytes: Int = maxTailBytes, naming word: String? = nil
+    ) -> (head: [[String: Any]], tail: [[String: Any]]) {
         let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { return ([], []) }
         defer { Darwin.close(fd) }
@@ -433,7 +484,7 @@ package enum TranscriptEnricher {
 
         func read(_ offset: Int, _ length: Int, dropFirst: Bool, dropLast: Bool) -> [[String: Any]] {
             readSlice(fd: fd, offset: off_t(offset), length: length)
-                .map { parseJSONLines($0, dropFirstPartial: dropFirst, dropLastPartial: dropLast) } ?? []
+                .map { parseJSONLines($0, naming: word, dropFirstPartial: dropFirst, dropLastPartial: dropLast) } ?? []
         }
         if fileSize <= maxHeadBytes + maxTailBytes {
             return ([], read(0, fileSize, dropFirst: false, dropLast: false))
@@ -463,12 +514,12 @@ package enum TranscriptEnricher {
         return String(decoding: buffer.prefix(total), as: UTF8.self)
     }
 
-    private static func parseJSONLines(_ text: String, dropFirstPartial: Bool, dropLastPartial: Bool) -> [[String: Any]] {
+    private static func parseJSONLines(_ text: String, naming word: String?, dropFirstPartial: Bool, dropLastPartial: Bool) -> [[String: Any]] {
         var lines = text.split(separator: "\n", omittingEmptySubsequences: true)
         if dropFirstPartial && !lines.isEmpty { lines.removeFirst() }
         if dropLastPartial && !lines.isEmpty { lines.removeLast() }
         var out: [[String: Any]] = []
-        for line in lines {
+        for line in lines where word.map(line.contains) ?? true {
             guard let data = line.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             else { continue }

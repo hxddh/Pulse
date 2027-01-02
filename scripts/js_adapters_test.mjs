@@ -375,9 +375,23 @@ scenario("opencode 1.x · long last words keep both ends, a new prompt or an abo
     oc("session.idle", S1, { last_assistant_message: long.slice(0, 3000) + "\n\u2026\n" + long.slice(-5000) }),
     oc("session.idle", S1),
     oc("session.error", S1, { error: "MessageAbortedError", error_name: "MessageAbortedError" }),
-    oc("session.idle", S1),
+    // OpenCode 1.19.6 says it is idle twice after an Esc: neither is a turn that ended.
     oc("message.part.updated", S1, { phase: "prompt", prompt: "Go on" }),
     oc("session.idle", S1),
+  ]
+})
+
+// As OpenCode 1.19.6 sends them: the step is "completed" whatever the command's exit code.
+scenario("opencode 1.x · a failed command is said to have failed", async () => {
+  const input = { command: "npm test" }
+  await legacyRun([
+    ["message.part.updated", part("call_8", "completed", { input, output: "1 test failed\n", metadata: { output: "1 test failed\n", exit: 1, truncated: false } })],
+    ["message.part.updated", part("call_9", "completed", { input, output: "ok\n", metadata: { output: "ok\n", exit: 0, truncated: false } })],
+  ])
+  const done = { phase: "done", tool_name: "bash", target: "npm test", is_error: false, duration_ms: 0 }
+  return [
+    oc("message.part.updated", S1, { ...done, exit_code: 1, error: "Exit code 1\n1 test failed\n" }),
+    oc("message.part.updated", S1, { ...done, exit_code: 0 }),
   ]
 })
 

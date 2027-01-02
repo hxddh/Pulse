@@ -49,4 +49,4 @@ Agent 在后台干活，Pulse 告诉你：**谁做完了、改了什么、谁在
 
 ## 数据
 
-都在本机 `~/Library/Application Support/Pulse`，只有你能读。写入前去掉凭据。Claude 和 Codex 的本地会话记录只读，用来补全标题和最后的回复，可以在设置里关掉。
+都在本机 `~/Library/Application Support/Pulse`，只有你能读。写入前去掉凭据。Claude、Codex 和 Copilot 的本地会话记录只读，用来补全标题、最后的回复和 Codex 测试的结果，可以在设置里关掉；关掉后 Codex 的测试只写「已运行」。
