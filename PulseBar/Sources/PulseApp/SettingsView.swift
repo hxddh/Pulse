@@ -137,7 +137,7 @@ private struct SettingsRootView: View {
             Section(l.openingSection) {
                 Picker(l.editorLabel, selection: setting(\.preferredEditorBundle)) {
                     Text(l.automatic).tag("")
-                    ForEach(Self.editors.filter { $0.id == store.settings.preferredEditorBundle || Self.isInstalled($0.id) }) {
+                    ForEach(Self.editors.filter { $0.id == store.settings.preferredEditorBundle || Self.installedEditorIDs.contains($0.id) }) {
                         Text($0.name).tag($0.id)
                     }
                 }
@@ -194,9 +194,9 @@ private struct SettingsRootView: View {
         Editor(name: "Xcode", id: "com.apple.dt.Xcode"), Editor(name: "Sublime Text", id: "com.sublimetext.4"),
     ]
 
-    private static func isInstalled(_ bundleID: String) -> Bool {
-        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil
-    }
+    private static let installedEditorIDs: Set<String> = Set(
+        editors.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.id) != nil }.map(\.id)
+    )
 
     private func setting<Value: Sendable>(_ path: WritableKeyPath<PulseSettings, Value> & Sendable) -> Binding<Value> {
         Binding(get: { store.settings[keyPath: path] }, set: { value in store.updateSetting { $0[keyPath: path] = value } })
@@ -369,6 +369,7 @@ private struct ShortcutRecorderRow: View {
         stopRecording()
         isRecording = true
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.window === NSApp.keyWindow else { return event }
             if event.keyCode == 53 { // Esc cancels
                 stopRecording()
                 return nil

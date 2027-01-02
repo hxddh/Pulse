@@ -608,6 +608,20 @@ scenario("opencode · a permission is reported, never answered", async () => {
   return [oc("permission.asked", S1, { permission: "bash", tool_name: "bash", patterns: ["swift test"], title: "" })]
 })
 
+scenario("opencode 1.x · session.idle after session.error with streamed text is suppressed", async () => {
+  await legacyRun([
+    ["message.updated", { info: { id: "u1", role: "user", sessionID: S1 } }],
+    ["message.part.updated", { part: { type: "text", text: "Deploy", messageID: "u1", sessionID: S1 } }],
+    ["message.part.updated", { part: { type: "text", text: "Starting deploy...", messageID: "a1", sessionID: S1 } }],
+    ["session.error", { sessionID: S1, error: { name: "APIError", message: "Rate limit" } }],
+    ["session.idle", { sessionID: S1 }],
+  ])
+  return [
+    oc("message.part.updated", S1, { phase: "prompt", prompt: "Deploy" }),
+    oc("session.error", S1, { error: "Rate limit", error_name: "APIError" }),
+  ]
+})
+
 // --- Run ----------------------------------------------------------------------
 
 let failed = 0

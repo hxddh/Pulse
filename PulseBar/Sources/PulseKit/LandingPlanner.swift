@@ -209,8 +209,11 @@ package enum LandingPlanner {
         let agentTTY = agentPID > 0 ? ProcessMonitor.controllingTTY(of: agentPID) : nil
         // Headless service (agentPID == 0) is strictly detached even if the server was launched from a TTY.
         let tty = agentPID > 0 ? (agentTTY ?? ownTTY) : nil
-        let hostBundle = env["__CFBundleIdentifier"].flatMap { $0.isEmpty ? nil : $0 }
-            ?? ProcessMonitor.nearestHostBundleID(startingAt: agentPID > 0 ? agentPID : getppid())
+        // Real process ancestry beats inherited `__CFBundleIdentifier` (e.g. `code .` launched from Warp/iTerm2).
+        let ancestorBundle = agentPID > 1 ? ProcessMonitor.nearestHostBundleID(startingAt: agentPID) : nil
+        let hostBundle = ancestorBundle
+            ?? env["__CFBundleIdentifier"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? ProcessMonitor.nearestHostBundleID(startingAt: getppid())
 
         if tty == nil && env["TMUX_PANE"] == nil && env["ZELLIJ_PANE_ID"] == nil
             && env["WEZTERM_PANE"] == nil && env["KITTY_WINDOW_ID"] == nil
@@ -221,11 +224,17 @@ package enum LandingPlanner {
         // These name themselves to what they run. A pane of another terminal in their environment was there when they
         // were opened from it, and is not where this runs.
         let term = env["TERM"] ?? ""
+        let resolvedHost = hostBundle.flatMap(HostAppKind.fromBundleID)
+            ?? env["TERM_PROGRAM"].flatMap(HostAppKind.fromTermProgram)
         let ownWindow = ["vscode", "zed", "WarpTerminal", "Apple_Terminal", "iTerm.app", "ghostty"].contains(env["TERM_PROGRAM"] ?? "")
+            || (resolvedHost?.isEditor ?? false)
         var env = env
         if ownWindow, !term.hasPrefix("screen"), !term.hasPrefix("tmux") { env["TMUX_PANE"] = nil }
         if ownWindow, !term.contains("kitty") { env["KITTY_WINDOW_ID"] = nil }
-        if ownWindow { env["WEZTERM_PANE"] = nil }
+        if ownWindow, resolvedHost != .wezterm { env["WEZTERM_PANE"] = nil }
+        if ownWindow, env["ZELLIJ"] == nil { env["ZELLIJ_PANE_ID"] = nil; env["ZELLIJ_SESSION_NAME"] = nil }
+        if let resolvedHost, resolvedHost != .iterm2 { env["ITERM_SESSION_ID"] = nil }
+        if let resolvedHost, resolvedHost != .warp { env["WARP_FOCUS_URL"] = nil }
 
         let tmuxPane = env["TMUX_PANE"].flatMap { isValidTmuxPane($0) ? $0 : nil }
         let tmuxSocket = env["TMUX"]?.split(separator: ",").first.map(String.init)
@@ -333,10 +342,10 @@ package enum LandingPlanner {
             }
         }
 
-        // 3. AXUIElement window-title / CWD matching (Ghostty, Warp, Alacritty, VS Code, Cursor, Windsurf, Zed, JetBrains)
+        // 3. AXUIElement window-title / CWD matching (Ghostty, Warp, Kitty, Alacritty, VS Code, Cursor, Windsurf, Zed, JetBrains)
         //    so we focus the EXISTING workspace/terminal window without spawning duplicate monorepo subfolder windows!
         if !cwd.isEmpty && !preferredBundles.isEmpty {
-            let supportsAX = hostKind == .ghostty || hostKind == .warp || hostKind == .alacritty
+            let supportsAX = hostKind == .ghostty || hostKind == .warp || hostKind == .kitty || hostKind == .alacritty
                 || (hostKind?.isEditor ?? false)
             if supportsAX {
                 steps.append(.axWindow(cwd: cwd, bundles: preferredBundles))

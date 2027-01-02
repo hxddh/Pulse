@@ -100,11 +100,11 @@ package final class SQLiteStore: @unchecked Sendable {
 
     /// Where a damaged log was put aside — by the app or by a hook — until `acknowledgeRecovery`.
     package var recoveredFrom: URL? {
-        lock.withLock { getMetaUnlocked("recovered_from").map { directory.appendingPathComponent($0) } }
+        (try? healing { getMetaUnlocked("recovered_from").map { directory.appendingPathComponent($0) } }) ?? nil
     }
 
     package func acknowledgeRecovery() {
-        lock.withLock { try? execUnlocked("DELETE FROM meta WHERE k = 'recovered_from';") }
+        _ = try? healing { try execUnlocked("DELETE FROM meta WHERE k = 'recovered_from';") }
     }
 
     private func openUnlocked() throws {
@@ -311,6 +311,10 @@ package final class SQLiteStore: @unchecked Sendable {
     }
 
     package func readEvents(afterSeq: Int64, limit: Int = 2000) throws -> [PulseEvent] {
+        try readEventsBatch(afterSeq: afterSeq, limit: limit).events
+    }
+
+    private func readEventsBatch(afterSeq: Int64, limit: Int) throws -> (events: [PulseEvent], lastSeq: Int64, rawCount: Int) {
         try healing {
             guard let db else { throw StoreError.closed }
             let sql = """
@@ -330,10 +334,14 @@ package final class SQLiteStore: @unchecked Sendable {
             sqlite3_bind_int(stmt, 2, Int32(limit))
 
             var results: [PulseEvent] = []
+            var rawCount = 0
+            var lastSeq = afterSeq
             var step = sqlite3_step(stmt)
             while step == SQLITE_ROW {
                 defer { step = sqlite3_step(stmt) }
+                rawCount += 1
                 let seq = sqlite3_column_int64(stmt, 0)
+                lastSeq = max(lastSeq, seq)
                 let tsMs = sqlite3_column_int64(stmt, 1)
                 guard let agentRaw = columnText(stmt, 2), let agent = AgentID(rawValue: agentRaw),
                       let kindRaw = columnText(stmt, 3), let kind = EventKind(rawValue: kindRaw)
@@ -371,7 +379,7 @@ package final class SQLiteStore: @unchecked Sendable {
             }
             // Cut short by an error, what was read is not all there is.
             guard step == SQLITE_DONE else { throw failureUnlocked() }
-            return results
+            return (results, lastSeq, rawCount)
         }
     }
 
@@ -379,11 +387,11 @@ package final class SQLiteStore: @unchecked Sendable {
         var all: [PulseEvent] = []
         var cursor = afterSeq
         while true {
-            let batch = try readEvents(afterSeq: cursor, limit: 1000)
-            if batch.isEmpty { break }
-            all.append(contentsOf: batch)
-            if let last = batch.last { cursor = last.seq }
-            if batch.count < 1000 { break }
+            let batch = try readEventsBatch(afterSeq: cursor, limit: 1000)
+            if batch.rawCount == 0 { break }
+            all.append(contentsOf: batch.events)
+            cursor = batch.lastSeq
+            if batch.rawCount < 1000 { break }
         }
         return all
     }
@@ -454,12 +462,15 @@ package final class SQLiteStore: @unchecked Sendable {
             defer { sqlite3_finalize(stmt) }
 
             var loaded: [SessionRecord] = []
-            while sqlite3_step(stmt) == SQLITE_ROW {
+            var step = sqlite3_step(stmt)
+            while step == SQLITE_ROW {
+                defer { step = sqlite3_step(stmt) }
                 guard let json = columnText(stmt, 0),
                       let record = try? decoder.decode(SessionRecord.self, from: Data(json.utf8))
                 else { continue }
                 loaded.append(record)
             }
+            guard step == SQLITE_DONE else { throw failureUnlocked() }
             return (loaded, lastSeq, callers)
         }
     }
@@ -467,7 +478,7 @@ package final class SQLiteStore: @unchecked Sendable {
     // MARK: - Durable Cross-Day Reviewed History & Full-Text Search
 
     package func saveReviewedTurn(_ turn: ReviewedTurn) throws {
-        try lock.withLock {
+        try healing {
             guard let db else { throw StoreError.closed }
             let json = String(data: try encoder.encode(turn), encoding: .utf8) ?? "{}"
             let sql = """
@@ -500,20 +511,23 @@ package final class SQLiteStore: @unchecked Sendable {
     }
 
     package func deleteReviewedTurn(id: String) {
-        lock.withLock {
+        _ = try? healing {
             guard let db else { return }
             let sql = "DELETE FROM reviewed_turns WHERE id = ?;"
             var stmt: OpaquePointer?
-            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
-                defer { sqlite3_finalize(stmt) }
-                sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
-                _ = sqlite3_step(stmt)
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                throw failureUnlocked()
+            }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
+            guard sqlite3_step(stmt) == SQLITE_DONE else {
+                throw failureUnlocked()
             }
         }
     }
 
     package func searchReviewedTurns(query: String = "", limit: Int = 100) throws -> [ReviewedTurn] {
-        try lock.withLock {
+        try healing {
             guard let db else { throw StoreError.closed }
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             let sql: String
@@ -548,13 +562,16 @@ package final class SQLiteStore: @unchecked Sendable {
             }
 
             var results: [ReviewedTurn] = []
-            while sqlite3_step(stmt) == SQLITE_ROW {
+            var step = sqlite3_step(stmt)
+            while step == SQLITE_ROW {
+                defer { step = sqlite3_step(stmt) }
                 if let json = columnText(stmt, 0),
                    let turn = try? decoder.decode(ReviewedTurn.self, from: Data(json.utf8))
                 {
                     results.append(turn)
                 }
             }
+            guard step == SQLITE_DONE else { throw failureUnlocked() }
             return results
         }
     }
@@ -564,7 +581,7 @@ package final class SQLiteStore: @unchecked Sendable {
     private static func turnID(_ key: SessionKey, _ endedAtMs: Int64) -> String { "\(key.description)#\(endedAtMs)" }
 
     package func saveDiff(_ diff: TurnDiff, forKey key: SessionKey, endedAtMs: Int64) throws {
-        try lock.withLock {
+        try healing {
             guard let db else { throw StoreError.closed }
             let json = String(data: try encoder.encode(diff), encoding: .utf8) ?? "{}"
             let sql = """
@@ -587,7 +604,7 @@ package final class SQLiteStore: @unchecked Sendable {
     }
 
     package func loadDiff(forKey key: SessionKey, endedAtMs: Int64) throws -> TurnDiff? {
-        try lock.withLock {
+        try healing {
             guard let db else { throw StoreError.closed }
             let sql = "SELECT json FROM turn_changes WHERE id = ?;"
             var stmt: OpaquePointer?
@@ -596,8 +613,10 @@ package final class SQLiteStore: @unchecked Sendable {
             }
             defer { sqlite3_finalize(stmt) }
             sqlite3_bind_text(stmt, 1, Self.turnID(key, endedAtMs), -1, sqliteTransient)
-            guard sqlite3_step(stmt) == SQLITE_ROW, let json = columnText(stmt, 0) else {
-                return nil
+            let step = sqlite3_step(stmt)
+            if step == SQLITE_DONE { return nil }
+            guard step == SQLITE_ROW, let json = columnText(stmt, 0) else {
+                throw failureUnlocked()
             }
             return try? decoder.decode(TurnDiff.self, from: Data(json.utf8))
         }
@@ -608,14 +627,14 @@ package final class SQLiteStore: @unchecked Sendable {
     /// Tables of 49.x: queued prompts, and changes kept per session rather than per turn (older turns
     /// showed newer work). Run by the app once, never by a hook.
     package func dropRetiredTables() {
-        lock.withLock {
-            try? execUnlocked("DROP TABLE IF EXISTS queued_prompts;")
-            try? execUnlocked("DROP TABLE IF EXISTS turn_diffs;")
+        _ = try? healing {
+            try execUnlocked("DROP TABLE IF EXISTS queued_prompts;")
+            try execUnlocked("DROP TABLE IF EXISTS turn_diffs;")
         }
     }
 
     package func prune(nowMs: Int64) {
-        lock.withLock {
+        _ = try? healing {
             guard let db else { return }
             let eventCutoff = nowMs - Self.retentionMs
             let historyCutoff = nowMs - Self.historyRetentionMs
@@ -651,12 +670,12 @@ package final class SQLiteStore: @unchecked Sendable {
             {
                 try? execUnlocked("VACUUM;")
             }
-            _ = try? execUnlocked("PRAGMA wal_checkpoint(TRUNCATE);")
+            _ = try? execUnlocked("PRAGMA wal_checkpoint(PASSIVE);")
         }
     }
 
     package func diagnostics() -> StoreDiagnostics {
-        lock.withLock {
+        (try? healing {
             guard let db else { return StoreDiagnostics() }
             let count = Int(scalarInt64(db, "SELECT COUNT(*) FROM events;") ?? 0)
             let lastSeq = scalarInt64(db, "SELECT COALESCE(MAX(seq), 0) FROM events;") ?? 0
@@ -704,7 +723,7 @@ package final class SQLiteStore: @unchecked Sendable {
             }
 
             return StoreDiagnostics(eventCount: count, lastSeq: lastSeq, databaseBytes: size, agents: agents)
-        }
+        }) ?? StoreDiagnostics()
     }
 
     // MARK: - Helpers

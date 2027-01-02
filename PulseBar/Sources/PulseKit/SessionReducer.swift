@@ -55,6 +55,14 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
     package var unseenResult: TurnOutcome?
     /// Folders this turn's steps named in full, and the ones it moved to: its work may be in another repository.
     package var turnFolders: [String] = []
+    /// When set aside by a queued prompt, the live session key this result came from.
+    package var setAsideFrom: SessionKey? = nil
+
+    package var originKey: SessionKey { setAsideFrom ?? key }
+    package var originSessionID: String {
+        if let origin = setAsideFrom, origin.scope == .session { return origin.identifier }
+        return sessionID
+    }
 
     package init(
         key: SessionKey,
@@ -108,7 +116,8 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
         case key, agent, sessionID, cwd, branch, pid, pidStartMs, landing, status,
              explicitName, firstPrompt, currentPrompt, lastWords,
              lastEventMs, turnStartMs, latestVerification, tasks,
-             waitingQueue, dismissedWait, heldTurn, preWait, closed, settledAtMs, startState, unseenResult, turnFolders
+             waitingQueue, dismissedWait, heldTurn, preWait, closed, settledAtMs, startState, unseenResult, turnFolders,
+             setAsideFrom
     }
 
     package init(from decoder: Decoder) throws {
@@ -139,6 +148,7 @@ package struct SessionRecord: Equatable, Hashable, Codable, Sendable, Identifiab
         startState = try c.decodeIfPresent(DirtyState.self, forKey: .startState)
         unseenResult = try c.decodeIfPresent(TurnOutcome.self, forKey: .unseenResult)
         turnFolders = try c.decodeIfPresent([String].self, forKey: .turnFolders) ?? []
+        setAsideFrom = try c.decodeIfPresent(SessionKey.self, forKey: .setAsideFrom)
     }
 
     package var displayTitle: String {
@@ -377,6 +387,9 @@ package struct SessionBook: Equatable, Sendable {
         let isSubagent = !(event.subagentID?.isEmpty ?? true)
 
         if event.kind == .archive {
+            if var existing = sessions[key], existing.status.isReady {
+                _ = markReadySeen(on: &existing, at: event.tsMs)
+            }
             sessions.removeValue(forKey: key)
             return
         }
@@ -424,14 +437,12 @@ package struct SessionBook: Equatable, Sendable {
         }
         session.lastEventMs = max(session.lastEventMs, event.tsMs)
 
-        if event.kind == .tool, !isLate(event, for: session) { noteFolders(of: event, in: &session) }
-
         if !isSubagent, let name = event.meta.sessionName, TitleHeuristics.isUsefulTitle(name) {
             session.explicitName = name
         }
 
-        // Reopen a closed result if fresh live activity arrives from a running process.
-        if session.closed && !isSubagent && event.pid > 0 && (event.kind == .working || event.kind == .tool || event.kind.waitKind != nil) {
+        // Reopen a closed result if fresh live activity (or a resumed session start) arrives from a running process.
+        if session.closed && !isSubagent && event.pid > 0 && (event.kind == .start || event.kind == .working || event.kind == .tool || event.kind.waitKind != nil) {
             session.closed = false
             session.pid = event.pid
             session.pidStartMs = ProcessMonitor.processStartMs(pid: event.pid)
@@ -573,6 +584,7 @@ package struct SessionBook: Equatable, Sendable {
                     }
                 }
             }
+            noteFolders(of: event, in: &session)
 
         // A subagent's steps are its own: the turn shows the one step that runs it.
         case .status where isSubagent:
@@ -635,13 +647,22 @@ package struct SessionBook: Equatable, Sendable {
                 resolveWait(on: &session, speaker: event.subagentID, at: event.tsMs, viaDismiss: false)
                 break
             }
-            // An error ends a turn twice: as itself, then as a turn that says nothing. Nothing was done in between.
-            if !failed, case .ready(let outcome) = session.status, outcome.failed,
-               event.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            {
-                break
+            // An error ends a turn twice: as itself, then as a turn that says nothing (or repeats lastWords).
+            // Never let a trailing non-failed turn overwrite an already-failed turn or held failed turn.
+            let trimmedMsg = event.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !failed {
+                if case .ready(let outcome) = session.status, outcome.failed,
+                   trimmedMsg.isEmpty || trimmedMsg == session.lastWords
+                {
+                    break
+                }
+                if let held = session.heldTurn, held.failed,
+                   trimmedMsg.isEmpty || trimmedMsg == session.lastWords
+                {
+                    break
+                }
             }
-            let words = event.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let words = trimmedMsg.isEmpty
                 ? session.lastWords
                 : TurnText.preserveHeadAndTail(event.message)
             session.lastWords = words
@@ -744,7 +765,19 @@ package struct SessionBook: Equatable, Sendable {
             sessions[key] = session
             return nil
         }
-        guard let index = reviewedHistory.firstIndex(where: { $0.key == key && $0.outcome.endedAtMs == endedAtMs })
+        if let setAsideKey = sessions.first(where: {
+            guard $0.value.setAsideFrom == key, case .ready(let o) = $0.value.status else { return false }
+            return o.endedAtMs == endedAtMs
+        })?.key, var session = sessions[setAsideKey], case .ready(var outcome) = session.status {
+            if let branch, !branch.isEmpty { session.branch = branch }
+            outcome.diffSummary = summary
+            session.status = .ready(outcome)
+            sessions[setAsideKey] = session
+            return nil
+        }
+        guard let index = reviewedHistory.firstIndex(where: {
+            ($0.key == key || $0.key.identifier == "\(key.identifier)#\(endedAtMs)") && $0.outcome.endedAtMs == endedAtMs
+        })
         else { return nil }
         reviewedHistory[index].outcome.diffSummary = summary
         return reviewedHistory[index]
@@ -755,19 +788,22 @@ package struct SessionBook: Equatable, Sendable {
         var out: [WorkStretch] = []
         func add(
             _ key: SessionKey, _ agent: AgentID, _ cwd: String, _ start: Int64?, _ end: Int64?, unseen: Bool,
-            _ before: DirtyState? = nil, folders: [String] = []
+            _ before: DirtyState? = nil, folders: [String] = [], sourceKey: SessionKey? = nil
         ) {
             guard let start, start > 0, !cwd.isEmpty else { return }
-            out.append(WorkStretch(key: key, agent: agent, cwd: cwd, startMs: start, endMs: end, unseen: unseen, start: before, folders: folders))
+            out.append(WorkStretch(
+                key: key, agent: agent, cwd: cwd, startMs: start, endMs: end, unseen: unseen,
+                start: before, folders: folders, sourceKey: sourceKey
+            ))
         }
         for session in sessions.values {
             switch session.status {
             case .working(let work):
-                add(session.key, session.agent, session.cwd, session.turnStartMs ?? work.startedAtMs, nil, unseen: false, session.startState)
+                add(session.key, session.agent, session.cwd, session.turnStartMs ?? work.startedAtMs, nil, unseen: false, session.startState, sourceKey: session.setAsideFrom)
             case .waiting:
-                add(session.key, session.agent, session.cwd, session.turnStartMs, nil, unseen: false, session.startState)
+                add(session.key, session.agent, session.cwd, session.turnStartMs, nil, unseen: false, session.startState, sourceKey: session.setAsideFrom)
             case .ready(let outcome):
-                add(session.key, session.agent, session.cwd, outcome.startedAtMs, outcome.endedAtMs, unseen: true, session.startState, folders: session.turnFolders)
+                add(session.key, session.agent, session.cwd, outcome.startedAtMs, outcome.endedAtMs, unseen: true, session.startState, folders: session.turnFolders, sourceKey: session.setAsideFrom)
             case .idle:
                 break
             }
@@ -1073,10 +1109,12 @@ package struct SessionBook: Equatable, Sendable {
             return
         }
         var kept = session
-        kept.sessionID = "\(session.key.identifier)#\(outcome.endedAtMs)"
+        kept.setAsideFrom = session.originKey
+        kept.sessionID = "\(session.originKey.identifier)#\(outcome.endedAtMs)"
         kept.key = SessionKey(agent: session.agent, sessionID: kept.sessionID)
         kept.closed = true
         kept.pid = 0
+        kept.landing = session.landing.afterExit()
         kept.unseenResult = nil
         sessions[kept.key] = kept
     }
@@ -1130,11 +1168,19 @@ package struct SessionBook: Equatable, Sendable {
         var folders: [String] = event.cwd.isEmpty ? [] : [event.cwd]
         if ["edit", "write", "create", "patch", "replace"].contains(where: tool.contains) {
             if event.message.hasPrefix("/") { folders.append((event.message as NSString).deletingLastPathComponent) }
-        } else if ["bash", "shell", "exec", "terminal", "command"].contains(where: tool.contains),
-                  let range = event.message.range(of: #"(?:^|[;&|]\s*)(?:cd|git\s+-C)\s+["']?/[^\s"';&|]+"#, options: .regularExpression),
-                  let start = event.message[range].firstIndex(of: "/")
-        {
-            folders.append(String(event.message[start..<range.upperBound]))
+        } else if ["bash", "shell", "exec", "terminal", "command"].contains(where: tool.contains) {
+            let quotedPattern = #"(?:^|[;&|]\s*)(?:cd|git\s+-C)\s+(?:"(/[^"]+)"|'(/[^']+)'|(/[^\s"';&|]+))"#
+            if let regex = try? NSRegularExpression(pattern: quotedPattern),
+               let match = regex.firstMatch(in: event.message, range: NSRange(event.message.startIndex..<event.message.endIndex, in: event.message))
+            {
+                for group in 1...3 {
+                    let r = match.range(at: group)
+                    if r.location != NSNotFound, let swiftRange = Range(r, in: event.message) {
+                        folders.append(String(event.message[swiftRange]))
+                        break
+                    }
+                }
+            }
         }
         for folder in folders.map(SessionKey.normalizePath) where folder != session.cwd && folder.count > 1 {
             if session.turnFolders.count < Self.maxFolders, !session.turnFolders.contains(folder) { session.turnFolders.append(folder) }
@@ -1223,6 +1269,7 @@ package struct SessionBook: Equatable, Sendable {
                 reviewedHistory.removeLast(reviewedHistory.count - Self.maxReviewedHistory)
             }
         }
+        session.startState = nil
         session.status = .idle(.atPrompt)
         if session.closed {
             sessions.removeValue(forKey: session.key)
@@ -1412,10 +1459,16 @@ package struct NotificationPlanner: Sendable {
     /// Being in the terminal is not proof of looking at it: past this the banner is posted all the same.
     package static let frontmostGraceMs: Int64 = 60_000
 
+    private struct ResultTag: Hashable, Sendable {
+        var origin: SessionKey
+        var endedAtMs: Int64
+    }
+
     /// Said, or not to be said. What is put off (quiet time, its terminal in front) is not in here yet.
     private var knownWaits: [SessionKey: Int64] = [:]
-    private var knownResults: [SessionKey: Int64] = [:]
-    private var activeBatchIDs: [String: Set<SessionKey>] = [:]
+    /// Maps each announced `(originKey, endedAtMs)` to the session key used for its banner ID.
+    private var knownResults: [ResultTag: SessionKey] = [:]
+    private var activeBatchIDs: [String: Set<ResultTag>] = [:]
     private var initialized = false
 
     package init() {}
@@ -1429,14 +1482,15 @@ package struct NotificationPlanner: Sendable {
         nowMs: Int64
     ) -> (post: [PendingBanner], withdrawIDs: [String]) {
         var currentWaits: [SessionKey: (InboxItem, WaitingPrompt)] = [:]
-        var currentResults: [SessionKey: (InboxItem, TurnOutcome)] = [:]
+        var currentResults: [ResultTag: (InboxItem, TurnOutcome)] = [:]
 
         for item in projection.items {
             switch item.record.status {
             case .waiting(let w):
                 currentWaits[item.record.key] = (item, w)
             case .ready(let o):
-                currentResults[item.record.key] = (item, o)
+                let tag = ResultTag(origin: item.record.originKey, endedAtMs: o.endedAtMs)
+                currentResults[tag] = (item, o)
             default:
                 break
             }
@@ -1445,7 +1499,7 @@ package struct NotificationPlanner: Sendable {
         if !initialized {
             initialized = true
             for (k, (_, w)) in currentWaits { knownWaits[k] = w.raisedAtMs }
-            for (k, (_, o)) in currentResults { knownResults[k] = o.endedAtMs }
+            for (tag, (item, _)) in currentResults { knownResults[tag] = item.record.key }
             return ([], [])
         }
 
@@ -1454,15 +1508,17 @@ package struct NotificationPlanner: Sendable {
             withdraw.append(Self.waitBannerID(key: k, tsMs: ts))
             knownWaits.removeValue(forKey: k)
         }
-        let resumed = Set(projection.items.compactMap { item in item.record.unseenResult.map { "\(item.record.key)#\($0.endedAtMs)" } })
-        for (k, ts) in knownResults where currentResults[k]?.1.endedAtMs != ts {
-            withdraw.append(Self.resultBannerID(key: k, tsMs: ts))
+        let resumed = Set(projection.items.compactMap { item in
+            item.record.unseenResult.map { ResultTag(origin: item.record.originKey, endedAtMs: $0.endedAtMs) }
+        })
+        for (tag, bannerKey) in knownResults where currentResults[tag] == nil {
+            withdraw.append(Self.resultBannerID(key: bannerKey, tsMs: tag.endedAtMs))
             // It may come back: said once is enough.
-            if resumed.contains("\(k)#\(ts)") { continue }
-            knownResults.removeValue(forKey: k)
+            if resumed.contains(tag) { continue }
+            knownResults.removeValue(forKey: tag)
         }
-        // Withdraw any batch notification once all its constituent results have been seen.
-        for (batchID, keys) in activeBatchIDs where keys.allSatisfy({ currentResults[$0] == nil }) {
+        // Withdraw any batch notification once all its constituent turns have been seen.
+        for (batchID, tags) in activeBatchIDs where tags.allSatisfy({ currentResults[$0] == nil }) {
             withdraw.append(batchID)
             activeBatchIDs.removeValue(forKey: batchID)
         }
@@ -1485,27 +1541,28 @@ package struct NotificationPlanner: Sendable {
         }
 
         let thresholdMs = Int64(max(0, settings.longTurnThresholdSec)) * 1000
-        var newResults: [(SessionKey, InboxItem, TurnOutcome)] = []
-        for (key, (item, outcome)) in currentResults {
-            guard knownResults[key] != outcome.endedAtMs else { continue }
+        var newResults: [(ResultTag, SessionKey, InboxItem, TurnOutcome)] = []
+        for (tag, (item, outcome)) in currentResults {
+            guard knownResults[tag] == nil else { continue }
+            let key = item.record.key
             let isLong = thresholdMs == 0 || (outcome.durationMs ?? 0) >= thresholdMs
             let worthSaying = settings.notifyLongTurns && !resultsOnScreen && (outcome.failed || isLong)
-            if worthSaying && putOff(key, since: outcome.endedAtMs) { continue }
-            knownResults[key] = outcome.endedAtMs
-            if worthSaying { newResults.append((key, item, outcome)) }
+            if worthSaying && putOff(item.record.originKey, since: outcome.endedAtMs) { continue }
+            knownResults[tag] = key
+            if worthSaying { newResults.append((tag, key, item, outcome)) }
         }
 
         if newResults.count > 1 {
-            let keys = newResults.map(\.0)
+            let keys = newResults.map(\.1)
             let batchID = "pulse.batch.\(nowMs)"
-            activeBatchIDs[batchID] = Set(keys)
+            activeBatchIDs[batchID] = Set(newResults.map(\.0))
             toPost.append(PendingBanner(
                 id: batchID,
                 kind: .resultBatch(count: newResults.count, keys: keys),
                 sessionKey: nil,
-                isTimeSensitive: newResults.contains { $0.2.failed }
+                isTimeSensitive: newResults.contains { $0.3.failed }
             ))
-        } else if let (key, item, outcome) = newResults.first {
+        } else if let (_, key, item, outcome) = newResults.first {
             toPost.append(PendingBanner(
                 id: Self.resultBannerID(key: key, tsMs: outcome.endedAtMs),
                 kind: .result(key, item.record.agent, item.record.displayTitle, outcome.failed, outcome.summary),

@@ -15,6 +15,7 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
     private var previousApp: NSRunningApplication?
     private var anchorButton: NSStatusBarButton?
     private var lastClosedAt: Date = .distantPast
+    private var isObservingSize = false
 
     package var isVisible: Bool {
         panel?.isVisible ?? false
@@ -40,8 +41,8 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
     package func open(anchoredTo button: NSStatusBarButton?, selectKey: SessionKey?) {
         anchorButton = button ?? anchorButton
         store.popoverKey = selectKey
-        // A glance shows everything, whatever the review window was searching for.
-        if !isVisible { store.clearFilter() }
+        // Only clear filter when the review window is not actively open, so glancing at the popover never wipes review search.
+        if !isVisible && !store.workbenchOpen { store.clearFilter() }
 
         let panel = ensurePanel()
         previousApp = NSWorkspace.shared.frontmostApplication
@@ -63,7 +64,8 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
         panel?.orderOut(nil)
         store.panelOpen = false
         if wasVisible {
-            store.clearFilter()
+            store.isFiltering = false
+            if !store.workbenchOpen { store.clearFilter() }
             lastClosedAt = Date()
         }
         if restorePreviousApp, let prev = previousApp, !prev.isTerminated {
@@ -147,9 +149,12 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
     }
 
     private func observeSizeChanges() {
+        guard !isObservingSize else { return }
+        isObservingSize = true
         withObservationTracking {
             _ = store.projection.items.count
             _ = store.historyTurns.count
+            _ = store.connections
             _ = store.toastMessage
             _ = store.filterText
             _ = store.quietExpanded
@@ -158,7 +163,9 @@ package final class InboxPanelController: NSObject, NSWindowDelegate {
             _ = store.settings.dismissedSetup
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, let panel = self.panel, panel.isVisible else { return }
+                guard let self else { return }
+                self.isObservingSize = false
+                guard let panel = self.panel, panel.isVisible else { return }
                 self.positionPanel(panel)
                 self.observeSizeChanges()
             }

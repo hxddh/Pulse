@@ -11,6 +11,7 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
     private let store: AppStore
     private var window: NSWindow?
     private var localKeyMonitor: Any?
+    private var isObservingPin = false
 
     package var isVisible: Bool {
         window?.isVisible ?? false
@@ -68,7 +69,7 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
         win.title = "Pulse"
         win.identifier = Self.identifier
         win.toolbarStyle = .unified
-        win.isMovableByWindowBackground = true
+        win.isMovableByWindowBackground = false
         win.contentViewController = hosting
         // Taking in its content changes it.
         win.setContentSize(NSSize(width: 1120, height: 720))
@@ -84,11 +85,15 @@ package final class WorkbenchWindowController: NSObject, NSWindowDelegate {
     }
 
     private func observePinState() {
+        guard !isObservingPin else { return }
+        isObservingPin = true
         withObservationTracking {
             _ = store.workbenchPinned
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, let win = self.window, win.isVisible else { return }
+                guard let self else { return }
+                self.isObservingPin = false
+                guard let win = self.window, win.isVisible else { return }
                 win.level = self.store.workbenchPinned ? .floating : .normal
                 self.observePinState()
             }

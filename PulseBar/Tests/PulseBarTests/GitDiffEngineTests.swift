@@ -589,4 +589,19 @@ struct GitDiffEngineTests {
         #expect(TurnDiff.section(of: diff.unifiedPatch, path: "n\"ew").contains("+new"))
         #expect(!TurnDiff.section(of: diff.unifiedPatch, path: "b.txt").contains("uote"))
     }
+
+    @Test func v54RacedDirtyStateDoesNotZeroOutTurnEditAndPatchIsRedacted() throws {
+        let repo = try Repo()
+        try repo.write("app.swift", "let v = 1\n")
+        repo.commit("start")
+        let since = repo.turnStarts()
+        // File edited AFTER turn started, BEFORE dirtyState() snapshot ran.
+        try repo.write("app.swift", "let v = 2\nlet token = \"ghp_1234567890abcdefghij123456\"\n")
+        var turn = repo.work(since)
+        turn.start = GitDiffEngine.dirtyState(cwd: repo.root, git: Repo.git)
+        let diff = try #require(GitDiffEngine.measure(turn, git: Repo.git))
+        #expect(diff.files.map(\.path) == ["app.swift"])
+        #expect(!diff.unifiedPatch.contains("ghp_1234567890abcdefghij123456"))
+        #expect(diff.unifiedPatch.contains("[REDACTED]"))
+    }
 }

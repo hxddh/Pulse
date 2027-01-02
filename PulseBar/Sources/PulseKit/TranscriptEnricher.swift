@@ -61,19 +61,26 @@ package enum TranscriptEnricher {
     }
 
     /// Probes an active `.working` Claude or Codex session's JSONL transcript tail (read-only)
-    /// to detect silent errors (`stream_error`, `turn_aborted`), and missed `task_complete` stops.
+    /// to detect silent errors (`stream_error`, `error`), and missed `task_complete` stops.
     package static func probeActiveRun(
         agent: AgentID,
         sessionID: String,
         cwd: String,
+        knownFileURL: URL? = nil,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> ActiveRunProbe? {
         guard !sessionID.isEmpty, isSafeFilename(sessionID) else { return nil }
         switch agent {
         case .codex:
-            let sessionsRoot = homeDirectory.appendingPathComponent(".codex/sessions", isDirectory: true)
-            guard let matchURL = findRecentMatchingFile(under: sessionsRoot, containing: sessionID) else {
-                return nil
+            let matchURL: URL
+            if let known = knownFileURL, FileManager.default.fileExists(atPath: known.path) {
+                matchURL = known
+            } else {
+                let sessionsRoot = homeDirectory.appendingPathComponent(".codex/sessions", isDirectory: true)
+                guard let found = findRecentMatchingFile(under: sessionsRoot, containing: sessionID) else {
+                    return nil
+                }
+                matchURL = found
             }
             let (head, tail) = readHeadAndTailJSONLines(at: matchURL)
             var firstPrompt: String?
@@ -100,13 +107,20 @@ package enum TranscriptEnricher {
                     let msg = extractCodexMessageText(payload) ?? ""
                     terminalComplete = msg.isEmpty ? "Completed" : ContentSanitizer.redact(msg)
                     terminalError = nil
-                } else if innerType == "turn_aborted" || innerType == "error" || innerType == "stream_error" {
-                    let err = (payload["message"] as? String)
-                        ?? (payload["error"] as? String)
-                        ?? (payload["reason"] as? String)
-                        ?? innerType
-                    terminalError = ContentSanitizer.redact(err)
-                    terminalComplete = nil
+                } else if innerType == "turn_aborted" {
+                    // User Esc / interrupt aborts are not failures.
+                    if isUserAbort(payload) {
+                        terminalError = nil
+                    } else if let err = codexErrorMessage(payload, fallback: innerType) {
+                        terminalError = ContentSanitizer.redact(err)
+                        terminalComplete = nil
+                    }
+                } else if innerType == "error" || innerType == "stream_error" {
+                    if isTransientReconnect(payload) { continue }
+                    if let err = codexErrorMessage(payload, fallback: innerType) {
+                        terminalError = ContentSanitizer.redact(err)
+                        terminalComplete = nil
+                    }
                 }
             }
             return ActiveRunProbe(
@@ -117,8 +131,14 @@ package enum TranscriptEnricher {
             )
 
         case .claude:
-            guard let path = locateClaudeTranscript(sessionID: sessionID, cwd: cwd, home: homeDirectory) else {
-                return nil
+            let path: URL
+            if let known = knownFileURL, FileManager.default.fileExists(atPath: known.path) {
+                path = known
+            } else {
+                guard let located = locateClaudeTranscript(sessionID: sessionID, cwd: cwd, home: homeDirectory) else {
+                    return nil
+                }
+                path = located
             }
             let (head, tail) = readHeadAndTailJSONLines(at: path)
             var firstPrompt: String?
@@ -222,10 +242,15 @@ package enum TranscriptEnricher {
                     failedError = nil
                 }
             }
-            if innerType == "turn_aborted" || innerType == "error" || innerType == "stream_error" {
-                if let err = (payload["message"] as? String) ?? (payload["error"] as? String) ?? (payload["reason"] as? String),
-                   !err.isEmpty
-                {
+            if innerType == "turn_aborted" {
+                if isUserAbort(payload) {
+                    failedError = nil
+                } else if let err = codexErrorMessage(payload, fallback: nil) {
+                    failedError = ContentSanitizer.redact(err)
+                }
+            } else if innerType == "error" || innerType == "stream_error" {
+                if isTransientReconnect(payload) { continue }
+                if let err = codexErrorMessage(payload, fallback: nil) {
                     failedError = ContentSanitizer.redact(err)
                 }
             }
@@ -238,6 +263,27 @@ package enum TranscriptEnricher {
             lastWords: lastAssistant,
             failedError: failedError
         )
+    }
+
+    private static func codexErrorMessage(_ payload: [String: Any], fallback: String?) -> String? {
+        let raw = (payload["message"] as? String)
+            ?? (payload["error"] as? String)
+            ?? (payload["reason"] as? String)
+            ?? fallback
+        guard let raw, !raw.isEmpty else { return nil }
+        return raw
+    }
+
+    private static func isTransientReconnect(_ payload: [String: Any]) -> Bool {
+        if (payload["will_retry"] as? Bool) == true || (payload["retrying"] as? Bool) == true { return true }
+        let msg = ((payload["message"] as? String) ?? (payload["error"] as? String) ?? "").lowercased()
+        return msg.contains("reconnecting") || msg.contains("retrying")
+    }
+
+    private static func isUserAbort(_ payload: [String: Any]) -> Bool {
+        let reason = ((payload["reason"] as? String) ?? (payload["message"] as? String) ?? "").lowercased()
+        if reason.isEmpty { return true }
+        return reason == "interrupted" || reason == "aborted" || reason.contains("user") || reason.contains("cancel") || reason.contains("interrupt")
     }
 
     // MARK: - Helpers

@@ -16,7 +16,7 @@ package enum HookModules {
 // the plugin event hook, 2.x through ctx.event.subscribe — and hands each
 // event it reads to pulse-hook, one at a time and in order. It never
 // throws, never awaits a child, and changes nothing OpenCode does.
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 
 const PULSE_HOOK = __PULSE_HOOK_PATH__
 
@@ -92,6 +92,16 @@ function send(event, payload) {
   } catch {}
 }
 
+function flushPending() {
+  try {
+    const items = QUEUE.length <= 16 ? QUEUE.splice(0) : QUEUE.filter((item) => KEEP.has(item[0]))
+    QUEUE.length = 0
+    for (const [event, json] of items) {
+      spawnSync(PULSE_HOOK, ["opencode", event], { input: json, stdio: ["pipe", "ignore", "ignore"], timeout: 1000 })
+    }
+  } catch {}
+}
+
 const EVENTS = new Set([
   "session.created",
   "session.updated",
@@ -141,19 +151,22 @@ const SAID = new Map()
 // Root session id → the title last sent, the status last sent.
 const TITLES = new Map()
 const STATUS = new Map()
-// 1.x: roots whose run the person stopped: the idle after it is not a turn.
+// 1.x: roots whose run the person stopped or that ended in error: the idle after it is not a successful turn.
 const ABORTED = new Set()
+const ERRORED = new Set()
 // 1.x: roots whose archive was sent.
 const ARCHIVED = new Set()
 const TARGET_KEYS = ["command", "filePath", "file_path", "path", "pattern", "url", "query", "description"]
 const DEFAULT_TITLE = /^(New session|Child session) - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
 function remember(map, key, value, max) {
+  if (map.has(key)) map.delete(key)
   map.set(key, value)
   if (map.size > max) map.delete(map.keys().next().value)
 }
 
 function mark(set, key, max) {
+  if (set.has(key)) set.delete(key)
   set.add(key)
   if (set.size > max) set.delete(set.values().next().value)
 }
@@ -249,6 +262,7 @@ function forget(id) {
   STATUS.delete(id)
   OPEN.delete(id)
   ABORTED.delete(id)
+  ERRORED.delete(id)
   ARCHIVED.delete(id)
 }
 
@@ -256,6 +270,7 @@ function prompt(own, id, directory, words) {
   if (PROMPTED.has(id)) return
   mark(PROMPTED, id, 512)
   ABORTED.delete(own)
+  ERRORED.delete(own)
   SAID.delete(own)
   deliver("message.part.updated", own, directory, { phase: "prompt", prompt: words })
 }
@@ -370,7 +385,10 @@ function legacy(event, base) {
   }
   if (type === "session.status") {
     const kind = text(p.status && p.status.type, 16)
-    if (kind === "busy") ABORTED.delete(own)
+    if (kind === "busy") {
+      ABORTED.delete(own)
+      ERRORED.delete(own)
+    }
     if (kind !== "busy" && kind !== "retry") {
       STATUS.delete(own)
       return
@@ -383,8 +401,9 @@ function legacy(event, base) {
     STATUS.delete(own)
     // The run is over: no ask of it is still open.
     OPEN.delete(own)
-    if (ABORTED.has(own)) {
+    if (ABORTED.has(own) || ERRORED.has(own)) {
       ABORTED.delete(own)
+      ERRORED.delete(own)
       SAID.delete(own)
       return
     }
@@ -394,8 +413,10 @@ function legacy(event, base) {
     const e = p.error || {}
     const name = text(e.name, 64)
     const words = (e.data && typeof e.data.message === "string" && e.data.message) || (typeof e.message === "string" && e.message) || name
-    if (name === "MessageAbortedError" && own) {
-      mark(ABORTED, own, 256)
+    if (own) {
+      if (name === "MessageAbortedError") mark(ABORTED, own, 256)
+      else mark(ERRORED, own, 256)
+      SAID.delete(own)
       OPEN.delete(own)
     }
     return deliver(type, own, directory, { error: text(words), error_name: name })
@@ -467,6 +488,7 @@ function current(event, base) {
   }
   if (type === "session.tool.called") {
     const call = CALLS.get(d.id) || { name: "", target: "", at: 0 }
+    if (!call.name) call.name = text(d.name || d.tool, 64)
     call.target = target(d.input, call.name)
     call.at = typeof event.created === "number" ? event.created : Date.now()
     if (d.id) remember(CALLS, d.id, call, 256)
@@ -474,6 +496,7 @@ function current(event, base) {
   }
   if (type === "session.tool.success" || type === "session.tool.failed") {
     const call = CALLS.get(d.id) || { name: "", target: "", at: 0 }
+    if (!call.name) call.name = text(d.name || d.tool, 64)
     CALLS.delete(d.id)
     const now = typeof event.created === "number" ? event.created : Date.now()
     return deliver(type, own, directory, step(own, {
@@ -552,6 +575,7 @@ export default {
     })()
     return () => {
       try {
+        flushPending()
         controller.abort()
       } catch {}
     }
@@ -588,6 +612,7 @@ const QUEUE_MAX = 64
 const KEEP = new Set(["ui_prompt_start", "ui_prompt_end", "agent_settled"])
 const QUEUE = []
 let busy = false
+let inFlight = null
 
 // The payload goes over stdin: an argv can be read by every process.
 function spawnHook(event, json, onDone) {
@@ -619,8 +644,10 @@ function pump() {
   const next = QUEUE.shift()
   if (!next) return
   busy = true
+  inFlight = next
   spawnHook(next[0], next[1], () => {
     busy = false
+    inFlight = null
     pump()
   })
 }
@@ -638,11 +665,14 @@ function send(event, payload) {
 }
 
 // Pi is going away, and a pipe may not outlive it: the turn's end, if it is
-// still queued, and the shutdown are handed over before returning. Steps
-// still queued are dropped.
+// still queued (or currently in flight asynchronously), and the shutdown are
+// handed over in order before returning. Steps still queued are dropped.
 function shutdown(event, payload) {
   try {
     const last = QUEUE.filter((item) => item[0] === "agent_settled").slice(-1)
+    if (last.length === 0 && busy && inFlight && inFlight[0] === "agent_settled") {
+      last.push(inFlight)
+    }
     QUEUE.length = 0
     for (const [name, json] of [...last, [event, JSON.stringify(payload)]]) {
       spawnSync(PULSE_HOOK, ["pi", name], { input: json, stdio: ["pipe", "ignore", "ignore"], timeout: 1000 })
@@ -826,7 +856,8 @@ export default function (pi) {
         // not the ask.
         if (name === "session_shutdown" && event && typeof event.reason === "string") payload.reason = event.reason.slice(0, 40)
         if (name === "session_start" && event && typeof event.reason === "string") payload.source = event.reason.slice(0, 40)
-        if (name === "session_shutdown") shutdown(name, payload)
+        const inProcessSwitch = name === "session_shutdown" && ["new", "resume", "fork", "switch"].includes(payload.reason)
+        if (name === "session_shutdown" && !inProcessSwitch) shutdown(name, payload)
         else send(name, payload)
       } catch {}
     })
