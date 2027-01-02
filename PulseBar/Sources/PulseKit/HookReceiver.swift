@@ -216,6 +216,18 @@ package enum HookReceiver {
             if let err = cleanMeta.errorDetail {
                 cleanMeta.errorDetail = ContentSanitizer.flatten(ContentSanitizer.redact(err), maxChars: 600)
             }
+            if kind == .tool {
+                // The whole line is here alone: what is stored is one line, cut short.
+                let input = payload["tool_input"] as? [String: Any] ?? [:]
+                let response = payload["tool_response"] as? [String: Any] ?? [:]
+                let left = input["run_in_background"] as? Bool == true || input["is_background"] as? Bool == true
+                    || response["backgroundTaskId"] is String
+                if left || (rawMessage.contains(where: { $0.isNewline }) || rawMessage.count > 180)
+                    && !VerificationDetector.exitSpeaks(for: rawMessage, isError: isError)
+                {
+                    cleanMeta.exitCodeKnown = false
+                }
+            }
             cleanMeta.sessionName = cleanMeta.sessionName.map(ContentSanitizer.redact)
             cleanMeta.taskID = cleanMeta.taskID.map(ContentSanitizer.redact)
             if let step = cleanMeta.plan?.activeStep {

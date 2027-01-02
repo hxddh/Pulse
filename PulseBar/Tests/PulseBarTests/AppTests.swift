@@ -18,6 +18,16 @@ struct AppTests {
         #expect(TerminalFocus.title(title, names: folder) == names)
     }
 
+    @Test("A window on a folder above is not surely the project's")
+    func windowDocuments() {
+        #expect(TerminalFocus.score(document: "/u/me/api", folder: "/u/me/api") == 100)
+        #expect(TerminalFocus.score(document: "/u/me/api/", folder: "/u/me/api") == 100)
+        #expect(TerminalFocus.score(document: "/u/me/api/src/a.ts", folder: "/u/me/api") == 95)
+        #expect(TerminalFocus.score(document: "/u/me", folder: "/u/me/api") == 10)
+        #expect(TerminalFocus.score(document: "/", folder: "/u/me/api") == 0)
+        #expect(TerminalFocus.score(document: "/u/me/api-docs", folder: "/u/me/api") == 0)
+    }
+
     @Test("A row says the conclusion in plain text, and never its title twice")
     func headlines() {
         var session = SessionRecord(

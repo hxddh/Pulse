@@ -32,6 +32,69 @@ struct KernelTests {
 
     // MARK: - LandingPlanner Fixes (iTerm2 UUID + AXWindow + Zellij Daemon)
 
+    @Test("An exit code is believed only when it is the check's own", arguments: [
+        ("swift test", false, VerificationStatus.passed), ("swift test", true, .failed),
+        ("cd app && swift test 2>&1", false, .passed), ("cd app && swift test", true, .failed),
+        ("swift build && swift test", true, .failed), ("swift test && git push", false, .passed),
+        ("swift test && git push", true, .ran), ("npm install && npm test", true, .ran),
+        ("swift test 2>&1 | tail -20", false, .ran), ("set -o pipefail; swift test | tail", false, .passed),
+        ("npm test || true", false, .ran), ("pytest; echo done", false, .ran), ("pytest &", false, .ran),
+        ("npm test -- -t 'a | b; c'", false, .passed), ("cargo test | grep FAILED", true, .ran),
+        ("echo one; npm test", false, .passed), ("set -e; npm test; echo ok", false, .passed),
+    ])
+    func verificationIsNotGuessed(_ line: String, _ isError: Bool, _ status: VerificationStatus) {
+        #expect(VerificationDetector.detect(tool: "Bash", target: line, isError: isError, nowMs: 1)?.status == status)
+    }
+
+    @Test func whatIsLeftRunningOrFollowedByMoreHasNotPassed() throws {
+        func status(_ input: [String: Any]) throws -> VerificationStatus? {
+            let payload: [String: Any] = ["session_id": "s", "cwd": "/tmp", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": input]
+            let event = HookReceiver.buildEvent(
+                agent: .claude, eventName: "PostToolUse", stdin: String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self),
+                nowMs: 1, environment: [:], overridePID: 0, overrideLanding: LandingHandle()
+            )
+            return VerificationDetector.detect(
+                tool: event.tool, target: event.message, isError: event.isError, exitCodeKnown: event.meta.exitCodeKnown ?? true, nowMs: 1
+            )?.status
+        }
+        #expect(try status(["command": "npm test"]) == .passed)
+        #expect(try status(["command": "npm test", "run_in_background": true]) == .ran)
+        #expect(try status(["command": "npm test\necho done"]) == .ran)
+    }
+
+    @Test("Ordinary words are not taken for secrets", arguments: [
+        "修复 token: 有效期从1h改为24h并补充测试", "新增 --password 参数，默认从环境变量读取。测试通过",
+        "api-key: 缺失时现在返回401错误，不再崩溃。", "Fixed the Cookie: SameSite=Lax attribute on login, added 3 tests",
+        "Added --password validation to the CLI", "TOKEN_TTL=86400", "if TOKEN==nil", "PWD=/Users/me/project2/src",
+        "https://x.dev/?key=user123", "mysql tests use -pretty",
+    ])
+    func proseIsLeftAlone(_ text: String) {
+        #expect(ContentSanitizer.redact(text) == text)
+    }
+
+    @Test("Secrets are still taken out, with Chinese right after them too", arguments: [
+        "token: abc123def456ghi789有效", "api-key: 9f8e7d6c5b4a", "--password=supersecretvalue", "Cookie: sid=abc123; csrf=x9y8z7",
+        "密码 PASSWORD=hunter2，已更新", "mysql -u root -phunter2",
+    ])
+    func secretsAreTakenOut(_ text: String) {
+        let out = ContentSanitizer.redact(text)
+        #expect(out.contains("[REDACTED]"))
+        for secret in ["abc123", "9f8e7d6c", "supersecret", "x9y8z7", "hunter2"] { #expect(!out.contains(secret)) }
+    }
+
+    @Test func aLongTokenCostsLittle() {
+        let long = String(repeating: "ab-c_d1", count: 4_000)
+        let start = ContinuousClock.now
+        _ = ContentSanitizer.redact(long)
+        #expect(ContinuousClock.now - start < .seconds(3))
+    }
+
+    @Test func whatTheProgramWroteIsNoTitle() {
+        #expect(TitleHeuristics.cleanPromptTitle("# AGENTS.md instructions for /Users/me/app\n<INSTRUCTIONS>") == nil)
+        #expect(TitleHeuristics.cleanPromptTitle("<local-command-caveat>Caveat: these") == nil)
+        #expect(TitleHeuristics.cleanPromptTitle("<3 the new look, now fix the tests") != nil)
+    }
+
     @Test("LandingPlanner strips w0t1p0: prefix from ITERM_SESSION_ID and emits axWindow for editors/Ghostty")
     func landingPlannerITermAndAXWindow() {
         #expect(LandingPlanner.normalizeITermSessionID("w0t1p0:ABCD-1234-EF56") == "ABCD-1234-EF56")

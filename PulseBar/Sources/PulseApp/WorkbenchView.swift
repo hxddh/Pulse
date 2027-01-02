@@ -437,7 +437,7 @@ private struct TurnView: View {
         let l = store.l10n
         if let diff = store.selectedDiff, diff.summary.hasChanges || diff.summary.incomplete {
             section(l.diffSummaryText(diff.summary)) {
-                ForEach(ChangeNotice.all(diff, isLate: store.selectedDiffIsLate, l10n: l)) { Notice(symbol: $0.symbol, text: $0.text) }
+                ForEach(ChangeNotice.all(diff, in: store.selectedFolder, isLate: store.selectedDiffIsLate, l10n: l)) { Notice(symbol: $0.symbol, text: $0.text) }
                 if !diff.files.isEmpty {
                     VStack(spacing: 0) {
                         ForEach(diff.files.prefix(Self.filesListed)) { file in
@@ -655,12 +655,16 @@ private struct ChangeNotice: Identifiable {
     let text: String
     var id: String { text }
 
-    static func all(_ diff: TurnDiff, isLate: Bool, l10n l: L10n) -> [ChangeNotice] {
+    static func all(_ diff: TurnDiff, in folder: String, isLate: Bool, l10n l: L10n) -> [ChangeNotice] {
         var out = diff.worktreeCollisions.map { ChangeNotice(symbol: "exclamationmark.triangle", text: l.worktreeCollisionNotice($0)) }
+        if !diff.files.isEmpty, GitDiffEngine.root(cwd: folder) != diff.repoRoot {
+            out.insert(ChangeNotice(symbol: "folder", text: l.changesElsewhereNotice((diff.repoRoot as NSString).abbreviatingWithTildeInPath)), at: 0)
+        }
         if !diff.summary.sharedWith.isEmpty { out.append(ChangeNotice(symbol: "person.2", text: l.sharedChangesNotice(diff.summary.sharedWith))) }
         if isLate { out.append(ChangeNotice(symbol: "clock", text: l.lateChangesNotice)) }
         if diff.summary.incomplete { out.append(ChangeNotice(symbol: "questionmark.circle", text: l.incompleteChangesNotice)) }
         if diff.files.contains(where: \.hadEarlierEdits) { out.append(ChangeNotice(symbol: "clock.arrow.circlepath", text: l.earlierEditsNotice)) }
+        else if diff.summary.mayHoldEarlier { out.append(ChangeNotice(symbol: "clock.arrow.circlepath", text: l.startNotSeenNotice)) }
         if diff.truncated { out.append(ChangeNotice(symbol: "scissors", text: l.truncatedChangesNotice)) }
         return out
     }
@@ -712,7 +716,7 @@ private struct ChangesView: View {
     }
 
     private func code(_ diff: TurnDiff) -> some View {
-        let notices = ChangeNotice.all(diff, isLate: store.selectedDiffIsLate, l10n: store.l10n)
+        let notices = ChangeNotice.all(diff, in: store.selectedFolder, isLate: store.selectedDiffIsLate, l10n: store.l10n)
         return VStack(spacing: 0) {
             if !notices.isEmpty {
                 VStack(alignment: .leading, spacing: 6) { ForEach(notices) { Notice(symbol: $0.symbol, text: $0.text) } }

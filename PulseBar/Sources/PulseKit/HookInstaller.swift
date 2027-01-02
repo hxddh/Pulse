@@ -491,7 +491,8 @@ package final class HookInstaller: @unchecked Sendable {
         }
 
         if state == .installed && caveat == nil && diagnostic.lastHeardMs == nil {
-            caveat = "installed — nothing heard yet"
+            // Codex runs no hook before it is trusted there, and says nothing of it.
+            caveat = agent == .codex ? "installed — approve in Codex /hooks if quiet" : "installed — nothing heard yet"
         }
 
         return AgentConnection(

@@ -4,6 +4,8 @@ import Foundation
 
 package enum ContentSanitizer {
     private static let patterns: [NSRegularExpression] = {
+        // What a secret is made of is `[!-~]`: no spaces, and no Chinese, which has none to end it at. A name in front
+        // of one is kept short, so a long token costs no more than its length.
         // One group: all of it is the secret. Two: the second is. Three: the middle one is.
         let raw = [
             // API tokens & provider keys; a hyphenated name ("sk-loading-spinner") holds no digit
@@ -25,27 +27,30 @@ package enum ContentSanitizer {
             // Headers
             #"(?i)(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s"'`]+)"#,
             #"(?i)\b(Bearer\s+)(?=\S*\d)([A-Za-z0-9_\-\.=+/]{16,})"#,
-            #"(?i)\b((?:x-)?api-key\s*:\s*)([^\s"'`]{6,})"#,
-            #"(?i)\b((?:Set-)?Cookie\s*:\s*)([^\s"'`=]+=[^\r\n"'`]+)"#,
+            #"(?i)\b((?:x-)?api-key\s*:\s*)(?=[!-~]*\d)([!-~&&[^"'`]]{6,})"#,
+            // Its pairs alone: the sentence after them is not a secret, and neither is a cookie's attribute.
+            #"(?i)\b((?:Set-)?Cookie\s*:\s*)(?!(?:SameSite|Path|Domain|Max-Age|Expires)=)([a-z0-9_.\-]+=[!-~&&[^;,"'`]]+(?:;\s*[a-z0-9_.\-]+=[!-~&&[^;,"'`]]*)*)"#,
             // Addresses that are a key, or carry one
             #"(https://hooks\.slack\.com/[a-z]+/)([A-Za-z0-9/_\-]{8,})"#,
             #"(https://(?:\w+\.)?discord(?:app)?\.com/api/webhooks/)([\w/\-]{8,})"#,
-            #"(?i)([?&](?:[a-z0-9_\-]*(?:api_?key|token|secret|password|signature)|key|sig)=)(?=[^\s&#"'`]*\d)([^\s&#"'`<${]{6,})"#,
+            #"(?i)([?&][a-z0-9_\-]{0,40}(?:api_?key|token|secret|password|signature)=)(?=[!-~&&[^&#"'`]]*\d)([!-~&&[^&#"'`<${]]{6,})"#,
+            #"(?i)([?&](?:key|sig)=)(?=[!-~&&[^&#"'`]]*\d)([!-~&&[^&#"'`<${]]{16,})"#,
             // Command lines: `-u` is a login to curl alone, `-p` a password to MySQL alone
             #"(\bcurl\b[^\n;|&]*?\s(?:-u\s*|--user[=\s]+)["']?)([^\s"'`:]+:[^\s"'`]+)"#,
-            #"(\bmysql\w*\b[^\n;|&]*?\s-p)([^\s"'`]+)"#,
-            #"(?i)(--(?:token|password|api-key|secret)[=\s]+["']?)(?=\S*\d)([^\s"'`<$]{6,})"#,
-            #"(?i)(--(?:password|passwd|pwd)[=\s]+["']?)(?!argument|parameter|instead|prompting)([^\s"'`<$\-][^\s"'`]{7,})"#,
+            #"(\bmysql\w*\b[^\n;|&]*?\s-p)(?!(?:retty|rint|ort|rotocol|ath)\b)([!-~&&[^"'`]]+)"#,
+            #"(?i)(--(?:token|password|api-key|secret)[=\s]+["']?)(?=[!-~]*\d)([!-~&&[^"'`<$]]{6,})"#,
+            #"(?i)(--(?:password|passwd|pwd)[=\s]+["']?)(?![a-z]+(?:[^!-~]|[.,;:)]|$))([!-~&&[^"'`<$\-]][!-~&&[^"'`]]{7,})"#,
+            #"(?i)(--(?:password|passwd|pwd)=["']?)([!-~&&[^"'`<$\-]][!-~&&[^"'`]]{7,})"#,
             // Environment: NAME=value, and "name": "value" or name = 'value'
-            #"\b([A-Z0-9_]*(?:PASSWORD|PASSWD|MYSQL_PWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|PRIVATE_KEY)(?:_[A-Z0-9_]+)?=["']?)(?!os\.|process\.|env\.)([^\s"'`;&|$<({\[]{3,})"#,
+            #"\b(?![A-Z0-9_]{0,60}_(?:TTL|LIMIT|COUNT|LENGTH|SIZE|BUDGET|TIMEOUT|EXPIRY|SECONDS|MINUTES|HOURS|DAYS)=)([A-Z0-9_]{0,60}(?:PASSWORD|PASSWD|MYSQL_PWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|PRIVATE_KEY)(?:_[A-Z0-9_]+)?=["']?)(?!=|os\.|process\.|env\.)([!-~&&[^"'`;&|$<({\[]]{3,})"#,
             #"(?i)((?:password|passwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)["']?\s*[:=]\s*["'])(?=[^"'\s]*\d)([^"'\s]{6,})(["'])"#,
             #"(?i)((?:password|passwd)["']?\s*[:=]\s*["'])([^"'\s<$%{][^"'\s]{9,})(["'])"#,
             // The same with no quotes: a password in a connection string, YAML, an .ini file. Letters and digits both,
             // and longer where there is a space, as code has: `token = parser2` is no secret.
-            #"(?i)\b([a-z0-9_\-]*(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)=)(?=\S*\d)(?=\S*[a-z])([\w\-+/=!@#%^*~]{8,})(?=[\s;,&"'`)]|$)"#,
-            #"(?i)\b([a-z0-9_\-]*(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)(?:\s+=|:)\s+)(?=\S*\d)(?=\S*[a-z])([\w\-+/=!@#%^*~]{12,})(?=[\s;,&"'`)]|$)"#,
+            #"(?i)\b(?!(?:old)?pwd=/)([a-z0-9_\-]{0,40}(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)=)(?=[!-~]*\d)(?=[!-~]*[a-z])([a-z0-9_\-+/=!@#%^*~]{8,})(?=[\s;,&"'`)]|[^\x00-\x7F]|$)"#,
+            #"(?i)\b([a-z0-9_\-]{0,40}(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)(?:\s+=|:)\s+)(?=[!-~]*\d)(?=[!-~]*[a-z])([a-z0-9_\-+/=!@#%^*~]{12,})(?=[\s;,&"'`)]|[^\x00-\x7F]|$)"#,
             // Credentials in an address of any kind
-            #"(\b[A-Za-z][A-Za-z0-9+.\-]*://)([^/\s:@"'`]*:[^/\s@"'`]+)(@)"#,
+            #"(\b[A-Za-z][A-Za-z0-9+.\-]{0,20}://)([^/\s:@"'`]*:[^/\s@"'`]+)(@)"#,
         ]
         return raw.compactMap { try? NSRegularExpression(pattern: $0) }
     }()
@@ -226,6 +231,8 @@ package enum TitleHeuristics {
         if let range = text.range(of: "## My request for Codex:\n") {
             text = String(text[range.upperBound...])
         }
+        // Written by the agent's own program, not by the person: its instructions, a command's output, a caveat.
+        if text.hasPrefix("# AGENTS.md") || text.range(of: #"^<[A-Za-z][\w\-]*[>\s]"#, options: .regularExpression) != nil { return nil }
         let first = ContentSanitizer.flatten(text, maxChars: 80)
         return isUsefulTitle(first) ? first : nil
     }
@@ -271,8 +278,108 @@ package enum VerificationDetector {
         }
     }()
 
-    /// Detects test / build / lint shell commands at actual command positions.
-    /// Never fabricates `.passed` unless `exitCodeKnown == true` and `isError == false`.
+    /// How one command in a line is tied to the next.
+    private enum Joint { case and, or, pipe, sequence, background, end }
+
+    /// The commands of a shell line, and what follows each. Nil when a quote is left open.
+    private static func commands(in line: String) -> [(text: String, joint: Joint)]? {
+        var out: [(text: String, joint: Joint)] = []
+        var current = "", quote: Character?
+        let chars = Array(line)
+        var i = 0
+        func close(_ joint: Joint) {
+            let text = current.trimmingCharacters(in: .whitespacesAndNewlines)
+            current = ""
+            if !text.isEmpty { out.append((text, joint)) } else if joint == .background, !out.isEmpty { out[out.count - 1].joint = joint }
+        }
+        while i < chars.count {
+            let c = chars[i], next = i + 1 < chars.count ? chars[i + 1] : nil
+            if let open = quote {
+                current.append(c)
+                if c == "\\", open == "\"", let next {
+                    current.append(next)
+                    i += 1
+                } else if c == open { quote = nil }
+            } else if c == "\\" {
+                if let next, !next.isNewline { current.append(c); current.append(next) }
+                i += 1
+            } else if c == "'" || c == "\"" {
+                quote = c
+                current.append(c)
+            } else if c == "#", current.isEmpty || current.last?.isWhitespace == true {
+                while i + 1 < chars.count, !chars[i + 1].isNewline { i += 1 }
+            } else if c == "&", next == "&" {
+                close(.and)
+                i += 1
+            } else if c == "|", next == "|" {
+                close(.or)
+                i += 1
+            } else if c == "|" {
+                close(.pipe)
+                if next == "&" { i += 1 }
+            } else if c == "&", next != ">", current.last != ">", current.last != "<" {
+                close(.background)
+            } else if c == ";" || c.isNewline {
+                close(.sequence)
+            } else {
+                current.append(c)
+            }
+            i += 1
+        }
+        guard quote == nil else { return nil }
+        close(.end)
+        return out
+    }
+
+    /// Commands that only make ready for the next one: when the line fails, it was not by them.
+    private static let preparing: Set<String> = ["cd", "pushd", "export", "set", "source", ".", "mkdir", "rm", "echo", "true", "clear", "sleep"]
+
+    /// Whether how a whole line ended says how the check in it did. A pipe, `||`, `;` and `&` after it put another
+    /// command's end in place of its own, and a line that failed may have failed elsewhere.
+    package static func exitSpeaks(for line: String, isError: Bool) -> Bool {
+        guard let commands = commands(in: line) else { return false }
+        func isCheck(_ text: String, _ regex: NSRegularExpression? = nil) -> Bool {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            return (regex.map { [$0] } ?? compiled.map(\.regex)).contains { $0.firstMatch(in: text, options: .anchored, range: range) != nil }
+        }
+        guard let regex = compiled.first(where: { item in commands.contains { isCheck($0.text, item.regex) } })?.regex,
+              let at = commands.lastIndex(where: { isCheck($0.text, regex) })
+        else { return false }
+        let before = commands[..<at]
+        let stopsAtError = before.contains { $0.text.range(of: #"^set\s+(?:-\w+\s+)*-\w*e"#, options: .regularExpression) != nil }
+        let keepsPipeError = before.contains { $0.text.hasPrefix("set ") && $0.text.contains("pipefail") }
+        for index in at..<commands.count {
+            let last = index == commands.count - 1
+            switch commands[index].joint {
+            case .end: break
+            case .background, .or: return false
+            case .pipe: if !keepsPipeError { return false }
+            case .and: break
+            case .sequence: if !last && !stopsAtError { return false }
+            }
+            if isError, index > at, commands[index - 1].joint != .pipe, !isCheck(commands[index].text) { return false }
+        }
+        guard isError else { return true }
+        for command in before.reversed() {
+            guard command.joint == .and || (command.joint == .sequence && stopsAtError) else { break }
+            let name = command.text.split(separator: " ").first.map(String.init) ?? ""
+            guard preparing.contains(name) || isCheck(command.text) else { return false }
+        }
+        return true
+    }
+
+    /// A test that failed is not made good by a build that passed: what comes later takes its place only when it
+    /// says as much.
+    package static func replaces(_ new: VerificationSignal, _ old: VerificationSignal?) -> Bool {
+        guard let old, old.status == .failed, new.status != .failed, new.command != old.command else { return true }
+        func isTest(_ signal: VerificationSignal) -> Bool {
+            signal.command.contains("test") || ["vitest", "jest", "gates"].contains(signal.command)
+        }
+        return isTest(new) && (isTest(old) || ["swift build", "cargo check", "tsc"].contains(old.command))
+    }
+
+    /// Detects test / build / lint shell commands at actual command positions. Passed or failed is said only when
+    /// the exit code is known and speaks for the check itself (`exitSpeaks`).
     package static func detect(
         tool: String?,
         target: String,
@@ -294,12 +401,10 @@ package enum VerificationDetector {
         for item in compiled {
             if item.regex.firstMatch(in: cleanTarget, range: range) != nil {
                 let status: VerificationStatus
-                if isError {
-                    status = .failed
-                } else if exitCodeKnown {
-                    status = .passed
-                } else {
+                if !exitCodeKnown || !exitSpeaks(for: target, isError: isError) {
                     status = .ran
+                } else {
+                    status = isError ? .failed : .passed
                 }
                 return VerificationSignal(
                     command: item.label,

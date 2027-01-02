@@ -580,4 +580,135 @@ struct SessionReducerTests {
         #expect(posted(&planner, book, at: 6_000, onScreen: true).map(\.sessionKey?.identifier) == ["b"])
         #expect(posted(&planner, book, at: 7_000).isEmpty)
     }
+
+    // MARK: - 53: what is said is so, and nothing unseen is lost
+
+    private static let t0: Int64 = 1_700_000_000_000
+
+    private static func event(
+        _ kind: EventKind, _ at: Int64, _ message: String = "", _ agent: AgentID = .claude, session: String = "s", pid: Int32 = 100,
+        tool: String? = nil, sub: String? = nil, isError: Bool = false, cwd: String = "/tmp/app"
+    ) -> PulseEvent {
+        PulseEvent(
+            tsMs: t0 + at, agent: agent, kind: kind, eventName: "x", sessionID: session, subagentID: sub, cwd: cwd, pid: pid,
+            tool: tool, isError: isError, message: message
+        )
+    }
+
+    private static func outcome(_ book: SessionBook, _ agent: AgentID = .claude) -> TurnOutcome? {
+        book.sessions[SessionKey(agent: agent, sessionID: "s")]?.status.result
+    }
+
+    @Test func aQueuedPromptDoesNotHideTheResultBeforeIt() throws {
+        var book = SessionBook()
+        book.apply(Self.event(.working, 0, "first"))
+        book.apply(Self.event(.turn, 60_000, "First is done."))
+        book.apply(Self.event(.working, 60_050, "second"))
+        var ready = book.project(nowMs: Self.t0 + 60_100).items.filter { $0.record.status.isReady }
+        #expect(ready.map(\.record.status.result?.summary) == ["First is done."])
+        #expect(ready.first?.record.displayTitle == "first")
+        #expect(book.sessions[SessionKey(agent: .claude, sessionID: "s")]?.status.isWorking == true)
+        #expect(book.reviewedHistory.isEmpty)
+        // It is seen by itself, and the second one is its own.
+        let kept = try #require(ready.first?.record)
+        book.apply(PulseEvent(tsMs: Self.t0 + 61_000, agent: .claude, kind: .seen, eventName: "pulse.seen", sessionID: kept.sessionID, cwd: kept.cwd))
+        #expect(book.reviewedHistory.map(\.outcome.summary) == ["First is done."])
+        book.apply(Self.event(.turn, 90_000, "Second is done."))
+        ready = book.project(nowMs: Self.t0 + 90_100).items.filter { $0.record.status.isReady }
+        #expect(ready.map(\.record.status.result?.summary) == ["Second is done."])
+    }
+
+    @Test func aPromptThePersonWroteKeepsTheResultInHistory() {
+        var book = SessionBook()
+        book.apply(Self.event(.working, 0, "first"))
+        book.apply(Self.event(.turn, 60_000, "First is done."))
+        book.apply(Self.event(.working, 95_000, "second"))
+        #expect(book.reviewedHistory.map(\.outcome.summary) == ["First is done."])
+        #expect(book.sessions.count == 1)
+    }
+
+    @Test func aWordInTheMiddleOfATurnDoesNotStartItAgain() throws {
+        var book = SessionBook()
+        book.apply(Self.event(.working, 0, "", .pi))
+        book.apply(Self.event(.working, 5, "big refactor", .pi))
+        book.apply(Self.event(.tool, 1_000, "a.swift", .pi, tool: "edit"))
+        book.apply(Self.event(.working, 1_770_000, "the docs too", .pi))
+        book.apply(Self.event(.turn, 1_800_000, "All done", .pi))
+        let outcome = try #require(Self.outcome(book, .pi))
+        #expect(outcome.durationMs == 1_800_000)
+        #expect(outcome.steps.map(\.target) == ["a.swift"])
+        #expect(outcome.prompt == "big refactor · the docs too")
+        #expect(book.reviewedHistory.isEmpty)
+    }
+
+    @Test func anErrorIsNotTurnedIntoSuccessByTheIdleAfterIt() {
+        var book = SessionBook()
+        book.apply(Self.event(.working, 0, "go", .opencode))
+        book.apply(Self.event(.failed, 5_000, "Rate limit", .opencode))
+        book.apply(Self.event(.turn, 5_010, "", .opencode))
+        #expect(Self.outcome(book, .opencode)?.failed == true)
+        #expect(Self.outcome(book, .opencode)?.endedAtMs == Self.t0 + 5_000)
+    }
+
+    @Test func aTurnThatWasQuietForHoursIsStillThatTurn() throws {
+        var book = SessionBook()
+        book.apply(Self.event(.working, 0, "train it", .opencode))
+        book.apply(Self.event(.tool, 1_000, "make", .opencode, tool: "bash"))
+        for hour in 1...8 { book.tick(nowMs: Self.t0 + Int64(hour) * 3_600_000) }
+        #expect(book.sessions.values.first?.status.isIdle == true)
+        book.apply(Self.event(.turn, 8 * 3_600_000, "Trained.", .opencode))
+        let outcome = try #require(Self.outcome(book, .opencode))
+        #expect(outcome.durationMs == 28_800_000)
+        #expect(outcome.steps.count == 1)
+    }
+
+    @Test func aSubagentsStepsStayOutOfTheTurn() {
+        var book = SessionBook()
+        book.apply(Self.event(.working, 0, "go"))
+        book.apply(Self.event(.status, 1_000, "explore", tool: "Agent"))
+        for i in 0..<14 { book.apply(Self.event(.status, 2_000 + Int64(i), "f\(i)", tool: "Read", sub: "a1")) }
+        book.apply(Self.event(.turn, 9_000, "Done"))
+        #expect(Self.outcome(book)?.steps.map(\.tool) == ["Agent"])
+    }
+
+    @Test func aQuestionOfPisStaysWhileAnotherStepEnds() {
+        var book = SessionBook()
+        book.apply(Self.event(.working, 0, "go", .pi))
+        book.apply(Self.event(.question, 1_000, "Which DB?", .pi))
+        book.apply(Self.event(.tool, 2_000, "ls", .pi, tool: "bash"))
+        #expect(book.sessions.values.first?.status.isWaiting == true)
+        book.apply(Self.event(.done, 3_000, "", .pi))
+        #expect(book.sessions.values.first?.status.isWorking == true)
+    }
+
+    @Test func aFailedTestIsNotMadeGoodByABuild() {
+        var book = SessionBook()
+        book.apply(Self.event(.working, 0, "go"))
+        book.apply(Self.event(.tool, 1_000, "swift test", tool: "Bash", isError: true))
+        book.apply(Self.event(.tool, 2_000, "swift build", tool: "Bash"))
+        book.apply(Self.event(.turn, 3_000, "Done"))
+        #expect(Self.outcome(book)?.verification?.command == "swift test")
+        #expect(Self.outcome(book)?.verification?.status == .failed)
+        book.apply(Self.event(.working, 60_000, "again"))
+        book.apply(Self.event(.tool, 61_000, "swift test", tool: "Bash", isError: true))
+        book.apply(Self.event(.tool, 62_000, "swift test", tool: "Bash"))
+        book.apply(Self.event(.turn, 63_000, "Done"))
+        #expect(Self.outcome(book)?.verification?.status == .passed)
+    }
+
+    @Test func theFoldersATurnWentToAreKept() {
+        var book = SessionBook()
+        book.apply(Self.event(.working, 0, "go"))
+        book.apply(Self.event(.tool, 1_000, "/tmp/other/src/a.swift", tool: "Edit"))
+        book.apply(Self.event(.tool, 2_000, "cd /tmp/third && git commit -m x", tool: "Bash"))
+        book.apply(Self.event(.tool, 3_000, "ls", tool: "Bash", cwd: "/tmp/tree"))
+        book.apply(Self.event(.turn, 9_000, "Done"))
+        #expect(book.workStretches.first?.folders == ["/tmp/other/src", "/tmp/third", "/tmp/tree"])
+    }
+}
+
+private extension SessionStatus {
+    var result: TurnOutcome? {
+        if case .ready(let outcome) = self { outcome } else { nil }
+    }
 }

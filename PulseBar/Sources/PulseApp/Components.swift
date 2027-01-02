@@ -55,6 +55,12 @@ struct FactsLine: View {
                     .truncationMode(.middle)
                     .layoutPriority(1)
             }
+            if counts, let diff = outcome?.diffSummary, let doubt = l10n.diffDoubt(diff) {
+                Image(systemName: diff.incomplete ? "questionmark.circle" : "clock.arrow.circlepath")
+                    .font(.caption)
+                    .help(doubt)
+                    .accessibilityLabel(doubt)
+            }
             if counts, let diff = outcome?.diffSummary, diff.hasChanges {
                 LineCounts(added: diff.additions, removed: diff.deletions)
                     .layoutPriority(2)

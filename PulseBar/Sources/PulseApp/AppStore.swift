@@ -68,6 +68,8 @@ package final class AppStore {
     // MARK: - Callbacks Wired by AppDelegate
 
     package var onTogglePanel: (() -> Void)?
+    /// The very first time: a small ring in the menu bar is all there would be to see.
+    package var onFirstLaunch: (() -> Void)?
     /// `backToApp`: the person is done here, so the app they came from is in front again.
     package var onClosePanel: ((_ backToApp: Bool) -> Void)?
     package var isWorkbenchOnScreen: (() -> Bool)?
@@ -154,8 +156,7 @@ package final class AppStore {
             }
             let cliState = installer.inspectCLISymlink()
             Task { @MainActor [weak self] in
-                self?.connections = conns
-                self?.cliSymlinkState = cliState
+                self?.found(conns, cliState)
             }
         }
 
@@ -227,6 +228,9 @@ package final class AppStore {
         }
         return projection.items.first
     }
+
+    /// Where the session on screen works.
+    package var selectedFolder: String { selectedReviewed?.cwd ?? selectedItem?.record.cwd ?? "" }
 
     package var popoverItem: InboxItem? {
         let items = visibleItems
@@ -815,9 +819,14 @@ package final class AppStore {
             onClosePanel?(true)
             return true
         case 125, 126: // Down, up
+            // The list of files and the code have the arrows while they have the keyboard.
+            if inWorkbench, text?.usesFindBar == true { return false }
+            if inWorkbench, let list = event.window?.firstResponder as? NSTableView, list.effectiveStyle != .sourceList { return false }
             moveSelection(delta: event.keyCode == 125 ? 1 : -1, inWorkbench: inWorkbench)
             return true
         case 36, 76: // Return: to the terminal
+            // In a search field of the review window it belongs to the search.
+            if inWorkbench && editing { return false }
             guard let item, !inWorkbench || selectedReviewed == nil else { return false }
             jumpToSession(item)
             return true
@@ -1255,14 +1264,22 @@ package final class AppStore {
         }
     }
 
+    private func found(_ agents: [AgentConnection], _ cli: HookInstaller.CLISymlinkState) {
+        connections = agents
+        cliSymlinkState = cli
+        guard !settings.greeted else { return }
+        updateSetting { $0.greeted = true }
+        guard !settings.dismissedSetup, !agents.contains(where: { $0.state == .installed || $0.state.isNeedsUpdate }) else { return }
+        onFirstLaunch?()
+    }
+
     package func refreshConnections() {
         ioQueue.async { [installer, db] in
             let diag = db?.diagnostics() ?? StoreDiagnostics()
             let conns = installer.inspectAll(diagnostics: diag)
             let cliState = installer.inspectCLISymlink()
             Task { @MainActor [weak self] in
-                self?.connections = conns
-                self?.cliSymlinkState = cliState
+                self?.found(conns, cliState)
             }
         }
     }
@@ -1398,12 +1415,16 @@ package final class AppStore {
             } else if item == nil, let turn = historyTurns.first(where: { $0.key == key }) {
                 openReviewedInWorkbench(turn)
             } else {
-                openInWorkbench(key: item?.record.key, tab: .summary)
+                // Several results in one banner: the one that failed first, else the newest.
+                let ready = projection.items.filter { $0.record.status.isReady }
+                let first = ready.first { $0.record.status.outcome?.failed == true } ?? ready.first
+                openInWorkbench(key: (item ?? (key == nil ? first : nil))?.record.key, tab: .summary)
             }
         }
     }
 
     private func report(_ failures: [AgentID: String]) {
+        defer { if let connectionProblem, panelOpen { showToast(connectionProblem, untilSeen: true) } }
         connectionProblem = failures.isEmpty ? nil : failures.map { l10n.connectionFailed($0.key.displayName, $0.value) }.sorted().joined(separator: "\n")
     }
 
@@ -1421,6 +1442,9 @@ package final class AppStore {
     /// `untilSeen`: the popover may be gone by now, so the message waits for the next time it is open.
     package func showToast(_ text: String, allowUndo: Bool = false, untilSeen: Bool = false, onSeen: (@MainActor @Sendable () -> Void)? = nil) {
         toastMessage = text
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+        ])
         toastAllowsUndo = allowUndo
         toastTask?.cancel()
         toastTask = Task { [weak self] in
