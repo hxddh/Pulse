@@ -590,6 +590,24 @@ struct GitDiffEngineTests {
         #expect(!TurnDiff.section(of: diff.unifiedPatch, path: "b.txt").contains("uote"))
     }
 
+    @Test func whatAnotherWorktreePulledInIsNotItsOwnWork() throws {
+        let repo = try Repo()
+        try repo.write("a", "1\n")
+        repo.commit("start")
+        let other = (repo.root as NSString).deletingLastPathComponent + "/other"
+        repo.run("worktree", "add", "-q", "-b", "feat", other)
+        repo.run("checkout", "-q", "-b", "upstream")
+        try repo.write("a", "9\n")
+        repo.commit("upstream")
+        repo.run("checkout", "-q", "-")
+        let since = repo.turnStarts()
+        var theirs = repo.work(since, .codex, at: other)
+        theirs.start = GitDiffEngine.dirtyState(cwd: other, git: Repo.git)
+        try repo.write("a", "5\n")
+        repo.run("-C", other, "merge", "-q", "--ff-only", "upstream")
+        #expect(try repo.measure(since, others: [theirs]).worktreeCollisions.isEmpty)
+    }
+
     @Test func v54RacedDirtyStateDoesNotZeroOutTurnEditAndPatchIsRedacted() throws {
         let repo = try Repo()
         try repo.write("app.swift", "let v = 1\n")

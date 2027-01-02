@@ -239,18 +239,8 @@ package enum HookReceiver {
                 boundedRaw = TurnText.preserveHeadAndTail(rawMessage, maxBytes: TurnText.maxStoredBytes * 2)
                 formattedMessage = TurnText.preserveHeadAndTail(ContentSanitizer.redact(boundedRaw))
             } else {
-                let prepared: String
-                if kind == .tool, VerificationDetector.isShellTool(tool), rawMessage.contains(where: \.isNewline) {
-                    prepared = rawMessage
-                        .replacingOccurrences(of: "\r\n", with: "\n")
-                        .replacingOccurrences(of: "\r", with: "\n")
-                        .split(separator: "\n", omittingEmptySubsequences: true)
-                        .map { $0.trimmingCharacters(in: .whitespaces) }
-                        .filter { !$0.isEmpty }
-                        .joined(separator: "; ")
-                } else {
-                    prepared = rawMessage
-                }
+                let prepared = kind == .tool && VerificationDetector.isShellTool(tool)
+                    ? VerificationDetector.oneLine(rawMessage) : rawMessage
                 boundedRaw = String(prepared.prefix(4096))
                 formattedMessage = ContentSanitizer.flatten(ContentSanitizer.redact(boundedRaw), maxChars: 400)
             }

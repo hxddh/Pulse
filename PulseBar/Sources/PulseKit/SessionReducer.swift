@@ -855,6 +855,19 @@ package struct SessionBook: Equatable, Sendable {
         sessions[key] = session
     }
 
+    /// The person broke the turn off, and the agent told only its own record. One begun since is not that turn.
+    @discardableResult
+    package mutating func applyStop(at stoppedAtMs: Int64, forKey key: SessionKey) -> Bool {
+        guard let session = sessions[key], case .working(let work) = session.status,
+              stoppedAtMs >= session.turnStartMs ?? work.startedAtMs
+        else { return false }
+        apply(PulseEvent(
+            tsMs: stoppedAtMs, agent: session.agent, kind: .stopped, eventName: "pulse.stopped", sessionID: session.sessionID,
+            cwd: session.cwd, pid: session.pid
+        ))
+        return true
+    }
+
     package mutating func markProcessExited(pid: Int32) {
         guard pid > 0 else { return }
         for (key, var session) in sessions where session.pid == pid && !session.closed {

@@ -739,6 +739,18 @@ struct SessionReducerTests {
         #expect(kept.originSessionID == "s")
     }
 
+    @Test func aTurnBrokenOffInTheAgentIsNotStillRunning() {
+        let key = SessionKey(agent: .codex, sessionID: "s")
+        var book = SessionBook()
+        book.apply(Self.event(.working, 1_000, "go", .codex))
+        let early = book.applyStop(at: Self.t0 + 500, forKey: key)
+        #expect(!early, "the turn before this one")
+        #expect(book.sessions[key]?.status.isWorking == true)
+        let stopped = book.applyStop(at: Self.t0 + 9_000, forKey: key)
+        #expect(stopped)
+        #expect(book.sessions[key]?.status == .idle(.atPrompt))
+    }
+
     @Test func v54PromptlessToolPreservesQuotedFolderWithSpaces() {
         var promptless = SessionBook()
         // A promptless first tool starts the turn before noting folders, so turnFolders is not wiped.

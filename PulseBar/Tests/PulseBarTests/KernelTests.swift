@@ -252,7 +252,7 @@ struct KernelTests {
         #expect(book.reviewedHistory.count == 1)
     }
 
-    @Test("v54: compound failures never misattribute, set +o pipefail disables pipefail, .ran never erases .failed, and $ inside secrets is redacted")
+    @Test("v54: compound failures never misattribute, set +o pipefail disables pipefail, a check run again with an unknown end is no longer .failed, and $ inside secrets is redacted")
     func v54VerificationAndRedaction() {
         let now: Int64 = 1_700_000_000_000
         // A distinct check AFTER the chosen check (`eslint` after `swift test`) may have caused the failure: stay `.ran`.
@@ -266,14 +266,59 @@ struct KernelTests {
         #expect(VerificationDetector.exitSpeaks(for: "set -o pipefail; pytest | grep FAILED", isError: true) == false)
         #expect(VerificationDetector.exitSpeaks(for: "set -o pipefail; pytest | tail -n 20", isError: true) == true)
 
-        // Unknown .ran must never overwrite a confirmed .failed verification badge.
+        // Fixed, and run again through `tail`: nothing says it still fails. Another check's unknown end says nothing of it.
         let failed = VerificationSignal(command: "swift test", status: .failed, summary: "swift test", recordedAtMs: now)
         let ran = VerificationSignal(command: "swift test", status: .ran, summary: "swift test | tail", recordedAtMs: now + 1000)
-        #expect(VerificationDetector.replaces(ran, failed) == false)
+        #expect(VerificationDetector.replaces(ran, failed))
+        let other = VerificationSignal(command: "npm test", status: .ran, summary: "npm test | tail", recordedAtMs: now + 1000)
+        #expect(!VerificationDetector.replaces(other, failed))
 
         // Unquoted env secrets containing `$` after index 0 are redacted, while `$VAR` references stay readable.
         #expect(ContentSanitizer.redact("DB_PASSWORD=a$secret99").contains("[REDACTED]"))
         #expect(!ContentSanitizer.redact("DB_PASSWORD=a$secret99").contains("secret99"))
         #expect(ContentSanitizer.redact("DB_PASSWORD=$MY_DB_PASS") == "DB_PASSWORD=$MY_DB_PASS")
+    }
+
+    @Test("Several lines are read as the shell reads them: text that names a command is no command", arguments: [
+        ("cat > notes.md <<'EOF'\nHow to check:\nswift test\nEOF", nil),
+        ("cat <<-END > a\n\tit's fine\n\tEND\nswift test", .passed),
+        ("git commit -m \"Fix totals\n\nnpm test passes\"", nil),
+        ("git commit -m 'fix; npm test'", nil),
+        ("# run the tests\nswift test", .passed),
+        ("cd app\r\nswift test", .passed),
+        ("swift test \\\n  --filter Foo", .passed),
+        ("cd app &&\nswift test", .passed),
+        ("if true; then\n  swift test\nfi", .ran),
+        ("for p in a b; do\n  swift test --package-path $p\ndone", .ran),
+    ] as [(String, VerificationStatus?)])
+    func severalLines(command: String, status: VerificationStatus?) throws {
+        let data = try JSONSerialization.data(withJSONObject: [
+            "session_id": "s", "cwd": "/tmp/app", "tool_name": "Bash", "tool_input": ["command": command],
+        ] as [String: Any])
+        let event = HookReceiver.buildEvent(
+            agent: .claude, eventName: "PostToolUse", stdin: String(decoding: data, as: UTF8.self), nowMs: 1000, overridePID: 0,
+            overrideLanding: LandingHandle()
+        )
+        let signal = VerificationDetector.detect(
+            tool: event.tool, target: event.message, isError: false, exitCodeKnown: event.meta.exitCodeKnown ?? true, nowMs: 1
+        )
+        #expect(signal?.status == status, "\(event.message)")
+    }
+
+    @Test("A key in a patch hides its own lines; code that names one hides nothing after it")
+    func keysInPatches() {
+        let begin = "-----BEGIN " + "RSA PRIVATE KEY-----", end = "-----END " + "RSA PRIVATE KEY-----"
+        for newline in ["\n", "\r\n"] {
+            let key = ["@@ -0,0 +1,5 @@", "+" + begin, "+MIIEpAIBAAKCAQEA7bq", "+c2hvcnQ=", "+" + end, "+after", "-old", ""].joined(separator: newline)
+            let hidden = ContentSanitizer.redactPatch(key)
+            #expect(!hidden.contains("MIIE") && !hidden.contains("c2hv"))
+            #expect(hidden.contains("+after") && hidden.contains("-old"))
+            #expect(hidden.utf8.filter { $0 == 10 }.count == key.utf8.filter { $0 == 10 }.count, "every line keeps its place")
+        }
+        let named = "+let begin = \"\(begin)\"\n+let next = 1\ndiff --git a/x b/x\n-a\n+b\n"
+        #expect(ContentSanitizer.redactPatch(named) == named)
+        let inline = "+KEY=\"\(begin)\\nMIIEpAIBAAKCAQEA7bqMIIEpAIB\\n\(end)\"\n+b"
+        #expect(!ContentSanitizer.redactPatch(inline).contains("MIIE"))
+        #expect(ContentSanitizer.redactPatch(inline).hasSuffix("\n+b"))
     }
 }

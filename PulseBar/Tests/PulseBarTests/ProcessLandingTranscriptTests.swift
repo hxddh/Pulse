@@ -4,6 +4,26 @@ import Testing
 
 @Suite("ProcessMonitor, LandingPlanner & TranscriptEnricher")
 struct ProcessLandingTranscriptTests {
+    @Test("Codex records an Esc in its own file alone, and a turn begun since is running")
+    func codexStop() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("pulse-stop-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let folder = home.appendingPathComponent(".codex/sessions/2027/01/02"), id = "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001"
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func probe(_ lines: [String]) throws -> ActiveRunProbe? {
+            try lines.joined(separator: "\n").write(
+                to: folder.appendingPathComponent("rollout-2027-01-02T00-00-00-\(id).jsonl"), atomically: true, encoding: .utf8
+            )
+            return TranscriptEnricher.probeActiveRun(agent: .codex, sessionID: id, cwd: "/tmp", homeDirectory: home)
+        }
+        let asked = #"{"timestamp":"2027-01-02T00:00:00.000Z","type":"event_msg","payload":{"type":"user_message","message":"do it"}}"#
+        let stop = #"{"timestamp":"2027-01-02T00:00:05.250Z","type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}"#
+        let stopped = try probe([asked, stop])
+        #expect(stopped?.stoppedAtMs == 1_798_848_005_250)
+        #expect(stopped?.failedError == nil && stopped?.completedSummary == nil)
+        #expect(try probe([asked, stop, asked])?.stoppedAtMs == nil)
+    }
+
     @Test("A pane left in the environment by another terminal is not where the agent runs")
     func inheritedPanes() {
         let left = ["TMUX_PANE": "%3", "WEZTERM_PANE": "4", "KITTY_WINDOW_ID": "5"]
