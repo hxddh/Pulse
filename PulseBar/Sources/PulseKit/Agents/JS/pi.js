@@ -26,6 +26,7 @@ const QUEUE_MAX = 64
 const KEEP = new Set(["ui_prompt_start", "ui_prompt_end", "agent_settled"])
 const QUEUE = []
 let busy = false
+let inFlight = null
 
 // The payload goes over stdin: an argv can be read by every process.
 function spawnHook(event, json, onDone) {
@@ -57,8 +58,10 @@ function pump() {
   const next = QUEUE.shift()
   if (!next) return
   busy = true
+  inFlight = next
   spawnHook(next[0], next[1], () => {
     busy = false
+    inFlight = null
     pump()
   })
 }
@@ -76,11 +79,14 @@ function send(event, payload) {
 }
 
 // Pi is going away, and a pipe may not outlive it: the turn's end, if it is
-// still queued, and the shutdown are handed over before returning. Steps
-// still queued are dropped.
+// still queued (or currently in flight asynchronously), and the shutdown are
+// handed over in order before returning. Steps still queued are dropped.
 function shutdown(event, payload) {
   try {
     const last = QUEUE.filter((item) => item[0] === "agent_settled").slice(-1)
+    if (last.length === 0 && busy && inFlight && inFlight[0] === "agent_settled") {
+      last.push(inFlight)
+    }
     QUEUE.length = 0
     for (const [name, json] of [...last, [event, JSON.stringify(payload)]]) {
       spawnSync(PULSE_HOOK, ["pi", name], { input: json, stdio: ["pipe", "ignore", "ignore"], timeout: 1000 })
@@ -264,7 +270,8 @@ export default function (pi) {
         // not the ask.
         if (name === "session_shutdown" && event && typeof event.reason === "string") payload.reason = event.reason.slice(0, 40)
         if (name === "session_start" && event && typeof event.reason === "string") payload.source = event.reason.slice(0, 40)
-        if (name === "session_shutdown") shutdown(name, payload)
+        const inProcessSwitch = name === "session_shutdown" && ["new", "resume", "fork", "switch"].includes(payload.reason)
+        if (name === "session_shutdown" && !inProcessSwitch) shutdown(name, payload)
         else send(name, payload)
       } catch {}
     })

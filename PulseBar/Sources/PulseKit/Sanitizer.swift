@@ -36,19 +36,19 @@ package enum ContentSanitizer {
             #"(?i)([?&][a-z0-9_\-]{0,40}(?:api_?key|token|secret|password|signature)=)(?=[!-~&&[^&#"'`]]*\d)([!-~&&[^&#"'`<${]]{6,})"#,
             #"(?i)([?&](?:key|sig)=)(?=[!-~&&[^&#"'`]]*\d)([!-~&&[^&#"'`<${]]{16,})"#,
             // Command lines: `-u` is a login to curl alone, `-p` a password to MySQL alone
-            #"(\bcurl\b[^\n;|&]*?\s(?:-u\s*|--user[=\s]+)["']?)([^\s"'`:]+:[^\s"'`]+)"#,
-            #"(\bmysql\w*\b[^\n;|&]*?\s-p)(?!(?:retty|rint|ort|rotocol|ath)\b)([!-~&&[^"'`]]+)"#,
+            #"(\bcurl\b[^\n;|&]{0,200}?\s(?:-u\s*|--user[=\s]+)["']?)([^\s"'`:]+:[^\s"'`]+)"#,
+            #"(\bmysql\w*\b[^\n;|&]{0,200}?\s-p)(?!(?:retty|rint|ort|rotocol|ath)\b)([!-~&&[^"'`]]+)"#,
             #"(?i)(--(?:token|password|api-key|secret)[=\s]+["']?)(?=[!-~]*\d)([!-~&&[^"'`<$]]{6,})"#,
             #"(?i)(--(?:password|passwd|pwd)[=\s]+["']?)(?![a-z]+(?:[^!-~]|[.,;:)]|$))([!-~&&[^"'`<$\-]][!-~&&[^"'`]]{7,})"#,
             #"(?i)(--(?:password|passwd|pwd)=["']?)([!-~&&[^"'`<$\-]][!-~&&[^"'`]]{7,})"#,
             // Environment: NAME=value, and "name": "value" or name = 'value'
-            #"\b(?![A-Z0-9_]{0,60}_(?:TTL|LIMIT|COUNT|LENGTH|SIZE|BUDGET|TIMEOUT|EXPIRY|SECONDS|MINUTES|HOURS|DAYS)=)([A-Z0-9_]{0,60}(?:PASSWORD|PASSWD|MYSQL_PWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|PRIVATE_KEY)(?:_[A-Z0-9_]+)?=["']?)(?!=|os\.|process\.|env\.)([!-~&&[^"'`;&|$<({\[]]{3,})"#,
+            #"\b(?![A-Z0-9_]{0,60}_(?:TTL|LIMIT|COUNT|LENGTH|SIZE|BUDGET|TIMEOUT|EXPIRY|SECONDS|MINUTES|HOURS|DAYS)=)([A-Z0-9_]{0,60}(?:PASSWORD|PASSWD|MYSQL_PWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|PRIVATE_KEY)(?:_[A-Z0-9_]+)?=["']?)(?!=|os\.|process\.|env\.)([!-~&&[^"'`;&|$<({\[]][!-~&&[^"'`;&|<({\[]]{2,})"#,
             #"(?i)((?:password|passwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)["']?\s*[:=]\s*["'])(?=[^"'\s]*\d)([^"'\s]{6,})(["'])"#,
             #"(?i)((?:password|passwd)["']?\s*[:=]\s*["'])([^"'\s<$%{][^"'\s]{9,})(["'])"#,
             // The same with no quotes: a password in a connection string, YAML, an .ini file. Letters and digits both,
             // and longer where there is a space, as code has: `token = parser2` is no secret.
-            #"(?i)\b(?!(?:old)?pwd=/)([a-z0-9_\-]{0,40}(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)=)(?=[!-~]*\d)(?=[!-~]*[a-z])([a-z0-9_\-+/=!@#%^*~]{8,})(?=[\s;,&"'`)]|[^\x00-\x7F]|$)"#,
-            #"(?i)\b([a-z0-9_\-]{0,40}(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)(?:\s+=|:)\s+)(?=[!-~]*\d)(?=[!-~]*[a-z])([a-z0-9_\-+/=!@#%^*~]{12,})(?=[\s;,&"'`)]|[^\x00-\x7F]|$)"#,
+            #"(?i)\b(?!(?:old)?pwd=/)([a-z0-9_\-]{0,40}(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)=)(?=[!-~]*\d)(?=[!-~]*[a-z])([a-z0-9_\-+/=!@#%^*~$]{8,})(?=[\s;,&"'`)]|[^\x00-\x7F]|$)"#,
+            #"(?i)\b([a-z0-9_\-]{0,40}(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)(?:\s+=|:)\s+)(?=[!-~]*\d)(?=[!-~]*[a-z])([a-z0-9_\-+/=!@#%^*~$]{12,})(?=[\s;,&"'`)]|[^\x00-\x7F]|$)"#,
             // Credentials in an address of any kind
             #"(\b[A-Za-z][A-Za-z0-9+.\-]{0,20}://)([^/\s:@"'`]*:[^/\s@"'`]+)(@)"#,
         ]
@@ -334,20 +334,68 @@ package enum VerificationDetector {
     /// Commands that only make ready for the next one: when the line fails, it was not by them.
     private static let preparing: Set<String> = ["cd", "pushd", "export", "set", "source", ".", "mkdir", "rm", "echo", "true", "clear", "sleep"]
 
+    /// Pure output formatters / pagers that do not fail on normal output (unlike `grep`, which exits 1 on 0 matches).
+    private static let passthroughPipeCommands: Set<String> = [
+        "tee", "cat", "tail", "head", "sed", "awk", "xcbeautify", "col", "tr", "cut", "sort", "uniq", "wc",
+    ]
+
+    /// Whether `tool` is a shell execution tool that runs command lines.
+    package static func isShellTool(_ tool: String?) -> Bool {
+        let lowerTool = (tool ?? "").lowercased()
+        let shellTools: Set<String> = [
+            "bash", "shell", "sh", "exec_command", "run_command", "terminal", "execute", "powershell",
+        ]
+        return shellTools.contains(lowerTool) || lowerTool.contains("bash") || lowerTool.contains("shell")
+    }
+
     /// Whether how a whole line ended says how the check in it did. A pipe, `||`, `;` and `&` after it put another
     /// command's end in place of its own, and a line that failed may have failed elsewhere.
     package static func exitSpeaks(for line: String, isError: Bool) -> Bool {
         guard let commands = commands(in: line) else { return false }
-        func isCheck(_ text: String, _ regex: NSRegularExpression? = nil) -> Bool {
+        func matchedLabel(_ text: String) -> String? {
             let range = NSRange(text.startIndex..<text.endIndex, in: text)
-            return (regex.map { [$0] } ?? compiled.map(\.regex)).contains { $0.firstMatch(in: text, options: .anchored, range: range) != nil }
+            return compiled.first { $0.regex.firstMatch(in: text, options: .anchored, range: range) != nil }?.label
         }
-        guard let regex = compiled.first(where: { item in commands.contains { isCheck($0.text, item.regex) } })?.regex,
-              let at = commands.lastIndex(where: { isCheck($0.text, regex) })
+        guard let chosen = compiled.first(where: { item in
+            commands.contains { cmd in
+                let range = NSRange(cmd.text.startIndex..<cmd.text.endIndex, in: cmd.text)
+                return item.regex.firstMatch(in: cmd.text, options: .anchored, range: range) != nil
+            }
+        }),
+            let at = commands.lastIndex(where: { cmd in
+                let range = NSRange(cmd.text.startIndex..<cmd.text.endIndex, in: cmd.text)
+                return chosen.regex.firstMatch(in: cmd.text, options: .anchored, range: range) != nil
+            })
         else { return false }
+
         let before = commands[..<at]
-        let stopsAtError = before.contains { $0.text.range(of: #"^set\s+(?:-\w+\s+)*-\w*e"#, options: .regularExpression) != nil }
-        let keepsPipeError = before.contains { $0.text.hasPrefix("set ") && $0.text.contains("pipefail") }
+        var stopsAtError = false
+        var keepsPipeError = false
+        for cmd in before {
+            let tokens = cmd.text.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard tokens.first == "set" else { continue }
+            var i = 1
+            while i < tokens.count {
+                let tok = tokens[i]
+                if tok == "-o", i + 1 < tokens.count {
+                    if tokens[i + 1] == "pipefail" { keepsPipeError = true }
+                    if tokens[i + 1] == "errexit" { stopsAtError = true }
+                    i += 2
+                    continue
+                } else if tok == "+o", i + 1 < tokens.count {
+                    if tokens[i + 1] == "pipefail" { keepsPipeError = false }
+                    if tokens[i + 1] == "errexit" { stopsAtError = false }
+                    i += 2
+                    continue
+                } else if tok.hasPrefix("-"), !tok.hasPrefix("--") {
+                    if tok.dropFirst().contains("e") { stopsAtError = true }
+                } else if tok.hasPrefix("+"), !tok.hasPrefix("++") {
+                    if tok.dropFirst().contains("e") { stopsAtError = false }
+                }
+                i += 1
+            }
+        }
+
         for index in at..<commands.count {
             let last = index == commands.count - 1
             switch commands[index].joint {
@@ -357,21 +405,34 @@ package enum VerificationDetector {
             case .and: break
             case .sequence: if !last && !stopsAtError { return false }
             }
-            if isError, index > at, commands[index - 1].joint != .pipe, !isCheck(commands[index].text) { return false }
+            if isError, index > at {
+                if commands[index - 1].joint == .pipe {
+                    let pipeName = commands[index].text.split(whereSeparator: \.isWhitespace).first.map {
+                        ($0 as NSString).lastPathComponent
+                    } ?? ""
+                    if !passthroughPipeCommands.contains(pipeName) { return false }
+                } else {
+                    // Any distinct command after `at` (even another check like `eslint`) may have caused the failure.
+                    let label = matchedLabel(commands[index].text)
+                    if label != chosen.label { return false }
+                }
+            }
         }
         guard isError else { return true }
         for command in before.reversed() {
             guard command.joint == .and || (command.joint == .sequence && stopsAtError) else { break }
             let name = command.text.split(separator: " ").first.map(String.init) ?? ""
-            guard preparing.contains(name) || isCheck(command.text) else { return false }
+            let label = matchedLabel(command.text)
+            guard preparing.contains(name) || label == chosen.label else { return false }
         }
         return true
     }
 
-    /// A test that failed is not made good by a build that passed: what comes later takes its place only when it
-    /// says as much.
+    /// A test that failed is not made good by a build that passed, nor erased by an unknown `.ran` outcome.
     package static func replaces(_ new: VerificationSignal, _ old: VerificationSignal?) -> Bool {
-        guard let old, old.status == .failed, new.status != .failed, new.command != old.command else { return true }
+        guard let old, old.status == .failed, new.status != .failed else { return true }
+        if new.status == .ran { return false }
+        if new.command == old.command { return true }
         func isTest(_ signal: VerificationSignal) -> Bool {
             signal.command.contains("test") || ["vitest", "jest", "gates"].contains(signal.command)
         }
@@ -388,13 +449,7 @@ package enum VerificationDetector {
         errorExcerpt: String? = nil,
         nowMs: Int64
     ) -> VerificationSignal? {
-        let lowerTool = (tool ?? "").lowercased()
-        let shellTools: Set<String> = [
-            "bash", "shell", "sh", "exec_command", "run_command", "terminal", "execute", "powershell",
-        ]
-        guard shellTools.contains(lowerTool) || lowerTool.contains("bash") || lowerTool.contains("shell") else {
-            return nil
-        }
+        guard isShellTool(tool) else { return nil }
         let cleanTarget = ContentSanitizer.flatten(target, maxChars: 180)
         guard !cleanTarget.isEmpty else { return nil }
         let range = NSRange(cleanTarget.startIndex..<cleanTarget.endIndex, in: cleanTarget)

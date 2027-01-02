@@ -563,10 +563,14 @@ package struct WorkStretch: Equatable, Sendable {
     package var start: DirtyState?
     /// Folders its steps named: some may be in another repository.
     package var folders: [String]
+    /// When set aside by a queued prompt, the live session key this stretch came from.
+    package var sourceKey: SessionKey?
+
+    package var originKey: SessionKey { sourceKey ?? key }
 
     package init(
         key: SessionKey, agent: AgentID, cwd: String, startMs: Int64, endMs: Int64? = nil, unseen: Bool = false,
-        start: DirtyState? = nil, folders: [String] = []
+        start: DirtyState? = nil, folders: [String] = [], sourceKey: SessionKey? = nil
     ) {
         self.key = key
         self.agent = agent
@@ -576,6 +580,7 @@ package struct WorkStretch: Equatable, Sendable {
         self.unseen = unseen
         self.start = start
         self.folders = folders
+        self.sourceKey = sourceKey
     }
 
     /// The two stretches share a moment.

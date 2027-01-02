@@ -52,6 +52,7 @@ package struct InstallLedgerEntry: Codable, Equatable, Sendable {
     package var existedBefore: Bool
     package var originalContent: String?
     package var writtenContent: String
+    package var installedAtMs: Int64?
 }
 
 package struct InstallLedger: Codable, Equatable, Sendable {
@@ -318,14 +319,14 @@ package final class HookInstaller: @unchecked Sendable {
         // Store the current app's native pulse-hook binary path.
         try writeAtomic(runnerBinaryURL.path + "\n", to: runnerPointerURL, mode: 0o600)
 
-        // Lightweight POSIX sh wrapper: resolves runner path, execs native pulse-hook, never stalls or fails loudly.
+        // Lightweight POSIX sh wrapper: resolves runner path without forking `head`, execs native pulse-hook, never fails loudly.
         let pointerQuoted = JSONPatcher.shellQuote(runnerPointerURL.path)
         let script = """
             #!/bin/sh
             # Managed by Pulse. Always exits 0 so agent hooks never fail.
             RUNNER=""
             if [ -f \(pointerQuoted) ]; then
-              RUNNER="$(head -n 1 \(pointerQuoted) 2>/dev/null)"
+              IFS= read -r RUNNER < \(pointerQuoted) 2>/dev/null || true
             fi
             if [ ! -x "$RUNNER" ]; then
               for cand in "/Applications/Pulse.app/Contents/MacOS/pulse-hook" "$HOME/Applications/Pulse.app/Contents/MacOS/pulse-hook"; do
@@ -340,8 +341,39 @@ package final class HookInstaller: @unchecked Sendable {
         try writeAtomic(script + "\n", to: launcherURL, mode: 0o700)
     }
 
+    /// Native Claude installs older than 2.1.335 show a settings validation error if `Interrupt` is present.
+    package static func claudeSupportsInterrupt(homeDirectory: URL) -> Bool {
+        let versionsDir = homeDirectory.appendingPathComponent(".local/share/claude/versions", isDirectory: true)
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: versionsDir.path) else {
+            return true
+        }
+        let parsed: [(Int, Int, Int)] = entries.compactMap { name in
+            let parts = name.split(separator: ".").prefix(3).compactMap { Int($0) }
+            guard parts.count == 3 else { return nil }
+            return (parts[0], parts[1], parts[2])
+        }
+        guard let latest = parsed.max(by: { lhs, rhs in
+            if lhs.0 != rhs.0 { return lhs.0 < rhs.0 }
+            if lhs.1 != rhs.1 { return lhs.1 < rhs.1 }
+            return lhs.2 < rhs.2
+        }) else {
+            return true
+        }
+        if latest.0 != 2 { return latest.0 > 2 }
+        if latest.1 != 1 { return latest.1 > 1 }
+        return latest.2 >= 335
+    }
+
+    private func effectiveEvents(for agent: AgentID, contract: AgentContract) -> [InstalledEventSpec] {
+        if agent == .claude && !Self.claudeSupportsInterrupt(homeDirectory: homeDirectory) {
+            return contract.events.filter { $0.name != "Interrupt" }
+        }
+        return contract.events
+    }
+
     private func inspectUnlocked(_ agent: AgentID, diagnostic: AgentDiagnostic) -> AgentConnection {
         let contract = AgentRegistry.contract(for: agent)
+        let events = effectiveEvents(for: agent, contract: contract)
         let present = isVendorPresentUnlocked(agent)
         let configURL = homeDirectory.appendingPathComponent(contract.configPath)
         var caveat = checkCaveatUnlocked(agent: agent, contract: contract)
@@ -376,7 +408,7 @@ package final class HookInstaller: @unchecked Sendable {
             do {
                 let obj = try JSONPatcher.parseObject(raw)
                 let hooks = (obj["hooks"] as? [String: Any]) ?? [:]
-                let expectedEvents = Set(contract.events.map(\.name))
+                let expectedEvents = Set(events.map(\.name))
                 let foundEvents = Set(hooks.keys)
                 var launchers: Set<String> = []
                 for (_, val) in hooks {
@@ -409,6 +441,9 @@ package final class HookInstaller: @unchecked Sendable {
                 var installedEvents: Set<String> = []
                 var launchers: Set<String> = []
                 var optionsDrifted = false
+                let expectedMatchers = Dictionary(uniqueKeysWithValues: events.compactMap { ev in
+                    ev.matcher.map { (ev.name, $0) }
+                })
                 for (eventName, value) in hooks {
                     guard let arr = value as? [[String: Any]] else { continue }
                     for item in arr {
@@ -419,10 +454,12 @@ package final class HookInstaller: @unchecked Sendable {
                             launchers.insert(path)
                         }
                         if let nested = item["hooks"] as? [[String: Any]] {
+                            var matchedPulse = false
                             for sub in nested {
                                 if let cmd = sub["command"] as? String,
                                    let path = JSONPatcher.extractPulseLauncherPath(from: cmd)
                                 {
+                                    matchedPulse = true
                                     installedEvents.insert(eventName)
                                     launchers.insert(path)
                                     let isSyncExpected = syncEvents.contains(eventName)
@@ -436,10 +473,15 @@ package final class HookInstaller: @unchecked Sendable {
                                     }
                                 }
                             }
+                            if matchedPulse, let expectedMatcher = expectedMatchers[eventName],
+                               (item["matcher"] as? String) != expectedMatcher
+                            {
+                                optionsDrifted = true
+                            }
                         }
                     }
                 }
-                let expectedEvents = Set(contract.events.map(\.name))
+                let expectedEvents = Set(events.map(\.name))
                 if installedEvents.isEmpty {
                     state = .notInstalled
                 } else if launchers != [expectedLauncher] {
@@ -475,7 +517,7 @@ package final class HookInstaller: @unchecked Sendable {
                         }
                     }
                 }
-                let expectedEvents = Set(contract.events.map(\.name))
+                let expectedEvents = Set(events.map(\.name))
                 if installedEvents.isEmpty {
                     state = .notInstalled
                 } else if launchers != [expectedLauncher] {
@@ -490,8 +532,14 @@ package final class HookInstaller: @unchecked Sendable {
             }
         }
 
-        if state == .installed && caveat == nil && diagnostic.lastHeardMs == nil {
-            // Codex runs no hook before it is trusted there, and says nothing of it.
+        let ledger = loadLedgerUnlocked()
+        let codexRewrittenSinceHeard: Bool = {
+            guard agent == .codex, let writtenAt = ledger.entries[agent.rawValue]?.installedAtMs else { return false }
+            guard let heardAt = diagnostic.lastHeardMs else { return true }
+            return heardAt < writtenAt
+        }()
+        if state == .installed && caveat == nil && (diagnostic.lastHeardMs == nil || codexRewrittenSinceHeard) {
+            // Codex runs no hook before it is trusted there (and re-requires trust whenever hooks.json changes).
             caveat = agent == .codex ? "installed — approve in Codex /hooks if quiet" : "installed — nothing heard yet"
         }
 
@@ -506,6 +554,7 @@ package final class HookInstaller: @unchecked Sendable {
 
     private func installUnlocked(_ agent: AgentID) throws {
         let contract = AgentRegistry.contract(for: agent)
+        let events = effectiveEvents(for: agent, contract: contract)
         let configURL = Self.target(of: homeDirectory.appendingPathComponent(contract.configPath))
         try FileManager.default.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
@@ -527,7 +576,7 @@ package final class HookInstaller: @unchecked Sendable {
 
         case .ownedExecJSON(let timeoutSec):
             var hooks: [String: Any] = [:]
-            for ev in contract.events {
+            for ev in events {
                 var entry: [String: Any] = [
                     "type": "command",
                     "exec": launcherURL.path,
@@ -540,14 +589,15 @@ package final class HookInstaller: @unchecked Sendable {
             newContent = try JSONPatcher.serialize(["version": 1, "hooks": hooks], bom: bom, crlf: crlf)
 
         case .versionedJSON, .nestedJSON:
-            newContent = try withPulse(baseline ?? "", agent: agent, contract: contract)
+            newContent = try withPulse(baseline ?? "", agent: agent, contract: contract, events: events)
         }
 
         try writeAtomic(newContent, to: configURL, mode: Self.mode(of: configURL))
         ledger.entries[agent.rawValue] = InstallLedgerEntry(
             existedBefore: baseline != nil,
             originalContent: baseline,
-            writtenContent: newContent
+            writtenContent: newContent,
+            installedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
         )
         try saveLedgerUnlocked(ledger)
     }
@@ -596,11 +646,11 @@ package final class HookInstaller: @unchecked Sendable {
     }
 
     /// The person's file with Pulse's hooks after their own.
-    private func withPulse(_ text: String, agent: AgentID, contract: AgentContract) throws -> String {
+    private func withPulse(_ text: String, agent: AgentID, contract: AgentContract, events: [InstalledEventSpec]) throws -> String {
         let before = try JSONPatcher.parseObject(text)
         _ = try Self.hooks(in: before, for: contract)
         var versioned = false
-        let entries = contract.events.map { event -> (event: String, entry: JSONSplice.Value) in
+        let entries = events.map { event -> (event: String, entry: JSONSplice.Value) in
             let command = JSONSplice.Value.string("\(JSONPatcher.shellQuote(launcherURL.path)) \(agent.rawValue) \(event.name)")
             guard case .nestedJSON(let asyncEntries, let syncEvents, let timeouts) = contract.format else {
                 versioned = true
@@ -709,7 +759,8 @@ package final class HookInstaller: @unchecked Sendable {
             guard let text = try? String(contentsOf: url, encoding: .utf8),
                   let obj = try? JSONPatcher.parseObject(text)
             else { continue }
-            if (obj["disableAllHooks"] as? Bool) == true || (obj["hooksDisabled"] as? Bool) == true {
+            let nestedHooksDisabled = ((obj["hooks"] as? [String: Any])?["hooksDisabled"] as? Bool) == true
+            if (obj["disableAllHooks"] as? Bool) == true || (obj["hooksDisabled"] as? Bool) == true || nestedHooksDisabled {
                 return "hooks disabled (disableAllHooks)"
             }
             if (obj["allowManagedHooksOnly"] as? Bool) == true || (obj["strictPluginOnlyCustomization"] as? Bool) == true {

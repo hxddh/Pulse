@@ -305,7 +305,7 @@ private struct TurnPage {
 private struct TurnView: View {
     @Bindable var store: AppStore
     let page: TurnPage
-    @State private var stepsShown = false
+    @State private var stepsOverride: Bool?
 
     /// Long lines are hard to read; the page keeps to this however wide the window.
     private static let textWidth: CGFloat = 660
@@ -494,9 +494,9 @@ private struct TurnView: View {
     private var steps: some View {
         let l = store.l10n, steps = page.steps
         if !steps.isEmpty {
-            let isOpen = stepsShown || page.status.isWorking
+            let isOpen = stepsOverride ?? page.status.isWorking
             VStack(alignment: .leading, spacing: 10) {
-                Button { stepsShown.toggle() } label: {
+                Button { stepsOverride = !isOpen } label: {
                     HStack(spacing: 6) {
                         Text(l.stepsTitle(steps.count, failed: steps.filter(\.isError).count)).font(.headline)
                         Image(systemName: "chevron.right")
@@ -657,7 +657,10 @@ private struct ChangeNotice: Identifiable {
 
     static func all(_ diff: TurnDiff, in folder: String, isLate: Bool, l10n l: L10n) -> [ChangeNotice] {
         var out = diff.worktreeCollisions.map { ChangeNotice(symbol: "exclamationmark.triangle", text: l.worktreeCollisionNotice($0)) }
-        if !diff.files.isEmpty, GitDiffEngine.root(cwd: folder) != diff.repoRoot {
+        let normFolder = SessionKey.normalizePath(folder)
+        let normRoot = SessionKey.normalizePath(diff.repoRoot)
+        let rootPrefix = normRoot.hasSuffix("/") ? normRoot : normRoot + "/"
+        if !diff.files.isEmpty, !normFolder.isEmpty, normFolder != normRoot, !normFolder.hasPrefix(rootPrefix) {
             out.insert(ChangeNotice(symbol: "folder", text: l.changesElsewhereNotice((diff.repoRoot as NSString).abbreviatingWithTildeInPath)), at: 0)
         }
         if !diff.summary.sharedWith.isEmpty { out.append(ChangeNotice(symbol: "person.2", text: l.sharedChangesNotice(diff.summary.sharedWith))) }
@@ -717,48 +720,86 @@ private struct ChangesView: View {
 
     private func code(_ diff: TurnDiff) -> some View {
         let notices = ChangeNotice.all(diff, in: store.selectedFolder, isLate: store.selectedDiffIsLate, l10n: store.l10n)
-        return VStack(spacing: 0) {
-            if !notices.isEmpty {
-                VStack(alignment: .leading, spacing: 6) { ForEach(notices) { Notice(symbol: $0.symbol, text: $0.text) } }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Divider()
-            }
-            HStack(spacing: 0) {
-                // One file needs no list of files.
-                if diff.files.count > 1 {
-                    files(diff)
-                        .frame(width: 250)
+        return GeometryReader { geo in
+            // In narrow windows (e.g. 880pt with sidebar open), collapse the 220pt file list into a top menu
+            // so the code column keeps readable width instead of being squeezed to ~350pt.
+            let showSidebarFiles = diff.files.count > 1 && geo.size.width >= 660
+            let showTopBar = (diff.files.count > 1 && !showSidebarFiles) || store.diffHunkTotal > 1
+            VStack(spacing: 0) {
+                if !notices.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) { ForEach(notices) { Notice(symbol: $0.symbol, text: $0.text) } }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     Divider()
                 }
-                NativeDiffView(
-                    patch: diff.unifiedPatch,
-                    selectedFile: store.selectedDiffFile,
-                    hunkNonce: store.diffHunkNonce,
-                    hunkDelta: store.diffHunkDelta,
-                    onHunkCount: { store.diffHunkTotal = $0 },
-                    onOpenLine: { store.openDiffFileInEditor($0, line: $1) }
-                )
-                // Not in the toolbar: at the window's smallest it would push out what matters more.
-                .overlay(alignment: .bottomTrailing) { if store.diffHunkTotal > 1 { hunkButtons } }
+                if showTopBar {
+                    diffTopBar(diff, showFilePicker: diff.files.count > 1 && !showSidebarFiles)
+                    Divider()
+                }
+                HStack(spacing: 0) {
+                    if showSidebarFiles {
+                        files(diff)
+                            .frame(width: 220)
+                        Divider()
+                    }
+                    NativeDiffView(
+                        patch: diff.unifiedPatch,
+                        selectedFile: store.selectedDiffFile,
+                        hunkNonce: store.diffHunkNonce,
+                        hunkDelta: store.diffHunkDelta,
+                        onHunkCount: { store.diffHunkTotal = $0 },
+                        onOpenLine: { store.openDiffFileInEditor($0, line: $1) }
+                    )
+                }
             }
         }
     }
 
-    private var hunkButtons: some View {
+    private func diffTopBar(_ diff: TurnDiff, showFilePicker: Bool) -> some View {
         let l = store.l10n
-        return HStack(spacing: 0) {
-            Button(l.prevHunkHelp, systemImage: "chevron.up") { store.jumpDiffHunk(delta: -1) }
-                .help(l.prevHunkHelp)
-            Button(l.nextHunkHelp, systemImage: "chevron.down") { store.jumpDiffHunk(delta: 1) }
-                .help(l.nextHunkHelp)
+        return HStack(spacing: 8) {
+            if showFilePicker {
+                Menu {
+                    Button(l.allFiles(diff.files.count)) { store.selectedDiffFile = nil }
+                    Divider()
+                    ForEach(diff.files) { file in
+                        Button("\(file.path) (+\(file.additions) −\(file.deletions))") {
+                            store.selectedDiffFile = file.path
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.text")
+                            .foregroundStyle(.secondary)
+                        Text(store.selectedDiffFile ?? l.allFiles(diff.files.count))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize(horizontal: false, vertical: true)
+            } else if let selected = store.selectedDiffFile {
+                Text(selected)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 8)
+            if store.diffHunkTotal > 1 {
+                HStack(spacing: 2) {
+                    Button(l.prevHunkHelp, systemImage: "chevron.up") { store.jumpDiffHunk(delta: -1) }
+                        .help(l.prevHunkHelp)
+                    Button(l.nextHunkHelp, systemImage: "chevron.down") { store.jumpDiffHunk(delta: 1) }
+                        .help(l.nextHunkHelp)
+                }
+                .buttonStyle(QuietButtonStyle(size: 24))
+            }
         }
-        .buttonStyle(QuietButtonStyle(size: 30))
-        .padding(3)
-        .glassEffect(.regular, in: Capsule())
-        .padding(.trailing, 20)
-        .padding(.bottom, 24)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
     }
 
     private func files(_ diff: TurnDiff) -> some View {

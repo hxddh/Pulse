@@ -233,12 +233,26 @@ package enum HookReceiver {
             if let step = cleanMeta.plan?.activeStep {
                 cleanMeta.plan?.activeStep = ContentSanitizer.redact(step)
             }
-            let redacted = ContentSanitizer.redact(rawMessage)
+            let boundedRaw: String
             let formattedMessage: String
             if kind == .turn || kind == .failed || (kind == .tool && tool == nil) {
-                formattedMessage = TurnText.preserveHeadAndTail(redacted)
+                boundedRaw = TurnText.preserveHeadAndTail(rawMessage, maxBytes: TurnText.maxStoredBytes * 2)
+                formattedMessage = TurnText.preserveHeadAndTail(ContentSanitizer.redact(boundedRaw))
             } else {
-                formattedMessage = ContentSanitizer.flatten(redacted, maxChars: 400)
+                let prepared: String
+                if kind == .tool, VerificationDetector.isShellTool(tool), rawMessage.contains(where: \.isNewline) {
+                    prepared = rawMessage
+                        .replacingOccurrences(of: "\r\n", with: "\n")
+                        .replacingOccurrences(of: "\r", with: "\n")
+                        .split(separator: "\n", omittingEmptySubsequences: true)
+                        .map { $0.trimmingCharacters(in: .whitespaces) }
+                        .filter { !$0.isEmpty }
+                        .joined(separator: "; ")
+                } else {
+                    prepared = rawMessage
+                }
+                boundedRaw = String(prepared.prefix(4096))
+                formattedMessage = ContentSanitizer.flatten(ContentSanitizer.redact(boundedRaw), maxChars: 400)
             }
             return PulseEvent(
                 tsMs: nowMs,
@@ -270,10 +284,10 @@ package enum HookReceiver {
         return halves.isEmpty ? nil : text as String
     }
 
-    /// Safely salvages ONLY `PostToolUse` / `postToolUse` events whose giant `tool_response` exceeded `maxStdinBytes`.
+    /// Safely salvages ONLY post-tool events whose giant `tool_response` exceeded `maxStdinBytes`.
     /// Searches both head and tail so large preceding `output` doesn't hide trailing `session_id`.
     private static func salvageLargePostToolPayload(eventName: String, raw: String) -> [String: Any]? {
-        let allowed: Set<String> = ["PostToolUse", "postToolUse", "afterShellExecution", "afterFileEdit"]
+        let allowed: Set<String> = ["PostToolUse", "PostToolUseFailure", "postToolUse", "afterShellExecution", "afterFileEdit"]
         guard allowed.contains(eventName) else { return nil }
         let head = String(raw.prefix(32768))
         let tail = raw.count > 32768 ? String(raw.suffix(32768)) : ""

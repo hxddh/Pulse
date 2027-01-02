@@ -85,11 +85,10 @@ package actor TerminalFocus {
                     return .exact
                 }
 
-            case .ghosttyTTY(let tty):
-                triedAutomation = true
-                if await focusGhostty(tty: tty) {
-                    return .exact
-                }
+            case .ghosttyTTY:
+                // Ghostty 1.3+ does not expose `tty` via AppleScript; fall through cleanly to AX window matching
+                // without falsely setting `triedAutomation = true` and blaming missing Automation permissions.
+                break
 
             case .terminalOrITermTTY(let tty, let preferred):
                 triedAutomation = true
@@ -103,10 +102,15 @@ package actor TerminalFocus {
                 }
 
             case .axWindow(let cwd, let bundles):
+                let isEditor = bundles.contains { HostAppKind.fromBundleID($0)?.isEditor == true }
                 switch await focusWindowByAX(cwd: cwd, bundles: bundles) {
-                case .one: return .window
-                case .oneOfSeveral: return .appOnly(triedAutomation: false)
-                case .none: break
+                case .one:
+                    // Focusing an editor workspace window does not prove the terminal panel or right tab is visible.
+                    return isEditor ? .appOnly(triedAutomation: false) : .window
+                case .oneOfSeveral:
+                    return .appOnly(triedAutomation: false)
+                case .none:
+                    break
                 }
 
             case .editorFolder(let cwd, let bundles):
@@ -458,6 +462,9 @@ package actor TerminalFocus {
                             if (unique id of s) is "\(clean)" then
                                 select t
                                 select s
+                                try
+                                    set miniaturized of w to false
+                                end try
                                 set index of w to 1
                                 activate
                                 return "ok"
@@ -470,30 +477,6 @@ package actor TerminalFocus {
             """
         if await runAppleScript(script, in: "com.googlecode.iterm2") {
             _ = await activateRunningApp(bundles: ["com.googlecode.iterm2"])
-            return true
-        }
-        return false
-    }
-
-    private func focusGhostty(tty: String) async -> Bool {
-        guard await isRunning(bundleID: "com.mitchellh.ghostty") else { return false }
-        let clean = Self.escapeAppleScript(tty)
-        let script = """
-            tell application id "com.mitchellh.ghostty"
-                try
-                    repeat with t in terminals
-                        if (tty of t) is "\(clean)" then
-                            focus t
-                            activate
-                            return "ok"
-                        end if
-                    end repeat
-                end try
-            end tell
-            return "miss"
-            """
-        if await runAppleScript(script, in: "com.mitchellh.ghostty") {
-            _ = await activateRunningApp(bundles: ["com.mitchellh.ghostty"])
             return true
         }
         return false
@@ -512,6 +495,9 @@ package actor TerminalFocus {
                                     if (tty of s) is "\(clean)" then
                                         select t
                                         select s
+                                        try
+                                            set miniaturized of w to false
+                                        end try
                                         set index of w to 1
                                         activate
                                         return "ok"
@@ -534,6 +520,9 @@ package actor TerminalFocus {
                             repeat with t in tabs of w
                                 if (tty of t) is "\(clean)" then
                                     set selected of t to true
+                                    try
+                                        set miniaturized of w to false
+                                    end try
                                     set index of w to 1
                                     activate
                                     return "ok"

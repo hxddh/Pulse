@@ -208,4 +208,56 @@ struct ProcessLandingTranscriptTests {
         #expect(probe?.completedSummary == nil)
         #expect(probe?.failedError == nil)
     }
+
+    @Test("v54: ProcessMonitor matches cursor-agent versions, strips node/bun wrappers, and rejects MCP servers")
+    func v54ProcessMonitorHardening() {
+        #expect(ProcessMonitor.matchAgent(
+            executablePath: "/Users/dev/.local/share/cursor-agent/versions/1.4.0/agent",
+            argv: ["/Users/dev/.local/share/cursor-agent/versions/1.4.0/agent"]
+        ) == .cursor)
+        #expect(ProcessMonitor.matchAgent(
+            executablePath: "/usr/local/bin/claude-mcp-server",
+            argv: ["/usr/local/bin/claude-mcp-server"]
+        ) == nil)
+        #expect(ProcessMonitor.isNonInteractiveRun(
+            agent: .codex,
+            argv: ["/opt/homebrew/bin/node", "/opt/homebrew/bin/codex", "exec", "run tests"]
+        ) == true)
+        #expect(ProcessMonitor.isServiceProcess(
+            agent: .opencode,
+            argv: ["/opt/homebrew/bin/bun", "/Users/dev/.opencode/bin/opencode", "serve"]
+        ) == true)
+    }
+
+    @Test("v54: Codex watchdog ignores transient reconnect retries and user aborts, and Claude gates Interrupt < 2.1.335")
+    func v54CodexWatchdogAndClaudeVersionGate() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pulse-v54-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        let rollout = home.appendingPathComponent(".codex/sessions/2027/01/rollout-retry-1.jsonl")
+        try FileManager.default.createDirectory(at: rollout.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try """
+        {"type":"user_message","message":"Build project"}
+        {"type":"stream_error","message":"Reconnecting... 1/5"}
+        """.write(to: rollout, atomically: true, encoding: .utf8)
+        let p1 = TranscriptEnricher.probeActiveRun(agent: .codex, sessionID: "retry-1", cwd: "/tmp/p", homeDirectory: home)
+        #expect(p1?.failedError == nil)
+
+        try """
+        {"type":"user_message","message":"Build project"}
+        {"type":"turn_aborted","reason":"interrupted"}
+        """.write(to: rollout, atomically: true, encoding: .utf8)
+        let p2 = TranscriptEnricher.probeActiveRun(agent: .codex, sessionID: "retry-1", cwd: "/tmp/p", homeDirectory: home)
+        #expect(p2?.failedError == nil)
+
+        // Claude version gating for Interrupt hook
+        let oldDir = home.appendingPathComponent(".local/share/claude/versions/2.1.330", isDirectory: true)
+        try FileManager.default.createDirectory(at: oldDir, withIntermediateDirectories: true)
+        #expect(HookInstaller.claudeSupportsInterrupt(homeDirectory: home) == false)
+
+        let newDir = home.appendingPathComponent(".local/share/claude/versions/2.1.335", isDirectory: true)
+        try FileManager.default.createDirectory(at: newDir, withIntermediateDirectories: true)
+        #expect(HookInstaller.claudeSupportsInterrupt(homeDirectory: home) == true)
+    }
 }

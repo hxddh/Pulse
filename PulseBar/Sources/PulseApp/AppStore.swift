@@ -103,6 +103,7 @@ package final class AppStore {
     private var undoStack: [UndoEntry] = []
     private var pidWatchers: [Int32: DispatchSourceProcess] = [:]
     private var transcriptWatchers: [SessionKey: DispatchSourceFileSystemObject] = [:]
+    private var transcriptFileURLs: [SessionKey: URL] = [:]
     private var transcriptDebounceTasks: [SessionKey: Task<Void, Never>] = [:]
     private var planner = NotificationPlanner()
     private var tickTask: Task<Void, Never>?
@@ -455,12 +456,13 @@ package final class AppStore {
     private func settleFinishedTurns(nowMs: Int64) {
         for session in book.allSessions {
             guard case .ready(let outcome) = session.status else { continue }
-            let turn = TurnRef(key: session.key, endedAtMs: outcome.endedAtMs)
-            guard settledTurns.insert(turn).inserted else { continue }
+            let settledKey = TurnRef(key: session.originKey, endedAtMs: outcome.endedAtMs)
+            guard settledTurns.insert(settledKey).inserted else { continue }
             // Git is read as the turn ends or not at all: later, the folder may hold someone else's work.
             guard nowMs - outcome.endedAtMs <= Self.promptMeasureMs else { continue }
+            let turn = TurnRef(key: session.key, endedAtMs: outcome.endedAtMs)
             if outcome.diffSummary == nil { measure(turn, late: false) }
-            enrich(turn, agent: session.agent, sessionID: session.sessionID, cwd: session.cwd)
+            enrich(turn, agent: session.agent, sessionID: session.originSessionID, cwd: session.cwd)
         }
     }
 
@@ -491,9 +493,11 @@ package final class AppStore {
         diffHunkTotal = 0
         loadingRecord = false
         guard let turn, let db else { return }
+        let fallbackKey = selectedReviewed == nil ? selectedItem?.record.setAsideFrom : nil
         loadingRecord = true
         ioQueue.async {
-            let loaded = try? db.loadDiff(forKey: turn.key, endedAtMs: turn.endedAtMs)
+            let loaded = (try? db.loadDiff(forKey: turn.key, endedAtMs: turn.endedAtMs))
+                ?? fallbackKey.flatMap { try? db.loadDiff(forKey: $0, endedAtMs: turn.endedAtMs) }
             Task { @MainActor [weak self] in
                 guard let self, self.loadedTurn == turn else { return }
                 self.loadingRecord = false
@@ -604,7 +608,6 @@ package final class AppStore {
 
     package func archiveSession(_ key: SessionKey) {
         guard let item = projection.items.first(where: { $0.record.key == key }), let before = book.sessions[key] else { return }
-        pushUndo(UndoEntry(snapshots: [before], reviewedIDs: []))
         let now = nowMs()
         let ev = PulseEvent(
             tsMs: now,
@@ -614,7 +617,8 @@ package final class AppStore {
             sessionID: item.record.sessionID,
             cwd: item.record.cwd
         )
-        book.apply(ev)
+        let reviewed = updateBook { $0.apply(ev) }
+        pushUndo(UndoEntry(snapshots: [before], reviewedIDs: Set(reviewed.map(\.id))))
         persistLocalEvent(ev)
         advanceSelectionAfterAction(actedOn: key)
         reproject(nowMs: now)
@@ -638,7 +642,6 @@ package final class AppStore {
         book.restoreSessions(restored, removingReviewedIDs: ids)
         let now = nowMs()
         for snap in restored {
-            // Append a durable `.restore` marker so event-tail replay after restart never undoes our undo!
             let ev = PulseEvent(
                 tsMs: now,
                 agent: snap.agent,
@@ -655,7 +658,7 @@ package final class AppStore {
             selectedKey = first.key
         }
         reproject(nowMs: now)
-        saveSnapshotAsync()
+        saveSnapshotAdvancingLocalEventsAsync()
         showToast(l10n.undoneToast, allowUndo: false)
     }
 
@@ -678,7 +681,7 @@ package final class AppStore {
         selectedReviewed = nil
         selectedKey = turn.key
         reproject(nowMs: now)
-        saveSnapshotAsync()
+        saveSnapshotAdvancingLocalEventsAsync()
         showToast(l10n.undoneToast, allowUndo: false)
     }
 
@@ -789,8 +792,18 @@ package final class AppStore {
             case "r":
                 refreshAll()
             case "f":
-                // In the code, ⌘F finds in the code.
+                // In the code tab, ⌘F opens the native Diff find bar instead of jumping to sidebar search.
                 if text?.usesFindBar == true { return false }
+                if inWorkbench && activeTab == .diff,
+                   let root = event.window?.contentView,
+                   let diffTextView = Self.findBarTextView(in: root)
+                {
+                    event.window?.makeFirstResponder(diffTextView)
+                    let item = NSMenuItem()
+                    item.tag = NSTextFinder.Action.showFindInterface.rawValue
+                    diffTextView.performFindPanelAction(item)
+                    return true
+                }
                 if inWorkbench { isWindowFiltering = true } else { isFiltering = true }
             case "d":
                 if let item, !inWorkbench || selectedReviewed == nil { dismissOrMarkSeen(item.record.key) }
@@ -973,24 +986,33 @@ package final class AppStore {
     }
 
     package func copyDiagnosticsReport() {
-        let diag = db?.diagnostics() ?? StoreDiagnostics()
-        var lines: [String] = [
-            "Pulse \(PulseVersion.displayVersion) (\(PulseVersion.distributionChannel), \(PulseVersion.gitCommit))",
-            "macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
-            "Events stored: \(diag.eventCount), lastSeq: \(diag.lastSeq), dbBytes: \(diag.databaseBytes)",
-            "Accessibility trusted: \(TerminalFocus.isAccessibilityTrusted())",
-            "Agents:",
-        ]
-        for conn in connections where conn.presentOnMac || conn.state != .notInstalled {
-            lines.append("  - \(conn.agent.rawValue): \(conn.state)\(conn.caveat.map { " (\($0))" } ?? "")")
+        let connectionsSnapshot = connections
+        let itemsSnapshot = projection.items
+        let trusted = TerminalFocus.isAccessibilityTrusted()
+        ioQueue.async { [db, weak self] in
+            let diag = db?.diagnostics() ?? StoreDiagnostics()
+            var lines: [String] = [
+                "Pulse \(PulseVersion.displayVersion) (\(PulseVersion.distributionChannel), \(PulseVersion.gitCommit))",
+                "macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
+                "Events stored: \(diag.eventCount), lastSeq: \(diag.lastSeq), dbBytes: \(diag.databaseBytes)",
+                "Accessibility trusted: \(trusted)",
+                "Agents:",
+            ]
+            for conn in connectionsSnapshot where conn.presentOnMac || conn.state != .notInstalled {
+                lines.append("  - \(conn.agent.rawValue): \(conn.state)\(conn.caveat.map { " (\($0))" } ?? "")")
+            }
+            lines.append("Sessions (\(itemsSnapshot.count)):")
+            for item in itemsSnapshot {
+                lines.append("  - \(item.record.agent.rawValue) [\(item.record.key.shortDigest)] prio=\(item.record.status.priority) landing=\(item.landingPlan.precision.rawValue)")
+            }
+            let report = lines.joined(separator: "\n")
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(report, forType: .string)
+                self.showToast(self.l10n.copiedToast)
+            }
         }
-        lines.append("Sessions (\(projection.items.count)):")
-        for item in projection.items {
-            lines.append("  - \(item.record.agent.rawValue) [\(item.record.key.shortDigest)] prio=\(item.record.status.priority) landing=\(item.landingPlan.precision.rawValue)")
-        }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
-        showToast(l10n.copiedToast)
     }
 
     // MARK: - Private Pipeline
@@ -1052,8 +1074,17 @@ package final class AppStore {
 
     /// The log was damaged and started over, here or by a hook: the person hears of it once.
     private func tellOfRecovery() {
-        guard let db, let damaged = db.recoveredFrom else { return }
-        showToast(l10n.recoveredData(damaged.lastPathComponent), untilSeen: true) { db.acknowledgeRecovery() }
+        guard let db else { return }
+        ioQueue.async { [weak self] in
+            guard let damaged = db.recoveredFrom else { return }
+            let name = damaged.lastPathComponent
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.showToast(self.l10n.recoveredData(name), untilSeen: true) {
+                    self.ioQueue.async { db.acknowledgeRecovery() }
+                }
+            }
+        }
     }
 
     private var runningTurns: [SessionKey: Int64] {
@@ -1143,10 +1174,16 @@ package final class AppStore {
             source.cancel()
         }
         discoveredProcesses.removeAll { $0.pid == pid }
-        // Its last events may still be on their way in: read them before saying it is gone.
+        // Async Stop / SessionEnd hooks often finish writing 50-300ms after the parent agent exits:
+        // give them a brief grace window before marking the session exited so results & diffs aren't lost.
         ingestNewEvents()
-        ioQueue.async { [weak self] in
-            Task { @MainActor [weak self] in self?.finishProcessExit(pid: pid) }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard let self else { return }
+            self.ingestNewEvents()
+            self.ioQueue.async { [weak self] in
+                Task { @MainActor [weak self] in self?.finishProcessExit(pid: pid) }
+            }
         }
     }
 
@@ -1164,6 +1201,7 @@ package final class AppStore {
         guard settings.transcriptEnrichment else {
             for source in transcriptWatchers.values { source.cancel() }
             transcriptWatchers.removeAll()
+            transcriptFileURLs.removeAll()
             for task in transcriptDebounceTasks.values { task.cancel() }
             transcriptDebounceTasks.removeAll()
             return
@@ -1194,14 +1232,21 @@ package final class AppStore {
         if let source = transcriptWatchers.removeValue(forKey: key) {
             source.cancel()
         }
+        transcriptFileURLs.removeValue(forKey: key)
         if let task = transcriptDebounceTasks.removeValue(forKey: key) {
             task.cancel()
         }
     }
 
     private func probeSingleWorkingSession(key: SessionKey, agent: AgentID, sessionID: String, cwd: String) {
+        let cachedURL = transcriptFileURLs[key]
         ioQueue.async { [weak self] in
-            guard let probe = TranscriptEnricher.probeActiveRun(agent: agent, sessionID: sessionID, cwd: cwd) else {
+            guard let probe = TranscriptEnricher.probeActiveRun(
+                agent: agent,
+                sessionID: sessionID,
+                cwd: cwd,
+                knownFileURL: cachedURL
+            ) else {
                 return
             }
             Task { @MainActor [weak self] in
@@ -1211,6 +1256,7 @@ package final class AppStore {
                     return
                 }
 
+                self.transcriptFileURLs[key] = probe.fileURL
                 self.attachTranscriptWatcherIfNeeded(key: key, agent: agent, sessionID: sessionID, cwd: cwd, fileURL: probe.fileURL)
 
                 let now = self.nowMs()
@@ -1500,6 +1546,37 @@ package final class AppStore {
         ioQueue.async {
             try? db.saveSnapshot(sessions: sessions, lastSeq: seq, subagentCallers: callers)
         }
+    }
+
+    /// Saves the restored snapshot after local `pulse.*` events have been appended on `ioQueue`, advancing
+    /// `last_applied_seq` past contiguous local events so restarting immediately after Undo never replays `pulse.seen`.
+    private func saveSnapshotAdvancingLocalEventsAsync() {
+        guard let db else { return }
+        let sessions = book.allSessions
+        let callers = book.serializedSubagentCallers
+        let baseSeq = lastAppliedSeq
+        ioQueue.async { [weak self] in
+            var seq = baseSeq
+            if let tail = try? db.readAllEvents(afterSeq: baseSeq) {
+                for ev in tail {
+                    guard ev.eventName.hasPrefix("pulse.") else { break }
+                    seq = max(seq, ev.seq)
+                }
+            }
+            try? db.saveSnapshot(sessions: sessions, lastSeq: seq, subagentCallers: callers)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.lastAppliedSeq = max(self.lastAppliedSeq, seq)
+            }
+        }
+    }
+
+    private static func findBarTextView(in view: NSView) -> NSTextView? {
+        if let tv = view as? NSTextView, tv.usesFindBar { return tv }
+        for sub in view.subviews {
+            if let found = findBarTextView(in: sub) { return found }
+        }
+        return nil
     }
 
     private func nowMs() -> Int64 {

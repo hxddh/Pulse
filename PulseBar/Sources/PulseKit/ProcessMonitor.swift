@@ -62,11 +62,12 @@ package enum ProcessMonitor {
             guard let exePath = executablePath(pid: pid) else { continue }
             let base = URL(fileURLWithPath: exePath).lastPathComponent.lowercased()
 
-            // Fast pre-filter: only pay for KERN_PROCARGS2 on known agents, versioned Claude installs, or script interpreters.
+            // Fast pre-filter: only pay for KERN_PROCARGS2 on known agents, versioned installs, or script interpreters.
             let lowerExe = exePath.lowercased()
             let candidate = knownAgentBasenames.contains(base)
                 || interpreterNames.contains(base)
                 || lowerExe.contains("/claude/versions/")
+                || lowerExe.contains("/cursor-agent/versions/")
                 || base.contains("claude")
                 || base.contains("codex")
                 || base.contains("opencode")
@@ -168,9 +169,12 @@ package enum ProcessMonitor {
             return nil
         }
 
-        // Native versioned Claude installer (`~/.local/share/claude/versions/2.x.y`).
+        // Native versioned Claude & Cursor CLI installers (`~/.local/share/{claude,cursor-agent}/versions/...`).
         if lowerPath.contains("/claude/versions/") {
             return .claude
+        }
+        if lowerPath.contains("/cursor-agent/versions/") {
+            return .cursor
         }
 
         // Direct binary match (handles platform-suffixed binaries like `codex-aarch64-apple-darwin`).
@@ -202,20 +206,50 @@ package enum ProcessMonitor {
                 let lowerArg = arg.lowercased()
                 if lowerArg.contains("/@anthropic-ai/claude-code/") || lowerArg.contains("/claude/versions/") { return .claude }
                 if lowerArg.contains("/@openai/codex/") { return .codex }
-                if lowerArg.contains("/opencode") { return .opencode }
+                if lowerArg.contains("/cursor-agent/") { return .cursor }
+                if lowerArg.hasSuffix("/opencode") || lowerArg.contains("/opencode-ai/") || lowerArg.contains("/opencode/bin/") { return .opencode }
                 if lowerArg.contains("/@github/copilot") { return .copilot }
                 if lowerArg.contains("/@qwen-code/") { return .qwen }
                 if lowerArg.contains("/@mariozechner/pi-coding-agent/") || lowerArg.hasSuffix("/pi") { return .pi }
-                if lowerArg.contains("/factory-droid/") || lowerArg.contains("/droid") { return .droid }
+                if lowerArg.contains("/factory-droid/") || lowerArg.hasSuffix("/droid") { return .droid }
                 break
             }
         }
         return nil
     }
 
+    /// Strips interpreter binary, interpreter flags, and script path when invoked via `node`/`bun`/etc.
+    private static func effectiveArgs(from argv: [String]) -> [String] {
+        guard let first = argv.first else { return [] }
+        let base = URL(fileURLWithPath: first).lastPathComponent.lowercased()
+        guard interpreterNames.contains(base) else { return Array(argv.dropFirst()) }
+        let valueFlags: Set<String> = [
+            "-r", "--require", "--loader", "--import", "--conditions", "--env-file",
+            "-C", "--cwd", "--config", "-e", "--eval",
+        ]
+        var idx = 1
+        var skipNext = false
+        while idx < argv.count {
+            let arg = argv[idx]
+            idx += 1
+            if skipNext {
+                skipNext = false
+                continue
+            }
+            if arg.isEmpty { continue }
+            if arg.hasPrefix("-") {
+                if !arg.contains("=") && valueFlags.contains(arg) { skipNext = true }
+                continue
+            }
+            // `arg` is the script path; everything after it belongs to the agent CLI itself.
+            return Array(argv[idx...])
+        }
+        return []
+    }
+
     /// True if process is a non-interactive one-shot invocation (e.g. `claude -p`, `codex exec`).
     package static func isNonInteractiveRun(agent: AgentID, argv: [String]) -> Bool {
-        let args = Array(argv.dropFirst())
+        let args = effectiveArgs(from: argv)
         switch agent {
         case .claude:
             let hasPrint = args.contains("-p") || args.contains("--print")
@@ -241,7 +275,7 @@ package enum ProcessMonitor {
     }
 
     package static func isServiceProcess(agent: AgentID, argv: [String]) -> Bool {
-        let args = Array(argv.dropFirst())
+        let args = effectiveArgs(from: argv)
         switch agent {
         case .claude:
             return firstSubcommand(args) == "daemon"
@@ -260,6 +294,16 @@ package enum ProcessMonitor {
         isServiceProcess(agent: agent, argv: argv) || isNonInteractiveRun(agent: agent, argv: argv)
     }
 
+    private static func isPlatformOrVersionSuffix(_ suffix: Substring) -> Bool {
+        guard !suffix.isEmpty else { return false }
+        if suffix.contains("mcp") || suffix.contains("server") || suffix.contains("lsp") || suffix.contains("helper") {
+            return false
+        }
+        if suffix.first?.isNumber == true { return true }
+        return suffix.contains("darwin") || suffix.contains("arm64") || suffix.contains("aarch64")
+            || suffix.contains("x86_64") || suffix.contains("macos") || suffix == "cli"
+    }
+
     private static func matchToken(_ token: String) -> AgentID? {
         switch token {
         case "claude", "claude-code": return .claude
@@ -271,11 +315,11 @@ package enum ProcessMonitor {
         case "pi": return .pi
         case "droid": return .droid
         default:
-            if token.hasPrefix("codex-") { return .codex }
-            if token.hasPrefix("claude-") { return .claude }
-            if token.hasPrefix("opencode-") { return .opencode }
-            if token.hasPrefix("cursor-agent-") { return .cursor }
-            if token.hasPrefix("droid-") { return .droid }
+            if token.hasPrefix("codex-"), isPlatformOrVersionSuffix(token.dropFirst("codex-".count)) { return .codex }
+            if token.hasPrefix("claude-"), isPlatformOrVersionSuffix(token.dropFirst("claude-".count)) { return .claude }
+            if token.hasPrefix("opencode-"), isPlatformOrVersionSuffix(token.dropFirst("opencode-".count)) { return .opencode }
+            if token.hasPrefix("cursor-agent-"), isPlatformOrVersionSuffix(token.dropFirst("cursor-agent-".count)) { return .cursor }
+            if token.hasPrefix("droid-"), isPlatformOrVersionSuffix(token.dropFirst("droid-".count)) { return .droid }
             return nil
         }
     }

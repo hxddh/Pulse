@@ -2,6 +2,28 @@
 
 All notable changes to Pulse are documented here.
 
+## 54.0.0 — 稳、准、顺手
+
+没有新模式，也没有新增界面概念。这一版只把现有承诺在真实 Mac 上做扎实：
+
+### 改动与数据不出错、不丢
+- **快改文件不再静默报「0 改动」**：修复 `GitDiffEngine` 在 Turn 开始与基线快照之间的竞态，避免拿修改后的内容对比自身；同时防住 `.gitmodules` 路径穿越。
+- **跨工作树冲突检测提速一个数量级**：`collisions()` 改为轻量路径扫描，不再对多工作树重复跑整套 diff 与子模块流程。
+- **排队保底不再连环出错**：未看结果被新指令自动留置时，不再发重复通知、不再丢在途 Diff、不再被下一轮改动污染、也不再报自己和自己撞文件。
+- **数据库自愈全覆盖**：`SQLiteStore` 全部读写与诊断方法统一走跨进程损坏恢复；修复分页遇到脏行提前截断、`loadFullSnapshot`/`searchReviewedTurns` 漏检错误码；`prune()` 改用非阻塞 `PASSIVE` checkpoint。
+- **验证与脱敏更严密**：复合命令失败（如 `swift test && eslint` 或 `pytest | grep FAILED`）不再张冠李戴；修好 `set +o pipefail` 反转逻辑；未知退出码的 `.ran` 不再抹掉已确认的 `.failed`；`TurnDiff` 入库前先脱敏，补齐含 `$` 的未加引号密码。
+- **收起与撤销不丢状态**：收起未看结果会先写入历史，撤销已读重启后不再被旧事件重放盖掉。
+
+### Agent 适配与终端着陆
+- **OpenCode / Pi**：修复 OpenCode 1.x 出错前已输出文字时被 `session.idle` 变绿的问题，改为 LRU 缓存并在卸载时冲刷队列；消除 Pi `shutdown()` 竞态与切换会话阻塞。
+- **Codex / Claude / Cursor**：Pulse 自动更新 Codex hooks 后会重新提示在 Codex 里执行 `/hooks`；旧版原生 Claude（`< 2.1.335`）不再被写入导致启动报错的 `Interrupt`；包装脚本去掉每次事件额外 fork `/usr/bin/head`；Codex 看门狗不再把网络重连与用户 `Esc` 中断误判为失败，并缓存会话文件路径；`ProcessMonitor` 补齐 `cursor-agent` 版本化二进制并修复 `node`/`bun` 包装命令过滤。
+- **终端跳转更诚实**：去掉 Ghostty 1.3+ 不存在的 `tty of t` AppleScript 误报；VS Code / Cursor / JetBrains 仅激活窗口时不再误标已读；进程树优先于脏环境变量并清理跨终端继承变量；iTerm2 / 终端自动取消最小化。
+
+### 常驻性能与 Diff 顺手度
+- 修复 Popover 与复盘窗每次打开叠加 `withObservationTracking` 的内存泄漏；清除主线程同步磁盘、SQLite 与编辑器扫描 I/O。
+- 880pt 窄窗下改动页自动收起文件列表为顶部菜单，给代码区留足宽度；块导航移至顶部细栏不再压字。
+- 复制 Diff 自动剥离第 0 列 `+`/`-`/` `；改动页 `⌘F` 直接呼出代码查找栏；点击删除行行号跳转到当前文件邻近行；Swift `#if`/`#expect` 与 C `#include` 不再被染成注释；测试失败的已完成会话不再挂蓝色对勾。
+
 ## 53.0.0 — 说的都是真的
 
 没有新功能，界面也没有重做。这一版只做一件事：Pulse 说的每句话都要对，没看过的结果不能丢。

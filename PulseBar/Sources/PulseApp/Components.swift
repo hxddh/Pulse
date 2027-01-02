@@ -133,7 +133,9 @@ struct StatusBadge: View {
     var body: some View {
         switch status {
         case .waiting: Circle().fill(.red).frame(width: size, height: size)
-        case .ready(let outcome): symbol(outcome.failed ? "exclamationmark.circle.fill" : "checkmark.circle.fill", outcome.failed ? .orange : .blue)
+        case .ready(let outcome):
+            let hasIssue = outcome.failed || outcome.verification?.status == .failed
+            symbol(hasIssue ? "exclamationmark.circle.fill" : "checkmark.circle.fill", hasIssue ? .orange : .blue)
         case .working: Circle().strokeBorder(.green, lineWidth: size * 0.2).frame(width: size, height: size)
         case .idle: EmptyView()
         }

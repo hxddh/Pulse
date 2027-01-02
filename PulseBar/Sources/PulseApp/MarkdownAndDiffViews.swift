@@ -409,6 +409,27 @@ private enum SyntaxHighlighter {
         "true", "false", "nil", "null", "self", "Self", "fn", "pub", "impl", "match", "type",
     ]
 
+    private static let slashCommentLanguages: Set<String> = [
+        "swift", "c", "cpp", "c++", "cc", "cxx", "h", "hpp", "m", "mm", "objc", "objective-c",
+        "rs", "rust", "js", "javascript", "ts", "typescript", "jsx", "tsx", "go", "java",
+        "kt", "kotlin", "cs", "csharp", "css", "scss", "less", "dart", "zig",
+    ]
+
+    private static func isHashComment(_ trimmed: String, language: String) -> Bool {
+        guard trimmed.hasPrefix("#") else { return false }
+        let lang = language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if slashCommentLanguages.contains(lang) { return false }
+        if lang.isEmpty {
+            let directives = [
+                "#if", "#else", "#elseif", "#endif", "#expect", "#require", "#warning", "#error",
+                "#include", "#define", "#ifdef", "#ifndef", "#pragma", "#import", "#available",
+                "#unavailable", "#sourceLocation", "#selector", "#keyPath", "#[", "#!",
+            ]
+            if directives.contains(where: { trimmed.hasPrefix($0) }) { return false }
+        }
+        return true
+    }
+
     static func highlight(_ code: String, language: String) -> AttributedString {
         var result = AttributedString(code)
         let lines = code.split(separator: "\n", omittingEmptySubsequences: false)
@@ -418,7 +439,7 @@ private enum SyntaxHighlighter {
             let line = String(lineSub)
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             let lineEnd = code.index(offset, offsetBy: line.count)
-            if trimmed.hasPrefix("//") || trimmed.hasPrefix("#") || trimmed.hasPrefix("-- ") {
+            if trimmed.hasPrefix("//") || isHashComment(trimmed, language: language) || trimmed.hasPrefix("-- ") {
                 if let range = Range(offset..<lineEnd, in: result) {
                     result[range].foregroundColor = .secondary
                 }
@@ -666,7 +687,7 @@ package struct NativeDiffView: NSViewRepresentable {
             }
             let start = result.length
             result.append(NSAttributedString(string: index + 1 < lines.count ? text + "\n" : text, attributes: attributes))
-            // The mark stands apart from the code; what is copied stays the same.
+            // The mark stands apart from the code; copying strips the column-0 diff marker.
             if [.added, .removed, .context].contains(line.kind), result.length > start {
                 result.addAttribute(.kern, value: 6, range: NSRange(location: start, length: 1))
             }
@@ -763,10 +784,52 @@ private final class DiffScrollView: NSScrollView {
     }
 }
 
-/// Custom `NSTextView` that paints full-width row highlight backgrounds cleanly (never ragged text-width boxes).
+/// Custom `NSTextView` that paints full-width row highlight backgrounds cleanly and copies code without column-0 diff markers.
 @MainActor
 private final class DiffTextView: NSTextView {
     var lineMeta: [NativeDiffView.DiffLineMeta] = []
+
+    override func copy(_ sender: Any?) {
+        let full = string as NSString
+        let ranges = selectedRanges.map(\.rangeValue).filter { $0.length > 0 && NSMaxRange($0) <= full.length }
+        guard !ranges.isEmpty, !lineMeta.isEmpty else {
+            super.copy(sender)
+            return
+        }
+        let cleaned = ranges.map { Self.cleanSelection(in: full, range: $0, lineMeta: lineMeta) }.joined(separator: "\n")
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(cleaned, forType: .string)
+    }
+
+    private static func cleanSelection(in full: NSString, range: NSRange, lineMeta: [NativeDiffView.DiffLineMeta]) -> String {
+        var lo = 0
+        var hi = lineMeta.count - 1
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if NSMaxRange(lineMeta[mid].charRange) <= range.location {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        var out = ""
+        let selEnd = NSMaxRange(range)
+        for idx in lo..<lineMeta.count {
+            let meta = lineMeta[idx]
+            if meta.charRange.location >= selEnd { break }
+            var inter = NSIntersectionRange(range, meta.charRange)
+            guard inter.length > 0 else { continue }
+            if [.added, .removed, .context].contains(meta.kind), inter.location == meta.charRange.location {
+                inter.location += 1
+                inter.length -= 1
+            }
+            if inter.length > 0 {
+                out += full.substring(with: inter)
+            }
+        }
+        return out
+    }
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
@@ -908,21 +971,57 @@ private final class DiffLineNumberRulerView: NSRulerView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard let tv = textView, let lm = tv.layoutManager, let onOpenLine else { return }
+        guard let tv = textView, let lm = tv.layoutManager, let tc = tv.textContainer, !lineMeta.isEmpty, let onOpenLine else { return }
         let pt = convert(event.locationInWindow, from: nil)
         let visibleRect = scrollView?.contentView.bounds ?? tv.visibleRect
         let inset = tv.textContainerOrigin
         let targetY = pt.y + visibleRect.minY - inset.y
 
-        for meta in lineMeta {
-            guard let line = meta.number else { continue }
-            let glyphRange = lm.glyphRange(forCharacterRange: meta.charRange, actualCharacterRange: nil)
-            if glyphRange.length == 0 { continue }
-            let frag = lm.lineFragmentRect(forGlyphAt: glyphRange.location, effectiveRange: nil)
-            if targetY >= frag.minY && targetY <= frag.maxY {
-                onOpenLine(meta.filePath, line)
-                return
+        let glyphIdx = lm.glyphIndex(for: NSPoint(x: 0, y: max(0, targetY)), in: tc)
+        guard glyphIdx < lm.numberOfGlyphs else { return }
+        let charIdx = lm.characterIndexForGlyph(at: glyphIdx)
+        var lo = 0
+        var hi = lineMeta.count - 1
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if NSMaxRange(lineMeta[mid].charRange) <= charIdx {
+                lo = mid + 1
+            } else {
+                hi = mid
             }
         }
+        let meta = lineMeta[lo]
+        let glyphRange = lm.glyphRange(forCharacterRange: meta.charRange, actualCharacterRange: nil)
+        guard glyphRange.length > 0 else { return }
+        let frag = lm.lineFragmentRect(forGlyphAt: glyphRange.location, effectiveRange: nil)
+        guard targetY >= frag.minY && targetY <= frag.maxY else { return }
+
+        if meta.kind == .removed {
+            // A removed line no longer exists in the working file: open the nearest surviving line in the same file.
+            let liveLine = nearestLiveLine(around: lo, filePath: meta.filePath) ?? meta.number
+            if let liveLine { onOpenLine(meta.filePath, liveLine) }
+        } else if let line = meta.number {
+            onOpenLine(meta.filePath, line)
+        }
+    }
+
+    private func nearestLiveLine(around index: Int, filePath: String) -> Int? {
+        for delta in 1..<lineMeta.count {
+            let fwd = index + delta
+            if fwd < lineMeta.count, lineMeta[fwd].filePath == filePath,
+               lineMeta[fwd].kind == .added || lineMeta[fwd].kind == .context,
+               let num = lineMeta[fwd].number
+            {
+                return num
+            }
+            let bwd = index - delta
+            if bwd >= 0, lineMeta[bwd].filePath == filePath,
+               lineMeta[bwd].kind == .added || lineMeta[bwd].kind == .context,
+               let num = lineMeta[bwd].number
+            {
+                return num
+            }
+        }
+        return nil
     }
 }

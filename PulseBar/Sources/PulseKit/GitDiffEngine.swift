@@ -146,7 +146,7 @@ package enum GitDiffEngine {
 
     /// On the queue. The changes are read now: call as the turn ends.
     static func measure(_ turn: WorkStretch, others: [WorkStretch] = [], git: String) -> TurnDiff? {
-        let apart = Set(others.filter { $0.key != turn.key }.compactMap { Self.root(cwd: $0.cwd) })
+        let apart = Set(others.filter { $0.originKey != turn.originKey }.compactMap { Self.root(cwd: $0.cwd) })
         let home = root(cwd: turn.cwd)
         // The repositories its steps went to. One that another agent works in is that one's, unless it is the folder
         // the session is in.
@@ -177,7 +177,7 @@ package enum GitDiffEngine {
         }
         let root = runner.root
         let placed = others.compactMap { other in Self.root(cwd: other.cwd).map { (work: other, root: $0) } }
-            .filter { $0.work.key != turn.key }
+            .filter { $0.work.originKey != turn.originKey }
         let shared = Set(placed.filter { $0.root == root && $0.work.meets(turn) }.map(\.work.agent))
 
         var patch = Patch()
@@ -203,7 +203,7 @@ package enum GitDiffEngine {
                     hadEarlierEdits: $0.earlier
                 )
             },
-            unifiedPatch: patch.chunks.joined(),
+            unifiedPatch: ContentSanitizer.redact(patch.chunks.joined()),
             truncated: patch.truncated || changes.files.count > maxListed,
             capturedAtMs: turn.endMs ?? turn.startMs,
             worktreeCollisions: changes.files.isEmpty ? [] : collisions(changes, runner: runner, others: placed.filter {
@@ -214,7 +214,7 @@ package enum GitDiffEngine {
     }
 
     /// Files both changed, each in its own worktree of one repository — by work still going on, or a result
-    /// nobody has looked at.
+    /// nobody has looked at. Uses a lightweight path-only scan instead of re-running the full diff pipeline.
     private static func collisions(
         _ mine: Changes, runner: Runner, others: [(work: WorkStretch, root: String)]
     ) -> [WorktreeCollision] {
@@ -222,14 +222,53 @@ package enum GitDiffEngine {
         let paths = Set(mine.files.map(\.path))
         return others.prefix(maxOthers).compactMap { other in
             guard let theirs = Runner(git: runner.git, root: other.root), commonFolder(theirs) == common,
-                  let changes = changes(theirs, other.work)
+                  let peerPaths = changedPaths(theirs, other.work)
             else { return nil }
-            let both = changes.files.map(\.path).filter(paths.contains)
+            let both = peerPaths.filter(paths.contains).sorted()
             guard !both.isEmpty else { return nil }
             return WorktreeCollision(
                 agent: other.work.agent.shortName, branch: quickBranch(cwd: other.root), worktreePath: other.root, files: both
             )
         }
+    }
+
+    /// Fast path-only equivalent of `changes()` for peer worktree collision checks (2-3 git calls, no patches/submodules).
+    private static func changedPaths(_ runner: Runner, _ turn: WorkStretch) -> Set<String>? {
+        let sinceMs = turn.startMs
+        guard sinceMs > 0, let status = runner.run(Self.status) else { return nil }
+        let root = runner.root
+        let before = turn.start?.files ?? [:]
+        let takenAtMs = turn.start?.takenAtMs ?? 0
+        let untouched = Set(before.filter { path, then in
+            guard held(root + "/" + path).mark == then else { return false }
+            if let time = fileTime(root + "/" + path) {
+                return !(time >= sinceMs && time <= takenAtMs)
+            }
+            return !changedSince(sinceMs, path: root + "/" + path)
+        }.keys)
+        var out = Set(entries(status).filter {
+            turn.start == nil ? changedSince(sinceMs, path: root + "/" + $0.path) : !untouched.contains($0.path)
+        }.map(\.path))
+        if let startHead = turn.start?.head, !startHead.isEmpty,
+           let curHead = runner.run(["rev-parse", "--verify", "--quiet", "HEAD"]).map(text)?.trimmingCharacters(in: .newlines),
+           !curHead.isEmpty, curHead != startHead,
+           let committed = runner.run(diff + ["--name-only", "-z", startHead, curHead])
+        {
+            out.formUnion(fields(committed))
+        } else if turn.start == nil,
+                  let log = runner.run([
+                      "log", "-g", "--no-show-signature", "-n", "64", "--date=unix", "--format=%H%x00%P%x00%at%x00%gd%x00%gs", "HEAD",
+                  ]),
+                  let made = turnCommits(text(log), sinceMs: sinceMs, limit: 64),
+                  !made.commits.isEmpty
+        {
+            for commit in made.commits where !commit.superseded {
+                if let names = runner.run(diff + ["--name-only", "-z", commit.from, commit.new]) {
+                    out.formUnion(fields(names))
+                }
+            }
+        }
+        return out
     }
 
     /// The folder every worktree of one repository shares.
@@ -290,11 +329,18 @@ package enum GitDiffEngine {
         let head = runner.run(["rev-parse", "--verify", "--quiet", "HEAD"]).map(text)?.trimmingCharacters(in: .newlines) ?? ""
         let dirty = entries(status)
         // Files changed before the turn that still are as they were then: not its work.
+        // Files written or deleted between turn start and `dirtyState()` were captured AFTER the turn's edit, so
+        // `before[path]`/`texts[path]` hold post-edit bytes and must NOT be treated as untouched or diffed in `since()`.
         let before = turn.start?.files ?? [:]
+        let takenAtMs = turn.start?.takenAtMs ?? 0
+        let raced = Set(before.filter { path, _ in
+            if let time = fileTime(root + "/" + path) {
+                return time >= sinceMs && time <= takenAtMs
+            }
+            return changedSince(sinceMs, path: root + "/" + path)
+        }.keys)
         let untouched = Set(before.filter { path, then in
-            guard held(root + "/" + path).mark == then else { return false }
-            // Written after the turn began, but before anyone looked.
-            return !(fileTime(root + "/" + path).map { $0 >= sinceMs && $0 <= turn.start?.takenAtMs ?? 0 } ?? false)
+            !raced.contains(path) && held(root + "/" + path).mark == then
         }.keys)
         let recent = dirty.filter {
             turn.start == nil ? changedSince(sinceMs, path: root + "/" + $0.path) : !untouched.contains($0.path)
@@ -423,7 +469,7 @@ package enum GitDiffEngine {
         // Changed before the turn as well: only what it holds now and did not hold then is the turn's.
         var compared = Set<String>()
         if made.linear || made.commits.isEmpty, let texts = turn.start?.texts?.byPath {
-            for path in before.keys.sorted() where counts[path] != nil && compared.count < maxCompared {
+            for path in before.keys.sorted() where !raced.contains(path) && counts[path] != nil && compared.count < maxCompared {
                 guard let then = texts[path], let own = since(then, path: path, runner: runner) else { continue }
                 compared.insert(path)
                 counts[path] = own.patch.isEmpty ? nil : (own.added, own.removed)
@@ -502,7 +548,15 @@ package enum GitDiffEngine {
             let listed = runner.run(["config", "--file", ".gitmodules", "--null", "--get-regexp", #"^submodule\..*\.path$"#])
             inside += listed.map { fields($0).compactMap { $0.split(separator: "\n", maxSplits: 1).last.map(String.init) } } ?? []
         }
-        inside = inside.map { root + "/" + $0 }.filter { fileTime($0 + "/.git") != nil && !apart.contains($0) }
+        let rootPrefix = root.hasSuffix("/") ? root : root + "/"
+        inside = inside.compactMap { rel -> String? in
+            guard !rel.isEmpty, !rel.hasPrefix("/") else { return nil }
+            let resolved = URL(fileURLWithPath: root, isDirectory: true)
+                .appendingPathComponent(rel, isDirectory: true)
+                .resolvingSymlinksInPath().path
+            guard resolved.hasPrefix(rootPrefix) else { return nil }
+            return resolved
+        }.filter { fileTime($0 + "/.git") != nil && !apart.contains($0) }
         guard inside.count <= maxNested else { return true }
         for folder in inside {
             guard let own = Runner(git: runner.git, root: folder), let place = own.run(["rev-parse", "--absolute-git-dir"]),

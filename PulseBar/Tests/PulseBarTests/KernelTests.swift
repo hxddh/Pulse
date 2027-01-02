@@ -249,5 +249,30 @@ struct KernelTests {
 
         book.apply(PulseEvent(tsMs: t0 + 40_000, agent: .claude, kind: .archive, eventName: "pulse.archive", sessionID: "s1", cwd: "/tmp/p"))
         #expect(book.project(nowMs: t0 + 41_000).items.isEmpty)
+        #expect(book.reviewedHistory.count == 1)
+    }
+
+    @Test("v54: compound failures never misattribute, set +o pipefail disables pipefail, .ran never erases .failed, and $ inside secrets is redacted")
+    func v54VerificationAndRedaction() {
+        let now: Int64 = 1_700_000_000_000
+        // Compound check failure cannot blame swift test when eslint may have failed (or cargo test when cargo check failed).
+        let compound1 = VerificationDetector.detect(tool: "Bash", target: "swift test && eslint src/", isError: true, nowMs: now)
+        #expect(compound1?.status == .ran)
+        let compound2 = VerificationDetector.detect(tool: "Bash", target: "cargo check && cargo test", isError: true, nowMs: now)
+        #expect(compound2?.status == .ran)
+        // set +o pipefail turns pipefail off again; grep exiting 1 on 0 matches must not mark pytest failed.
+        #expect(VerificationDetector.exitSpeaks(for: "set -o pipefail; set +o pipefail; pytest | tail", isError: true) == false)
+        #expect(VerificationDetector.exitSpeaks(for: "set -o pipefail; pytest | grep FAILED", isError: true) == false)
+        #expect(VerificationDetector.exitSpeaks(for: "set -o pipefail; pytest | tail -n 20", isError: true) == true)
+
+        // Unknown .ran must never overwrite a confirmed .failed verification badge.
+        let failed = VerificationSignal(command: "swift test", status: .failed, summary: "swift test", recordedAtMs: now)
+        let ran = VerificationSignal(command: "swift test", status: .ran, summary: "swift test | tail", recordedAtMs: now + 1000)
+        #expect(VerificationDetector.replaces(ran, failed) == false)
+
+        // Unquoted env secrets containing `$` after index 0 are redacted, while `$VAR` references stay readable.
+        #expect(ContentSanitizer.redact("DB_PASSWORD=a$secret99").contains("[REDACTED]"))
+        #expect(!ContentSanitizer.redact("DB_PASSWORD=a$secret99").contains("secret99"))
+        #expect(ContentSanitizer.redact("DB_PASSWORD=$MY_DB_PASS") == "DB_PASSWORD=$MY_DB_PASS")
     }
 }

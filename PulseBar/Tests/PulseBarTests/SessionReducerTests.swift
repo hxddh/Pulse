@@ -705,6 +705,46 @@ struct SessionReducerTests {
         book.apply(Self.event(.turn, 9_000, "Done"))
         #expect(book.workStretches.first?.folders == ["/tmp/other/src", "/tmp/third", "/tmp/tree"])
     }
+
+    @Test func v54QueuedResultDoesNotDuplicateBannerOrDropDiff() throws {
+        var book = SessionBook()
+        var planner = NotificationPlanner()
+        var settings = PulseSettings()
+        settings.longTurnThresholdSec = 0
+        _ = planner.plan(projection: .empty, settings: settings, frontmostSessionKey: nil, resultsOnScreen: false, nowMs: Self.t0)
+
+        book.apply(Self.event(.working, 0, "first"))
+        book.apply(Self.event(.turn, 60_000, "First is done."))
+        let (firstPost, _) = planner.plan(
+            projection: book.project(nowMs: Self.t0 + 60_010),
+            settings: settings, frontmostSessionKey: nil, resultsOnScreen: false, nowMs: Self.t0 + 60_010
+        )
+        #expect(firstPost.count == 1)
+
+        // Queued prompt sets Turn 1 aside: no duplicate banner, no withdrawal, same originKey, and in-flight diff still attaches.
+        book.apply(Self.event(.working, 60_050, "second"))
+        let (secondPost, secondWithdraw) = planner.plan(
+            projection: book.project(nowMs: Self.t0 + 60_100),
+            settings: settings, frontmostSessionKey: nil, resultsOnScreen: false, nowMs: Self.t0 + 60_100
+        )
+        #expect(secondPost.isEmpty)
+        #expect(secondWithdraw.isEmpty)
+
+        let origKey = SessionKey(agent: .claude, sessionID: "s")
+        let diff = DiffSummary(fileCount: 2, additions: 10, deletions: 3, commitState: .uncommitted)
+        _ = book.attachDiffSummary(diff, branch: "feat/v54", forKey: origKey, endedAtMs: Self.t0 + 60_000)
+        let kept = try #require(book.sessions.values.first { $0.setAsideFrom == origKey })
+        #expect(kept.status.result?.diffSummary == diff)
+        #expect(kept.originKey == origKey)
+        #expect(kept.originSessionID == "s")
+    }
+
+    @Test func v54PromptlessToolPreservesQuotedFolderWithSpaces() {
+        var book = SessionBook()
+        book.apply(Self.event(.tool, 1_000, #"cd "/tmp/my app" && git status"#, tool: "Bash"))
+        book.apply(Self.event(.turn, 5_000, "Checked"))
+        #expect(book.workStretches.first?.folders == ["/tmp/my app"])
+    }
 }
 
 private extension SessionStatus {
