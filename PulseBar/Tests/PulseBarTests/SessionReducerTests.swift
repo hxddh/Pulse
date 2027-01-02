@@ -741,7 +741,12 @@ struct SessionReducerTests {
 
     @Test func v54PromptlessToolPreservesQuotedFolderWithSpaces() {
         var book = SessionBook()
+        // A promptless first tool starts the turn before noting folders, so turnFolders is not wiped.
         book.apply(Self.event(.tool, 1_000, #"cd "/tmp/my app" && git status"#, tool: "Bash"))
+        #expect(book.sessions.values.first?.turnFolders == ["/tmp/my app"])
+        // And a turn with a known start surfaces quoted folders with spaces in workStretches.
+        book.apply(Self.event(.working, 2_000, "check"))
+        book.apply(Self.event(.tool, 3_000, #"cd "/tmp/my app" && git status"#, tool: "Bash"))
         book.apply(Self.event(.turn, 5_000, "Checked"))
         #expect(book.workStretches.first?.folders == ["/tmp/my app"])
     }

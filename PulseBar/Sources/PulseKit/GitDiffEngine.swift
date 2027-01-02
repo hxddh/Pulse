@@ -120,16 +120,26 @@ package enum GitDiffEngine {
         let paths = Set(entries(status).map(\.path))
         guard paths.count <= DirtyState.maxFiles else { return nil }
         let head = runner.run(["rev-parse", "--verify", "--quiet", "HEAD"]).map { text($0).trimmingCharacters(in: .newlines) }
-        var files: [String: String] = [:], texts: [String: Data] = [:], room = DirtyState.maxTextBytes
+        var files: [String: String] = [:], fileTimes: [String: Int64] = [:], texts: [String: Data] = [:], room = DirtyState.maxTextBytes
         for path in paths.sorted() {
-            let (mark, data) = held(root + "/" + path)
+            let full = root + "/" + path
+            let (mark, data) = held(full)
             files[path] = mark
+            if let time = pathOrParentTime(full) {
+                fileTimes[path] = time
+            }
             if let data, data.count <= room {
                 texts[path] = data
                 room -= data.count
             }
         }
-        return DirtyState(takenAtMs: Int64(Date().timeIntervalSince1970 * 1000), files: files, head: head, texts: texts)
+        return DirtyState(
+            takenAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+            files: files,
+            fileTimes: fileTimes,
+            head: head,
+            texts: texts
+        )
     }
 
     // MARK: - One Turn
@@ -332,13 +342,13 @@ package enum GitDiffEngine {
         // Files written or deleted between turn start and `dirtyState()` were captured AFTER the turn's edit, so
         // `before[path]`/`texts[path]` hold post-edit bytes and must NOT be treated as untouched or diffed in `since()`.
         let before = turn.start?.files ?? [:]
-        let takenAtMs = turn.start?.takenAtMs ?? 0
-        let raced = Set(before.filter { path, _ in
-            if let time = fileTime(root + "/" + path) {
-                return time >= sinceMs && time <= takenAtMs
+        let beforeTimes = turn.start?.fileTimes ?? [:]
+        let raced = Set(before.keys.filter { path in
+            if let snapTime = beforeTimes[path] {
+                return snapTime >= sinceMs
             }
-            return changedSince(sinceMs, path: root + "/" + path)
-        }.keys)
+            return false
+        })
         let untouched = Set(before.filter { path, then in
             !raced.contains(path) && held(root + "/" + path).mark == then
         }.keys)
@@ -775,13 +785,18 @@ package enum GitDiffEngine {
     /// Whether the file is no older than `ms`: written, or moved into place.
     /// A deleted one left no time of its own — its folder was touched by it.
     private static func changedSince(_ ms: Int64, path: String) -> Bool {
-        if let time = fileTime(path) { return time >= ms }
+        guard let time = pathOrParentTime(path) else { return false }
+        return time >= ms
+    }
+
+    private static func pathOrParentTime(_ path: String) -> Int64? {
+        if let time = fileTime(path) { return time }
         var folder = (path as NSString).deletingLastPathComponent
         while folder.count > 1 {
-            if let time = fileTime(folder) { return time >= ms }
+            if let time = fileTime(folder) { return time }
             folder = (folder as NSString).deletingLastPathComponent
         }
-        return false
+        return nil
     }
 
     private static func fileTime(_ path: String) -> Int64? {

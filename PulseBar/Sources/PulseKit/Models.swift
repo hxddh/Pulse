@@ -398,6 +398,8 @@ package struct DirtyState: Equatable, Hashable, Codable, Sendable {
     package var takenAtMs: Int64
     /// Path in the repository → what the file held ("" when it was deleted).
     package var files: [String: String]
+    /// Path in the repository → mtime/ctime (ms) at snapshot time (or parent dir time when deleted).
+    package var fileTimes: [String: Int64]?
     /// The commit the folder was at.
     package var head: String?
     /// What those files said, so that what the turn adds can be told from what was there. In memory alone: a turn
@@ -411,11 +413,18 @@ package struct DirtyState: Equatable, Hashable, Codable, Sendable {
         package func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
     }
 
-    private enum CodingKeys: String, CodingKey { case takenAtMs, files, head }
+    private enum CodingKeys: String, CodingKey { case takenAtMs, files, fileTimes, head }
 
-    package init(takenAtMs: Int64, files: [String: String], head: String? = nil, texts: [String: Data] = [:]) {
+    package init(
+        takenAtMs: Int64,
+        files: [String: String],
+        fileTimes: [String: Int64]? = nil,
+        head: String? = nil,
+        texts: [String: Data] = [:]
+    ) {
         self.takenAtMs = takenAtMs
         self.files = files
+        self.fileTimes = fileTimes
         self.head = head
         self.texts = texts.isEmpty ? nil : Texts(texts)
     }

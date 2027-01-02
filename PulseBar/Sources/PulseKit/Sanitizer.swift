@@ -422,8 +422,7 @@ package enum VerificationDetector {
         for command in before.reversed() {
             guard command.joint == .and || (command.joint == .sequence && stopsAtError) else { break }
             let name = command.text.split(separator: " ").first.map(String.init) ?? ""
-            let label = matchedLabel(command.text)
-            guard preparing.contains(name) || label == chosen.label else { return false }
+            guard preparing.contains(name) || matchedLabel(command.text) != nil else { return false }
         }
         return true
     }

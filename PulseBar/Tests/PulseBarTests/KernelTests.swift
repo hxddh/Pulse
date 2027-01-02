@@ -255,11 +255,12 @@ struct KernelTests {
     @Test("v54: compound failures never misattribute, set +o pipefail disables pipefail, .ran never erases .failed, and $ inside secrets is redacted")
     func v54VerificationAndRedaction() {
         let now: Int64 = 1_700_000_000_000
-        // Compound check failure cannot blame swift test when eslint may have failed (or cargo test when cargo check failed).
+        // A distinct check AFTER the chosen check (`eslint` after `swift test`) may have caused the failure: stay `.ran`.
         let compound1 = VerificationDetector.detect(tool: "Bash", target: "swift test && eslint src/", isError: true, nowMs: now)
         #expect(compound1?.status == .ran)
+        // A prerequisite check BEFORE the chosen check (`cargo check && cargo test`) failing still fails verification.
         let compound2 = VerificationDetector.detect(tool: "Bash", target: "cargo check && cargo test", isError: true, nowMs: now)
-        #expect(compound2?.status == .ran)
+        #expect(compound2?.status == .failed)
         // set +o pipefail turns pipefail off again; grep exiting 1 on 0 matches must not mark pytest failed.
         #expect(VerificationDetector.exitSpeaks(for: "set -o pipefail; set +o pipefail; pytest | tail", isError: true) == false)
         #expect(VerificationDetector.exitSpeaks(for: "set -o pipefail; pytest | grep FAILED", isError: true) == false)
